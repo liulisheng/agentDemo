@@ -15,6 +15,7 @@ import {
   downloadArtifact,
   forkTeamRevision,
   getConversationMessages,
+  getRunReasoning,
   getDeploymentRuntimeConfig,
   getEffectiveEngineProfileDefault,
   getEffectiveModelRouteDefault,
@@ -56,7 +57,7 @@ interface TeamWorkbenchProps {
   onSwitchToSingle: () => void
 }
 
-type DialogKind = 'config' | 'plan' | 'task' | 'event' | 'preview' | 'delivery' | null
+type DialogKind = 'config' | 'plan' | 'task' | 'event' | 'reasoning' | 'preview' | 'delivery' | null
 
 const terminalTaskStatuses = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED', 'SKIPPED'])
 
@@ -123,6 +124,7 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [assignmentMemberId, setAssignmentMemberId] = useState('')
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
+  const [selectedReasoningRunId, setSelectedReasoningRunId] = useState<string | null>(null)
   const [selectedDeploymentId, setSelectedDeploymentId] = useState('')
   const [selectedRole, setSelectedRole] = useState<'MEMBER' | 'ROUTER' | 'FINALIZER'>('MEMBER')
   const [memberConcurrency, setMemberConcurrency] = useState(1)
@@ -220,6 +222,11 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
     queryKey: ['team-workbench-artifact-preview', fakeUser, selectedArtifactId],
     queryFn: () => previewArtifact(selectedArtifactId!, fakeUser),
     enabled: dialog === 'preview' && Boolean(selectedArtifactId),
+  })
+  const reasoningQuery = useQuery({
+    queryKey: ['team-workbench-reasoning', fakeUser, selectedReasoningRunId],
+    queryFn: () => getRunReasoning(selectedReasoningRunId!, fakeUser),
+    enabled: dialog === 'reasoning' && Boolean(selectedReasoningRunId),
   })
   // 团队成员可能固定到历史已发布 Deployment；员工目录当前版本即使已 DRAFT，也必须能被读取用于显示来源和名称。
   const employeesQuery = useQuery({ queryKey: ['team-config-employees', fakeUser], queryFn: () => listDigitalEmployees({ limit: 200 }, fakeUser), enabled: Boolean(team) || newTeamOpen })
@@ -715,7 +722,7 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
               const senderName = message.source === 'user' ? '你' : employees.find((employee) => employee.id === message.sender_id)?.name ?? members.find((member) => member.member_id === message.team_member_id)?.employee_id ?? message.sender_name ?? '团队成员'
               return <article key={message.id} className={`event ${message.source === 'user' ? 'user' : routerMessage ? 'router' : 'task'}`}><span className="marker" aria-hidden="true" /><div><div className="event-meta"><span className="event-label">{senderName}</span><time>{messageTime(message)}</time></div><p>{message.text}</p>{routerMessage && orchestrationId && <div className="event-actions"><button type="button" onClick={() => setDialog('plan')}>查看任务计划</button>{canOperate && <button type="button" disabled={status === 'PLANNING'} onClick={() => void replanCurrentOrchestration()}>重新规划</button>}</div>}</div></article>
             })}
-            {orchestrationTasks.map((task) => <article key={task.task_id} className="event task"><span className="marker" aria-hidden="true" /><div><div className="event-meta"><span className="event-label">{statusLabel(task.status)} · {members.find((member) => member.member_id === task.assigned_member_id)?.employee_id ? employees.find((employee) => employee.id === members.find((member) => member.member_id === task.assigned_member_id)?.employee_id)?.name : '等待分配'}</span><time>{formatTime(task.started_at)}</time></div><p>{task.title}{task.error_code ? ` · ${task.error_code}` : ''}</p><div className="task-inline"><strong>{task.client_key} · {statusLabel(task.status)}</strong><span>{task.engine_name ?? '等待引擎'} · {task.latest_attempt?.worker_pool ?? '尚未领取'} · Attempt {task.latest_attempt?.attempt_no ?? task.attempt}</span></div></div></article>)}
+            {orchestrationTasks.map((task) => <article key={task.task_id} className="event task"><span className="marker" aria-hidden="true" /><div><div className="event-meta"><span className="event-label">{statusLabel(task.status)} · {members.find((member) => member.member_id === task.assigned_member_id)?.employee_id ? employees.find((employee) => employee.id === members.find((member) => member.member_id === task.assigned_member_id)?.employee_id)?.name : '等待分配'}</span><time>{formatTime(task.started_at)}</time></div><p>{task.title}{task.error_code ? ` · ${task.error_code}` : ''}</p><div className="task-inline"><strong>{task.client_key} · {statusLabel(task.status)}</strong><span>{task.engine_name ?? '等待引擎'} · {task.latest_attempt?.worker_pool ?? '尚未领取'} · Attempt {task.latest_attempt?.attempt_no ?? task.attempt}</span></div>{task.latest_attempt?.run_id && <div className="event-actions"><button type="button" onClick={() => { setSelectedReasoningRunId(task.latest_attempt?.run_id ?? null); setDialog('reasoning') }}>查看成员思考链</button></div>}</div></article>)}
             {activeConversationId && messageItems.length === 0 && orchestrationTasks.length === 0 && !messagesQuery.isLoading && <div className="team-prototype-empty">这是团队对话的开始，提交一条任务后 Router Agent 会生成执行计划。</div>}
             {events.length > 0 && <details className="workbench-internal-details"><summary>执行详情（{events.length} 条服务端事件）</summary><p className="workbench-internal-intro">按服务端 sequence 展示任务、Worker、Run 和状态变化；隐藏原始 Prompt、哈希和完整内部载荷。</p><div className="workbench-internal-list">{events.slice(-10).map((event) => { const fields = eventFields(event); return <article className="workbench-internal-event" key={event.event_id}><div className="workbench-internal-meta"><strong>{eventTitle(event)}</strong><span>seq {event.sequence} · {formatTime(event.created_at)}</span></div>{fields.length ? <div className="workbench-internal-fields">{fields.map((field) => <span key={field.label}><b>{field.label}</b><code>{field.value}</code></span>)}</div> : <span className="workbench-internal-empty">无附加摘要字段</span>}</article> })}</div></details>}
           </div>
@@ -742,7 +749,7 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
           <section className="team-section activity-section"><div className="section-title"><strong>成员当前活动</strong><span>实时快照 · {new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</span></div><div className="activity-list">
             {currentMemberActivity.map(({ member, task }) => {
               const employeeName = employees.find((employee) => employee.id === member.employee_id)?.name ?? member.employee_id
-              return <article className={task ? 'activity-row active' : 'activity-row'} key={member.member_id}><div className="activity-top"><strong>{employeeName}{task ? ` · ${task.client_key} ${task.title}` : ''}</strong><span className={`pool-status ${task && ['RUNNING', 'CLAIMED'].includes(task.status) ? 'busy' : ''}`}><i></i>{task ? statusLabel(task.status) : '空闲'}</span></div><div className="activity-phase">{task ? `${statusLabel(task.status)} · ${task.title}` : '当前没有认领任务'}</div><div className="activity-meta"><code>{task?.latest_attempt?.worker_pool ?? `${member.engine_name}-pool`}</code><span>·</span><span>{task ? '已分配' : '等待派发'}</span></div><div className="activity-actions"><button type="button" disabled={!task} onClick={() => { setSelectedTaskId(task?.task_id ?? null); setDialog('task') }}>查看任务</button><button type="button" disabled={!orchestrationId} onClick={() => { setSelectedTaskId(task?.task_id ?? null); setDialog('event') }}>查看最近事件</button></div></article>
+              return <article className={task ? 'activity-row active' : 'activity-row'} key={member.member_id}><div className="activity-top"><strong>{employeeName}{task ? ` · ${task.client_key} ${task.title}` : ''}</strong><span className={`pool-status ${task && ['RUNNING', 'CLAIMED'].includes(task.status) ? 'busy' : ''}`}><i></i>{task ? statusLabel(task.status) : '空闲'}</span></div><div className="activity-phase">{task ? `${statusLabel(task.status)} · ${task.title}` : '当前没有认领任务'}</div><div className="activity-meta"><code>{task?.latest_attempt?.worker_pool ?? `${member.engine_name}-pool`}</code><span>·</span><span>{task ? '已分配' : '等待派发'}</span></div><div className="activity-actions"><button type="button" disabled={!task} onClick={() => { setSelectedTaskId(task?.task_id ?? null); setDialog('task') }}>查看任务</button><button type="button" disabled={!orchestrationId} onClick={() => { setSelectedTaskId(task?.task_id ?? null); setDialog('event') }}>查看最近事件</button>{task?.latest_attempt?.run_id && <button type="button" onClick={() => { setSelectedReasoningRunId(task.latest_attempt?.run_id ?? null); setDialog('reasoning') }}>查看思考链</button>}</div></article>
             })}
             {!members.length && <div className="team-prototype-empty">团队配置发布后显示成员活动。</div>}
           </div></section>
@@ -858,6 +865,17 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
       {dialog === 'event' && <dialog className="team-prototype-modal" aria-label="最近事件">
         <h2>最近事件{selectedTask ? ` · ${selectedTask.title}` : ''}</h2><p>事件按服务端 sequence 顺序读取。</p>
         <div className="team-prototype-dialog-context"><span>Task {selectedTask?.client_key ?? orchestrationId ?? '—'} · {selectedTask?.engine_name ?? 'EngineProvider —'}</span><span>Trace {selectedTask?.latest_attempt?.trace_id ?? selectedTask?.latest_attempt?.run_id ?? '—'}</span><span>租户范围：当前租户</span></div>{eventsQuery.isLoading && <div className="team-prototype-loading">正在读取最近事件…</div>}{eventsQuery.isError && <div className="team-prototype-state error"><span>最近事件读取失败。</span><button type="button" onClick={() => void eventsQuery.refetch()}>重试</button></div>}<div className="team-prototype-event-log">{events.filter((event) => !selectedTaskId || event.task_id === selectedTaskId || event.task_id === null).slice(-30).map((event) => <article key={event.event_id}><time>{formatTime(event.created_at)}</time><div><strong>{eventTitle(event)}</strong><span>{JSON.stringify(event.payload)}</span></div><code>seq {event.sequence}</code></article>)}{events.length === 0 && !eventsQuery.isLoading && <div className="team-prototype-empty">当前没有最近事件。</div>}</div><footer><button type="button" onClick={() => setDialog(null)}>关闭</button><button type="button" disabled={!selectedTask?.latest_attempt?.trace_id && !selectedTask?.latest_attempt?.run_id} onClick={() => void copySelectedTrace()}>复制 Trace 标识</button></footer>
+      </dialog>}
+
+      {dialog === 'reasoning' && <dialog className="team-prototype-modal" aria-label="团队成员思考链">
+        <div className="dialog-head"><div><h2>团队成员思考链</h2><p>{reasoningQuery.data?.view ?? 'USER_SAFE'} · 按子 Run 独立读取</p></div><button className="dialog-close" type="button" onClick={() => setDialog(null)} aria-label="关闭思考链">×</button></div>
+        <div className="dialog-body">
+          <div className="team-prototype-dialog-context"><span>Run {selectedReasoningRunId ?? '—'}</span><span>租户范围：当前租户</span><span>状态：{reasoningQuery.data?.status ?? '读取中'}</span></div>
+          {reasoningQuery.isLoading && <div className="team-prototype-loading">正在读取成员思考链…</div>}
+          {reasoningQuery.isError && <div className="team-prototype-state error">成员思考链读取失败，请重试。</div>}
+          {reasoningQuery.data && <div className="team-prototype-reasoning-content">{reasoningQuery.data.content.length ? reasoningQuery.data.content.map((segment) => <p key={`${segment.sequence}-${segment.event_type}`}><strong>{segment.sequence}.</strong> {segment.text}</p>) : <span>{reasoningQuery.data.status === 'EXPIRED' ? '思考链已过期。' : reasoningQuery.data.status === 'UNAVAILABLE' ? '当前引擎未提供思考链。' : '当前没有可展示的思考正文。'}</span>}</div>}
+          <footer><button type="button" onClick={() => setDialog(null)}>关闭</button></footer>
+        </div>
       </dialog>}
 
       {dialog === 'preview' && selectedArtifact && <dialog className="team-prototype-modal" aria-label={`产出物预览 · ${selectedArtifact.filename}`}>
