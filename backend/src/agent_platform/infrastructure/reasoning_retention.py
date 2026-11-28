@@ -77,6 +77,8 @@ class ReasoningRetentionWorker:
                         "REASONING_PAYLOAD_DELETED"
                         if target_status is ReasoningPayloadStatus.DELETED
                         else "REASONING_PAYLOAD_EXPIRED"
+                        if target_status is ReasoningPayloadStatus.EXPIRED
+                        else "REASONING_PAYLOAD_CLEANED"
                     )
                     self.audit_recorder(
                         identity,
@@ -113,10 +115,11 @@ class ReasoningRetentionWorker:
                 auth_source="worker",
             )
             try:
-                self.repository.update_status(
+                updated = self.repository.update_status(
                     identity,
                     payload.run_id,
                     ReasoningPayloadStatus.UNAVAILABLE,
+                    expected_status=ReasoningPayloadStatus.CAPTURING,
                 )
             except Exception as error:  # noqa: BLE001 — 下一轮继续修复终态 Run 的索引
                 logger.warning(
@@ -124,6 +127,8 @@ class ReasoningRetentionWorker:
                     payload.payload_id,
                     type(error).__name__,
                 )
+                continue
+            if not updated:
                 continue
             if self.audit_recorder is not None:
                 try:

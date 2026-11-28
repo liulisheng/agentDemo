@@ -305,6 +305,50 @@ def test_mysql_reasoning_repository_is_idempotent_and_tenant_scoped(disposable_m
         )
     stale = repository.list_stale_captures(platform_id=platform_id, before=now)
     assert [item.run_id for item in stale] == [terminal_run]
+    assert repository.update_status(
+        identity,
+        terminal_run,
+        ReasoningPayloadStatus.UNAVAILABLE,
+        expected_status=ReasoningPayloadStatus.CAPTURING,
+    ) is True
+    assert repository.update_status(
+        identity,
+        terminal_run,
+        ReasoningPayloadStatus.DELETED,
+        expected_status=ReasoningPayloadStatus.CAPTURING,
+    ) is False
+
+    # 迟到的加密上传不能让已撤销索引恢复可读，但必须把对象留在删除队列。
+    repository.update_status(identity, running_run, ReasoningPayloadStatus.UNAVAILABLE)
+    late_ref = "object:reasoning-test:tenant:late-upload"
+    connection = pool()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO media_assets (platform_id,tenant_id,asset_id,object_ref,filename,mime_type,"
+            "size_bytes,content_sha256,retention_policy,status,encryption_key_version) "
+            "VALUES (%s,%s,%s,%s,'late.bin','application/octet-stream',8,%s,'ephemeral','UPLOADED','v1')",
+            (platform_id, tenant_id, "l" * 26, late_ref, "d" * 64),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    revoked = repository.get_payload(identity, running_run)
+    late = replace(
+        revoked,
+        payload_id="n" * 26,
+        object_ref=late_ref,
+        content_sha256="d" * 64,
+        size_bytes=8,
+        encryption_key_version="v1",
+        status=ReasoningPayloadStatus.AVAILABLE,
+    )
+    persisted_late = repository.insert_payload(late)
+    assert persisted_late.status is ReasoningPayloadStatus.UNAVAILABLE
+    assert persisted_late.object_ref == late_ref
+    assert any(item.run_id == running_run for item in repository.list_expired(platform_id=platform_id, now=now))
+    repository.clear_object_ref(identity, running_run)
 
 
 def test_v015_down_restores_v014_without_deleting_media_assets(tmp_path: Path, disposable_mysql_database) -> None:

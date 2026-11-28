@@ -2344,6 +2344,8 @@ class CatalogService:
             "REASONING_PAYLOAD_READ",
             "REASONING_PAYLOAD_DELETED",
             "REASONING_PAYLOAD_EXPIRED",
+            "REASONING_PAYLOAD_CLEANED",
+            "REASONING_CAPTURE_ABANDONED",
         }
         allowed_fields = {
             "run_id", "payload_id", "view", "outcome", "reasoning_status",

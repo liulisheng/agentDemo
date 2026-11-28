@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from agent_platform.application.reasoning_debug import InMemoryReasoningDebugRepository
@@ -159,6 +160,45 @@ def test_retention_worker_retries_admin_deletion_without_restoring_access() -> N
     assert [event["event_type"] for event in audit_events] == ["REASONING_PAYLOAD_DELETED"]
 
 
+def test_retention_worker_cleans_late_upload_attached_to_unavailable_index() -> None:
+    now = datetime(2026, 11, 28, tzinfo=UTC)
+    repository = InMemoryReasoningDebugRepository()
+    payload = ReasoningPayloadIndex(
+        platform_id="platform-a",
+        tenant_id="tenant-a",
+        payload_id="payload-late-upload",
+        run_id="run-late-upload",
+        object_ref="object:platform-a:tenant-a:late-upload",
+        content_sha256="d" * 64,
+        size_bytes=8,
+        encryption_key_version="v1",
+        redaction_version="USER_SAFE_V1",
+        status=ReasoningPayloadStatus.UNAVAILABLE,
+        retention_expires_at=now + timedelta(days=7),
+        created_at=now,
+    )
+    repository.insert_payload(payload)
+    store = _FakeObjectStore()
+    audit_events: list[dict[str, object]] = []
+    worker = ReasoningRetentionWorker(
+        "platform-a",
+        "worker-1",
+        repository,
+        store,
+        audit_recorder=lambda identity, event_type, **kwargs: audit_events.append(
+            {"identity": identity, "event_type": event_type, **kwargs}
+        ),
+    )
+    identity = IdentityContext("platform-a", "tenant-a", "worker-1", frozenset(), auth_source="worker")
+
+    assert worker.run_once(now=now) == 1
+    cleaned = repository.get_payload(identity, payload.run_id)
+    assert cleaned.status is ReasoningPayloadStatus.UNAVAILABLE
+    assert cleaned.object_ref is None
+    assert store.deleted == [(payload.object_ref, "platform-a", "tenant-a")]
+    assert audit_events[0]["event_type"] == "REASONING_PAYLOAD_CLEANED"
+
+
 def test_retention_worker_marks_terminal_runs_with_abandoned_captures_unavailable() -> None:
     now = datetime(2026, 11, 28, tzinfo=UTC)
     identity = IdentityContext("platform-a", "tenant-a", "worker-1", frozenset(), auth_source="worker")
@@ -190,3 +230,46 @@ def test_retention_worker_marks_terminal_runs_with_abandoned_captures_unavailabl
 
     assert worker.run_once(now=now) == 1
     assert repository.get_payload(identity, payload.run_id).status is ReasoningPayloadStatus.UNAVAILABLE
+
+
+def test_stale_capture_cleanup_does_not_override_a_concurrent_completion() -> None:
+    now = datetime(2026, 11, 28, tzinfo=UTC)
+    identity = IdentityContext("platform-a", "tenant-a", "worker-1", frozenset(), auth_source="worker")
+
+    class _CompletesDuringScanRepository(InMemoryReasoningDebugRepository):
+        def list_stale_captures(self, *, platform_id: str, before: datetime, limit: int = 100):
+            key = (platform_id, "tenant-a", "run-racing")
+            capturing = self._payloads[key]
+            completed = replace(
+                capturing,
+                object_ref="object:platform-a:tenant-a:completed",
+                content_sha256="c" * 64,
+                size_bytes=20,
+                encryption_key_version="v1",
+                status=ReasoningPayloadStatus.AVAILABLE,
+            )
+            self._payloads[key] = completed
+            return (capturing,)
+
+    repository = _CompletesDuringScanRepository()
+    payload = ReasoningPayloadIndex(
+        platform_id="platform-a",
+        tenant_id="tenant-a",
+        payload_id="payload-racing",
+        run_id="run-racing",
+        object_ref=None,
+        content_sha256=None,
+        size_bytes=0,
+        encryption_key_version=None,
+        redaction_version="USER_SAFE_V1",
+        status=ReasoningPayloadStatus.CAPTURING,
+        retention_expires_at=now + timedelta(days=7),
+        created_at=now - timedelta(minutes=10),
+    )
+    repository.insert_payload(payload)
+    worker = ReasoningRetentionWorker("platform-a", "worker-1", repository, _FakeObjectStore())
+
+    assert worker.run_once(now=now) == 0
+    current = repository.get_payload(identity, payload.run_id)
+    assert current.status is ReasoningPayloadStatus.AVAILABLE
+    assert current.object_ref == "object:platform-a:tenant-a:completed"

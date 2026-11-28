@@ -100,7 +100,8 @@ flowchart TD
 6. 普通 Trace 只保存阶段、状态、时间、引擎和稳定摘要；Run 失败不因可选调试对象失败而改变终态。
 7. 参与者 API 返回 `USER_SAFE`；管理员 API 返回 `ADMIN_DEBUG`。API 读取时再次校验 Conversation/Team/Run 授权。
 8. 过期 Worker 按 `retention_expires_at` 先撤销读取并把索引转为 `EXPIRED`；管理员删除转为 `DELETED`；两者失败都保留 `object_ref` 供后台重试，成功排入 ObjectStore GC 后清空引用。
-9. Run 已终态且超过 5 分钟仍为 `CAPTURING` 时，过期 Worker 将其收敛为 `UNAVAILABLE`；活动 Run 和等待审批 Run 不在该查询中。
+9. Run 已终态且超过 5 分钟仍为 `CAPTURING` 时，过期 Worker 通过 compare-and-set 收敛为 `UNAVAILABLE`；活动 Run 和等待审批 Run 不在该查询中。
+10. 若撤销与慢速对象上传竞争，上传完成后仓储只把引用附加到 `UNAVAILABLE/EXPIRED/DELETED` 清理索引，不恢复状态；控制面立即删除，失败时由 Worker 重试。
 
 ## API and State
 
@@ -156,8 +157,9 @@ AVAILABLE -> DELETED
 - 识别 provider 不支持 reasoning 时不重试捕获，保留结构化阶段和不可用原因。
 - 单 Run 超限时按 UTF-8 字节边界截断，状态为 `TRUNCATED`，不影响答复。
 - 相同 Run 的重复完成、Worker 重试和旧 fencing token 使用唯一约束和 compare-and-set 防重。
-- 删除和过期清理先更新状态，再删除对象；失败时分别保留 `DELETED + object_ref` 或 `EXPIRED + object_ref`，Worker 下轮重试并以幂等方式清空引用。
-- 终态 Run 的 `CAPTURING` 索引超过 5 分钟后收敛为 `UNAVAILABLE`；查询关联 Run 状态，避免影响仍在运行或等待审批的长任务。
+- 删除和过期清理先更新状态，再删除对象；失败时分别保留 `DELETED + object_ref`、`EXPIRED + object_ref` 或迟到上传的 `UNAVAILABLE + object_ref`，Worker 下轮重试并以幂等方式清空引用。
+- 终态 Run 的 `CAPTURING` 索引超过 5 分钟后通过 CAS 收敛为 `UNAVAILABLE`；与捕获完成并发时不会覆盖 `AVAILABLE`。
+- 迟到上传只会给 `UNAVAILABLE/EXPIRED/DELETED` 索引登记待清理引用，并立即请求 ObjectStore 删除；失败时 `UNAVAILABLE + object_ref` 进入同一 Worker 队列。
 - 权限拒绝、跨租户和不存在统一返回稳定 `RESOURCE_NOT_FOUND`，不泄露资源存在性。
 
 ## Observability
@@ -186,10 +188,10 @@ AVAILABLE -> DELETED
 - API 验证普通 Conversation participant 的 USER_SAFE、owner/admin 的 ADMIN_DEBUG、非参与者/跨租户 404、普通成员不能管理/删除、Cache-Control no-store 和无加密时拒绝开启。
 - 员工和团队工作台已显示结构化阶段；Router、成员、Finalizer 子 Run 独立展示，管理员策略和删除需确认；浏览器截图已覆盖 1440px 桌面和 390px 窄屏。
 - 员工工作台等用户点击后才读取思考正文，收起面板停止轮询；工作台组件测试验证显式读取时机。
-- Bearer/带引号凭据、短隐藏指令和完整工具参数/返回过滤已有回归测试，且两种视图共用服务端脱敏。
-- 过期/管理员删除先撤销读取权限，保留 object_ref 作为可重试队列；对象删除已排队后清空引用。对象存储失败重试和 MySQL pending cleanup 查询已测试。
-- MySQL Worker 清理会把终态 Run 遗留的旧 CAPTURING 收敛到 UNAVAILABLE；非终态 Run 不会被回收。
-- 前端全量 18 个测试文件、110 项通过；生产构建通过。Backend 全量为 476 passed、86 skipped；MySQL migration runner 与执行仓储集成合计 30 passed。
+- Bearer/带引号与 JSON 键凭据、`secret_ref`、大小写变化的短隐藏指令和完整工具参数/返回过滤已有回归测试，且两种视图共用服务端脱敏。
+- 过期/管理员删除先撤销读取权限，保留 object_ref 作为可重试队列；对象删除已排队后清空引用。对象存储失败重试、迟到上传撤销竞态和 MySQL pending cleanup 查询已测试。
+- MySQL Worker 对终态 Run 遗留的旧 CAPTURING 使用 compare-and-set 收敛到 UNAVAILABLE；并发完成时保留 AVAILABLE，迟到上传保持撤销状态并进入待清理引用队列。
+- 前端全量 18 个测试文件、110 项通过；生产构建通过。Backend 全量为 481 passed、86 skipped；MySQL migration runner 与执行仓储集成合计 30 passed。
 - OpenSpec `controlled-reasoning-debug --strict`、HTML parser、内联脚本语法、Ruff、compileall 和 `git diff --check` 通过。
 
 ### 未验证

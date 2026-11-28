@@ -35,8 +35,8 @@ _MIN_MAX_BYTES = 1024
 _MAX_MAX_BYTES = 10 * 1024 * 1024
 _SECRET_PATTERNS = (
     re.compile(r'''(?i)\bbearer\s+(?:"[^"]*"|'[^']*'|[^\s,;]+)'''),
-    re.compile(r'''(?i)(api[_-]?key|secret|token|password|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)'''),
-    re.compile(r'''(?i)(secretref)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)'''),
+    re.compile(r'''(?i)["']?(api[_-]?key|secret|token|password|authorization)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;{}]+)'''),
+    re.compile(r'''(?i)["']?(secret[_-]?ref)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;{}]+)'''),
 )
 _USER_SAFE_PATTERNS = (
     re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE),

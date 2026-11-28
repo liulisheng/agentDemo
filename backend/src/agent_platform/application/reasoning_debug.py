@@ -42,7 +42,8 @@ class ReasoningPayloadRepository(Protocol):
         status: ReasoningPayloadStatus,
         *,
         deleted_at: datetime | None = None,
-    ) -> None:
+        expected_status: ReasoningPayloadStatus | None = None,
+    ) -> bool:
         ...
 
     def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
@@ -79,6 +80,24 @@ class InMemoryReasoningDebugRepository:
         key = (payload.platform_id, payload.tenant_id, payload.run_id)
         existing = self._payloads.get(key)
         if existing is not None and existing.status is not ReasoningPayloadStatus.CAPTURING:
+            if (
+                existing.status in {
+                    ReasoningPayloadStatus.UNAVAILABLE,
+                    ReasoningPayloadStatus.EXPIRED,
+                    ReasoningPayloadStatus.DELETED,
+                }
+                and existing.object_ref is None
+                and payload.object_ref is not None
+            ):
+                existing = replace(
+                    existing,
+                    object_ref=payload.object_ref,
+                    content_sha256=payload.content_sha256,
+                    size_bytes=payload.size_bytes,
+                    encryption_key_version=payload.encryption_key_version,
+                    retention_expires_at=payload.retention_expires_at,
+                )
+                self._payloads[key] = existing
             return existing
         self._payloads[key] = payload
         return payload
@@ -96,8 +115,11 @@ class InMemoryReasoningDebugRepository:
         status: ReasoningPayloadStatus,
         *,
         deleted_at: datetime | None = None,
-    ) -> None:
+        expected_status: ReasoningPayloadStatus | None = None,
+    ) -> bool:
         payload = self.get_payload(identity, run_id)
+        if expected_status is not None and payload.status is not expected_status:
+            return False
         self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
             payload,
             status=status,
@@ -105,10 +127,15 @@ class InMemoryReasoningDebugRepository:
             if status in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}
             else None,
         )
+        return True
 
     def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
         payload = self.get_payload(identity, run_id)
-        if payload.status not in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}:
+        if payload.status not in {
+            ReasoningPayloadStatus.UNAVAILABLE,
+            ReasoningPayloadStatus.EXPIRED,
+            ReasoningPayloadStatus.DELETED,
+        }:
             raise DomainError("INVALID_STATE", "只能清除已撤销思考链的对象引用")
         self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
             payload,
@@ -131,7 +158,11 @@ class InMemoryReasoningDebugRepository:
                     and payload.retention_expires_at <= now
                 )
                 or (
-                    payload.status in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}
+                    payload.status in {
+                        ReasoningPayloadStatus.UNAVAILABLE,
+                        ReasoningPayloadStatus.EXPIRED,
+                        ReasoningPayloadStatus.DELETED,
+                    }
                     and payload.object_ref is not None
                 )
             )

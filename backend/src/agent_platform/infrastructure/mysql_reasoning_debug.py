@@ -130,12 +130,12 @@ class MySqlReasoningDebugRepository:
                 "retention_expires_at, created_at, deleted_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s,'REASONING',%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE "
-                "object_ref=IF(status='CAPTURING',VALUES(object_ref),object_ref), "
-                "content_sha256=IF(status='CAPTURING',VALUES(content_sha256),content_sha256), "
-                "size_bytes=IF(status='CAPTURING',VALUES(size_bytes),size_bytes), "
-                "encryption_key_version=IF(status='CAPTURING',VALUES(encryption_key_version),encryption_key_version), "
-                "redaction_version=IF(status='CAPTURING',VALUES(redaction_version),redaction_version), "
-                "retention_expires_at=IF(status='CAPTURING',VALUES(retention_expires_at),retention_expires_at), "
+                "content_sha256=IF(status='CAPTURING' OR (status IN ('UNAVAILABLE','EXPIRED','DELETED') AND object_ref IS NULL),VALUES(content_sha256),content_sha256), "
+                "size_bytes=IF(status='CAPTURING' OR (status IN ('UNAVAILABLE','EXPIRED','DELETED') AND object_ref IS NULL),VALUES(size_bytes),size_bytes), "
+                "encryption_key_version=IF(status='CAPTURING' OR (status IN ('UNAVAILABLE','EXPIRED','DELETED') AND object_ref IS NULL),VALUES(encryption_key_version),encryption_key_version), "
+                "redaction_version=IF(status='CAPTURING' OR (status IN ('UNAVAILABLE','EXPIRED','DELETED') AND object_ref IS NULL),VALUES(redaction_version),redaction_version), "
+                "retention_expires_at=IF(status='CAPTURING' OR (status IN ('UNAVAILABLE','EXPIRED','DELETED') AND object_ref IS NULL),VALUES(retention_expires_at),retention_expires_at), "
+                "object_ref=IF(status='CAPTURING' OR (status IN ('UNAVAILABLE','EXPIRED','DELETED') AND object_ref IS NULL),VALUES(object_ref),object_ref), "
                 "status=IF(status='CAPTURING',VALUES(status),status)",
                 (
                     payload.platform_id,
@@ -191,19 +191,24 @@ class MySqlReasoningDebugRepository:
         status: ReasoningPayloadStatus,
         *,
         deleted_at: datetime | None = None,
-    ) -> None:
+        expected_status: ReasoningPayloadStatus | None = None,
+    ) -> bool:
         with self._transaction() as (_, cursor):
+            expected_clause = " AND status=%s" if expected_status is not None else ""
             cursor.execute(
                 "UPDATE run_debug_reasoning_payloads SET status=%s, deleted_at=%s "
-                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s AND payload_kind='REASONING'",
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s AND payload_kind='REASONING'"
+                + expected_clause,
                 (
                     status.value,
                     self._db_datetime(deleted_at),
                     identity.platform_id,
                     identity.tenant_id,
                     run_id,
+                    *((expected_status.value,) if expected_status is not None else ()),
                 ),
             )
+            return cursor.rowcount == 1
 
     def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
         """对象删除已排队后清除引用，避免下轮重复进入过期清理。"""
@@ -212,7 +217,7 @@ class MySqlReasoningDebugRepository:
             cursor.execute(
                 "UPDATE run_debug_reasoning_payloads SET object_ref=NULL "
                 "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s "
-                "AND payload_kind='REASONING' AND status IN ('EXPIRED','DELETED')",
+                "AND payload_kind='REASONING' AND status IN ('UNAVAILABLE','EXPIRED','DELETED')",
                 (identity.platform_id, identity.tenant_id, run_id),
             )
 
@@ -229,7 +234,7 @@ class MySqlReasoningDebugRepository:
                 "FROM run_debug_reasoning_payloads "
                 "WHERE platform_id=%s AND ((status IN ('AVAILABLE','TRUNCATED') "
                 "AND retention_expires_at IS NOT NULL AND retention_expires_at <= %s) "
-                "OR (status IN ('EXPIRED','DELETED') AND object_ref IS NOT NULL)) "
+                "OR (status IN ('UNAVAILABLE','EXPIRED','DELETED') AND object_ref IS NOT NULL)) "
                 "ORDER BY retention_expires_at, payload_id LIMIT %s",
                 (platform_id, self._db_datetime(now), limit),
             )

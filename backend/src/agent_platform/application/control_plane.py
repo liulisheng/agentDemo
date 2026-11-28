@@ -288,7 +288,28 @@ class ControlPlaneService:
                 status=ReasoningPayloadStatus.UNAVAILABLE,
                 now=now,
             )
-        return self.reasoning_payload_repository.insert_payload(payload)
+        persisted = self.reasoning_payload_repository.insert_payload(payload)
+        if payload.object_ref is not None and (
+            persisted.object_ref != payload.object_ref
+            or persisted.status in {
+                ReasoningPayloadStatus.UNAVAILABLE,
+                ReasoningPayloadStatus.EXPIRED,
+                ReasoningPayloadStatus.DELETED,
+            }
+        ):
+            try:
+                if self.reasoning_raw_store is None:
+                    raise DomainError("OBJECT_STORE_UNAVAILABLE", "思考链对象存储不可用")
+                self.reasoning_raw_store.delete(identity, payload.object_ref)
+                if persisted.object_ref == payload.object_ref:
+                    self.reasoning_payload_repository.clear_object_ref(identity, run.run_id)
+            except Exception as error:  # noqa: BLE001 — 撤销状态保留对象引用供后台重试
+                _logger.warning(
+                    "revoked reasoning upload cleanup deferred run_id=%s error_type=%s",
+                    run.run_id,
+                    type(error).__name__,
+                )
+        return persisted
 
     def _begin_reasoning_capture(self, identity: IdentityContext, run: RunRecord) -> None:
         """Run 开始前发布状态索引，便于工作台轮询且不创建明文对象。"""
@@ -379,6 +400,7 @@ class ControlPlaneService:
                     identity,
                     run_id,
                     ReasoningPayloadStatus.UNAVAILABLE,
+                    expected_status=ReasoningPayloadStatus.CAPTURING,
                 )
         except DomainError as error:
             if error.code != "RESOURCE_NOT_FOUND":

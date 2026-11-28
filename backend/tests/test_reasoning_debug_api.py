@@ -53,6 +53,46 @@ def test_reasoning_policy_is_tenant_scoped_and_member_cannot_update() -> None:
     assert any(item["event_type"] == "REASONING_POLICY_UPDATED" for item in audit.json()["items"])
 
 
+def test_catalog_audit_allowlist_accepts_abandoned_capture_metadata() -> None:
+    from agent_platform.adapters.identity.fake import FakeIdentityProvider
+
+    client = TestClient(create_app())
+    catalog = client.app.state.catalog_service
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+
+    event = catalog.record_reasoning_debug_event(
+        identity,
+        "REASONING_CAPTURE_ABANDONED",
+        resource_type="run_reasoning",
+        resource_id="run-capture-abandoned",
+        payload={
+            "run_id": "run-capture-abandoned",
+            "payload_id": "payload-capture-abandoned",
+            "reasoning_status": "UNAVAILABLE",
+            "outcome": "SUCCESS",
+        },
+        actor_type="SYSTEM",
+    )
+
+    assert event.event_type == "REASONING_CAPTURE_ABANDONED"
+    assert event.actor_type == "SYSTEM"
+    assert "reasoning content" not in str(event.payload)
+    cleanup_event = catalog.record_reasoning_debug_event(
+        identity,
+        "REASONING_PAYLOAD_CLEANED",
+        resource_type="run_reasoning",
+        resource_id="run-late-upload",
+        payload={
+            "run_id": "run-late-upload",
+            "payload_id": "payload-late-upload",
+            "reasoning_status": "UNAVAILABLE",
+            "outcome": "SUCCESS",
+        },
+        actor_type="SYSTEM",
+    )
+    assert cleanup_event.event_type == "REASONING_PAYLOAD_CLEANED"
+
+
 def test_reasoning_policy_requires_encrypted_store_when_enabled() -> None:
     client = TestClient(create_app())
     response = client.put(

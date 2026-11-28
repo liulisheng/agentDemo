@@ -142,6 +142,70 @@ def test_reasoning_store_failure_does_not_change_run_outcome(tmp_path) -> None:
     assert service.get_reasoning_payload(identity, run.run_id).status is ReasoningPayloadStatus.UNAVAILABLE
 
 
+def test_late_reasoning_upload_is_deleted_if_admin_revokes_capturing_run(tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    catalog = CatalogService(InMemoryCatalogRepository())
+    skill = catalog.create_skill(identity, "分析技能", SkillType.INSTRUCTION, "分析用户问题", [])
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "分析助手", "分析", "定位运行问题")
+    version = catalog.create_employee_version(identity, employee.employee_id, "你是分析助手", [skill.skill_id], [])
+    catalog.publish_employee_version(identity, employee.employee_id, version.version)
+    deployment = configure_in_memory_deployment(catalog, identity, catalog.deploy(identity, employee.employee_id, version.version))
+
+    class _DeleteDuringInsertRepository(InMemoryReasoningDebugRepository):
+        def insert_payload(self, payload):
+            current = self._payloads.get((payload.platform_id, payload.tenant_id, payload.run_id))
+            if current is not None and current.status is ReasoningPayloadStatus.CAPTURING:
+                self.update_status(
+                    identity,
+                    payload.run_id,
+                    ReasoningPayloadStatus.DELETED,
+                    deleted_at=datetime.now(UTC),
+                )
+            return super().insert_payload(payload)
+
+    class _TrackingObjectStore(LocalObjectStore):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.deleted_refs: list[str] = []
+
+        def delete(self, object_ref: str, platform_id: str, tenant_id: str) -> None:
+            self.deleted_refs.append(object_ref)
+            super().delete(object_ref, platform_id, tenant_id)
+
+    key = bytes(range(32))
+    object_store = _TrackingObjectStore(
+        tmp_path / "late-upload",
+        require_encryption=True,
+        encryption_secret_ref=SecretRef("secret/late-upload"),
+        encryption_key_version="v1",
+        key_provider=FakeSecretProvider({
+            "secret/late-upload@v1": {"key_base64": base64.b64encode(key).decode("ascii")}
+        }),
+    )
+    repository = _DeleteDuringInsertRepository()
+    policy_service = ReasoningPolicyService(repository, object_store)
+    policy_service.update(identity, ReasoningPolicy(enabled=True))
+    control = ControlPlaneService(
+        catalog,
+        FakeRuntimeAdapter(),
+        object_store=object_store,
+        reasoning_policy_service=policy_service,
+        reasoning_payload_repository=repository,
+    )
+    session = control.create_session(identity, deployment.deployment_id)
+
+    run = control.create_run(identity, session.session_id, "删除竞态任务", "late-reasoning-delete")
+
+    payload = control.get_reasoning_payload(identity, run.run_id)
+    assert run.status.value == "succeeded"
+    assert payload.status is ReasoningPayloadStatus.DELETED
+    assert payload.object_ref is None
+    assert len(object_store.deleted_refs) == 1
+
+
 def test_run_exposes_capturing_state_while_runtime_is_active() -> None:
     identity = FakeIdentityProvider().resolve_identity("admin-local")
     catalog = CatalogService(InMemoryCatalogRepository())

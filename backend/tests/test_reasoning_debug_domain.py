@@ -105,6 +105,20 @@ def test_redactor_filters_hidden_instruction_even_with_case_changes() -> None:
     assert "follow secret systems rules" not in filtered
 
 
+def test_redactor_removes_json_credentials_and_secret_ref_aliases() -> None:
+    from agent_platform.domain.reasoning_debug import ReasoningRedactor
+
+    segment = ReasoningSegment(
+        1,
+        "reasoning/message",
+        '{"api_key": "json-api-secret-5842", "secret_ref": "vault/team/database-password"}',
+    )
+    for view in (ReasoningView.USER_SAFE, ReasoningView.ADMIN_DEBUG):
+        text = ReasoningRedactor.redact(view, (segment,))[0].text
+        assert "json-api-secret-5842" not in text
+        assert "vault/team/database-password" not in text
+
+
 def test_capture_truncates_on_utf8_boundary() -> None:
     capture = ReasoningCapture(ReasoningPolicy(enabled=True, max_bytes=1024))
     capture.append(ReasoningSegment(1, "reasoning/delta", "中文思考内容" * 200))

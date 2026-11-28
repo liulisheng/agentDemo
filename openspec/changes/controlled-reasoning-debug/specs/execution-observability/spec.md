@@ -81,7 +81,12 @@
 #### Scenario: Terminal Run leaves capture incomplete
 
 - **WHEN** Run 已进入 `SUCCEEDED`、`FAILED`、`CANCELLED` 或 `UNKNOWN`，且思考链索引超过 5 分钟仍为 `CAPTURING`
-- **THEN** 清理 Worker 将索引收敛为 `UNAVAILABLE`；仍在运行或等待审批的 Run 不受影响
+- **THEN** 清理 Worker 通过 `CAPTURING` compare-and-set 将索引收敛为 `UNAVAILABLE`；若捕获已完成则不覆盖，仍在运行或等待审批的 Run 不受影响
+
+#### Scenario: Capture upload finishes after revocation
+
+- **WHEN** 管理员删除或终态清理已将索引改为 `DELETED`/`UNAVAILABLE`，随后较慢的 ObjectStore 上传完成
+- **THEN** 正文不得恢复可读；上传对象立即删除，若删除失败则将引用挂入 `DELETED`/`UNAVAILABLE + object_ref` 清理队列供 Worker 重试
 
 #### Scenario: Duplicate completion is retried
 

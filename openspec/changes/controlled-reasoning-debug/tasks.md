@@ -12,7 +12,7 @@
 - [x] 2.1 新增 `ReasoningPolicyService`，读取/更新租户策略并在 Run 创建时固化快照；策略关闭或 ObjectStore 未加密时拒绝启用。
 - [x] 2.2 新增 `ReasoningCapture` 端口和实现，只接收 allowlist reasoning 事件，按 sequence 聚合并按 UTF-8 字节上限截断。
 - [x] 2.3 新增 `ReasoningRedactor`，生成 `USER_SAFE` 和 `ADMIN_DEBUG` 展示数据；覆盖 Bearer、短隐藏指令、同次 Run 完整工具参数/返回及跨租户字段过滤回归测试。
-- [x] 2.4 复用 `RawPayloadPolicy`/加密 ObjectStore 保存正文，新增 `ReasoningPayloadRepository` 幂等写入、状态更新、删除和过期清理；管理员删除/过期失败可重试，终态 Run 遗留 CAPTURING 可收敛，捕获故障不得改变 Run 终态。
+- [x] 2.4 复用 `RawPayloadPolicy`/加密 ObjectStore 保存正文，新增 `ReasoningPayloadRepository` 幂等写入、CAS 状态更新、删除和过期清理；撤销与迟到上传竞争时不恢复读取且对象删除可重试，终态 Run 遗留 CAPTURING 可安全收敛，捕获故障不得改变 Run 终态。
 - [x] 2.5 为 Fake、Harness 和 Codex Runtime 适配器补充 reasoning 事件归一化测试；没有正文的 Provider 必须返回 `UNAVAILABLE` 而不伪造内容。
 
 ## 3. API、权限和审计
