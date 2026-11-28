@@ -176,35 +176,48 @@ AVAILABLE -> DELETED
 
 ### 已验证
 
-- 既有 `LocalRawPayloadStore` 支持加密、租户隔离、保留期限和删除。
-- 既有 `RawPayloadPolicy` 默认关闭且 MySQL 只保存对象元数据。
-- 员工工作台和团队工作台已有阶段、任务、事件和权限样式基线。
-- 现有 Fake Runtime 已生成 reasoning 起止事件，Trace 映射已有思考阶段摘要。
+- `ReasoningPolicy` 默认关闭，RunSnapshot 固化 `enabled`、保留天数、字节上限和脱敏版本；策略只影响新 Run。
+- allowlist 捕获器只接受显式 reasoning 事件，员工/Skill 指令和团队内部任务 Prompt 在 ADMIN_DEBUG 保存前过滤；USER_SAFE 读取额外脱敏邮箱和本地内部路径。
+- 加密 ObjectStore、MySQL 索引、Run 冪等、CAPTURING 状态、捕获故障隔离、过期/删除状态和审计元数据有单元及集成测试覆盖。
+- V015 正向迁移、down、`information_schema.TABLES/COLUMNS` 中文 COMMENT、幂等唯一索引、MediaAsset 外键与 GC 对象保护通过一次性 MySQL 8.4 集成测试。
+- API 验证普通 Conversation participant 的 USER_SAFE、owner/admin 的 ADMIN_DEBUG、非参与者/跨租户 404、普通成员不能管理/删除、Cache-Control no-store 和无加密时拒绝开启。
+- 员工和团队工作台已显示结构化阶段；Router、成员、Finalizer 子 Run 独立展示，管理员策略和删除需确认；浏览器截图已覆盖 1440px 桌面和 390px 窄屏。
+- 过期清理先写入 EXPIRED 撤销读取权限，保留 object_ref 作为可重试队列；对象删除已排队后清空引用。对象存储失败重试和 MySQL pending cleanup 查询已测试。
+- 前端全量 18 个测试文件、110 项通过；生产构建通过。Backend 全量为 470 passed、86 skipped；MySQL migration runner 与执行仓储集成合计 30 passed。
+- OpenSpec `controlled-reasoning-debug --strict`、HTML parser、内联脚本语法、Ruff、compileall 和 `git diff --check` 通过。
 
 ### 未验证
 
-- 真实 DeepSeek/Codex Provider 的 reasoning 正文事件字段和脱敏边界。
-- 新增 MySQL 表与 `information_schema` 中文 COMMENT 验证。
-- 普通用户参与者权限和团队子 Run 聚合 API。
-- 加密思考链在真实 Run Worker 重启、重试、过期清理和对象存储故障中的行为。
-- HTML 原型与真实 React 实现的逐项视觉差异，需要实施后复核。
+- 真实 DeepSeek/Codex Provider 实际是否输出显式 reasoning 事件及其供应商字段；不输出正文时按 UNAVAILABLE 显示，不伪造思考链。
+- 真实身份中心、云 KMS/S3 类对象存储和多节点 Run Worker 的生产故障/重启演练。
+- 外部审计系统和备份介质中的保留、删除运行手册。
 
 ## Verification Commands
 
 ```bash
+(cd backend && python -m pytest tests -q)
+(cd backend && python -m ruff check src tests && python -m compileall -q src)
+(cd frontend && npm test -- --run --maxWorkers=1 --minWorkers=1 && npm run build)
+openspec validate controlled-reasoning-debug --strict --no-interactive
 python - <<'PY'
 from html.parser import HTMLParser
 from pathlib import Path
-HTMLParser().feed(Path('docs/原型/思考链与管理员调试.html').read_text())
+import re
+html = Path('docs/原型/思考链与管理员调试.html').read_text()
+HTMLParser().feed(html)
+Path('/tmp/controlled-reasoning-debug-prototype.js').write_text(
+    re.search(r'<script(?:\s[^>]*)?>(.*?)</script>', html, re.S|re.I).group(1)
+)
 print('HTML parser: OK')
 PY
 node --check /tmp/controlled-reasoning-debug-prototype.js
 git diff --check
 ```
 
-实施阶段还需补充：
+MySQL 集成命令需要本机 disposable MySQL 8.4；密码只通过进程环境传入：
 
 ```bash
-cd frontend && npm test -- --run src/features/platform/ConversationWorkbench.test.tsx src/features/platform/TeamWorkbench.test.tsx
-cd backend && python -m pytest tests/test_raw_payload_policy.py tests/test_reasoning_debug_api.py tests/integration/test_mysql_reasoning_debug.py -q
+cd backend
+AGENT_PLATFORM_MYSQL_TEST_ALLOW_CREATE_DATABASE=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3309 MYSQL_USER=root MYSQL_PASSWORD='<一次性数据库密码>' \
+python -m pytest tests/integration/test_mysql_migration_runner.py tests/integration/test_mysql_execution_repository.py -q
 ```

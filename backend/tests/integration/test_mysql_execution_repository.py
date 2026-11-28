@@ -136,7 +136,13 @@ def test_session_and_run_snapshots_survive_repository_recreation(mysql_execution
     runtime = CapturingRuntime()
     control_plane = ControlPlaneService(catalog, runtime, persistence=execution_repository)
     session = control_plane.create_session(identity, deployment.deployment_id)
-    run = control_plane.create_run(identity, session.session_id, "你好", "persistent-run-1")
+    run = control_plane.create_run(
+        identity,
+        session.session_id,
+        "你好",
+        "persistent-run-1",
+        reasoning_prompt_private=True,
+    )
     assert runtime.last_request.model_route_snapshot is not None
     assert runtime.last_request.model_route_snapshot.model_id == "fake-model"
 
@@ -164,6 +170,7 @@ def test_session_and_run_snapshots_survive_repository_recreation(mysql_execution
     assert loaded_session.trace_id == run.trace_id
     assert loaded_session.model_route_id == route.route_id
     assert loaded_run.snapshot.employee_id == employee.employee_id
+    assert loaded_run.snapshot.reasoning_prompt_private is True
     assert loaded_run.snapshot.employee_version == 1
     assert loaded_run.submitted_by_user_id == identity.user_id
     assert loaded_run.snapshot.model_route_id == route.route_id
@@ -186,7 +193,13 @@ def test_session_and_run_snapshots_survive_repository_recreation(mysql_execution
     assert any(span.span_type is SpanType.SESSION for span in timeline.spans)
     assert any(span.span_type is SpanType.RESULT for span in timeline.spans)
     assert execution_repository.list_usage_records(identity, run.run_id)[0].model_route_id == route.route_id
-    same_run = restarted.create_run(identity, session.session_id, "你好", "persistent-run-1")
+    same_run = restarted.create_run(
+        identity,
+        session.session_id,
+        "你好",
+        "persistent-run-1",
+        reasoning_prompt_private=True,
+    )
     assert same_run.run_id == run.run_id
     with pytest.raises(DomainError) as api_conflict:
         restarted.create_run(identity, session.session_id, "不同请求", "persistent-run-1")

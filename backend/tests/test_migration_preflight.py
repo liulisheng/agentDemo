@@ -145,6 +145,31 @@ def test_partial_v014_worker_heartbeat_schema_fails_closed() -> None:
     assert result.action is PreflightAction.BLOCK_PARTIAL_MIGRATION
 
 
+def test_schema_version_15_requires_reasoning_tables_and_columns() -> None:
+    from agent_platform.infrastructure.migrations import (
+        V001_SENTINEL_OBJECTS,
+        V002_SENTINEL_OBJECTS,
+        V015_PAYLOAD_COLUMNS,
+        V015_POLICY_COLUMNS,
+        V015_SENTINEL_OBJECTS,
+    )
+
+    result = MigrationPreflight().assess(
+        MigrationBaseline(
+            schema_version=3,
+            schema_objects=V001_SENTINEL_OBJECTS | V002_SENTINEL_OBJECTS | V003_OBJECTS | V015_SENTINEL_OBJECTS,
+            schema_columns={
+                "sessions": frozenset({"last_message_sequence"}),
+                "debug_reasoning_policies": V015_POLICY_COLUMNS,
+                "run_debug_reasoning_payloads": V015_PAYLOAD_COLUMNS.difference({"object_ref"}),
+            },
+            introspection_available=True,
+        )
+    )
+    assert result.action is PreflightAction.BLOCK_PARTIAL_MIGRATION
+    assert any("run_debug_reasoning_payloads.object_ref" in error for error in result.errors)
+
+
 def test_complete_v003_marker_without_checksum_requires_forward_v004() -> None:
     result = MigrationPreflight().assess(
         MigrationBaseline(schema_version=3, schema_objects=V003_OBJECTS)

@@ -96,7 +96,7 @@ class ReasoningPolicyUpdateRequest(TenantAwareRequest):
     enabled: bool = False
     retention_days: int = Field(default=7, ge=1, le=30)
     max_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024)
-    redaction_version: str = Field(default="USER_SAFE_V1", min_length=1, max_length=64)
+    redaction_version: Literal["USER_SAFE_V1"] = "USER_SAFE_V1"
 
 class ModelRouteCreateRequest(TenantAwareRequest):
     alias: str = Field(min_length=1, max_length=128)

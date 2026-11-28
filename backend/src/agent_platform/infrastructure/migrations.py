@@ -869,6 +869,22 @@ class MigrationPreflight:
                 current,
                 errors=("v015_objects_present_without_schema_version",),
             )
+        if current is not None and current >= 15 and not complete_v015:
+            missing = sorted(V015_SENTINEL_OBJECTS.difference(found_v015_objects))
+            missing.extend(
+                "debug_reasoning_policies." + column
+                for column in sorted(V015_POLICY_COLUMNS.difference(found_v015_policy_columns))
+            )
+            missing.extend(
+                "run_debug_reasoning_payloads." + column
+                for column in sorted(V015_PAYLOAD_COLUMNS.difference(found_v015_payload_columns))
+            )
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                current,
+                warnings=tuple(warnings),
+                errors=("partial_v015_schema:" + ",".join(missing),),
+            )
         if complete_v014 and (current is None or current < 14):
             return MigrationPreflightResult(
                 PreflightAction.BLOCK_PARTIAL_MIGRATION,

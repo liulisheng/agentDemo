@@ -38,6 +38,10 @@ _SECRET_PATTERNS = (
     re.compile(r"(?i)bearer\s+[a-z0-9._-]+"),
     re.compile(r"(?i)secretref\s*[:=]\s*[^\s,;]+"),
 )
+_USER_SAFE_PATTERNS = (
+    re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE),
+    re.compile(r"(?:/Users/|/home/|/var/|/tmp/|[A-Z]:\\Users\\)[^\s,;]+", re.IGNORECASE),
+)
 _PRIVATE_MARKERS = (
     "system prompt",
     "hidden prompt",
@@ -64,6 +68,8 @@ class ReasoningPolicy:
         if not _MIN_MAX_BYTES <= self.max_bytes <= _MAX_MAX_BYTES:
             raise ValueError("max_bytes must be between 1024 and 10485760")
         _require_text(self.redaction_version, "redaction_version")
+        if self.redaction_version != "USER_SAFE_V1":
+            raise ValueError("redaction_version is not supported")
 
     @classmethod
     def default(cls) -> ReasoningPolicy:
@@ -191,15 +197,22 @@ class ReasoningRedactor:
     def redact(
         view: ReasoningView,
         segments: Iterable[ReasoningSegment],
+        *,
+        forbidden_texts: Iterable[str] = (),
     ) -> tuple[ReasoningSegment, ...]:
-        del view  # 两种视图都必须过滤凭据和隐藏指令，差异由授权范围决定。
+        blocked = tuple(text for text in forbidden_texts if isinstance(text, str) and len(text.encode("utf-8")) >= 16)
         redacted: list[ReasoningSegment] = []
         for segment in segments:
             text = segment.text
+            if any(forbidden in text for forbidden in blocked):
+                text = "[已过滤隐藏指令或内部任务上下文]"
             if any(marker in text.lower() for marker in _PRIVATE_MARKERS):
                 text = "[已过滤内部指令或隐藏 Prompt]"
             for pattern in _SECRET_PATTERNS:
                 text = pattern.sub(lambda match: f"{match.group(1) if match.lastindex else '敏感字段'}=[已过滤]", text)
+            if view is ReasoningView.USER_SAFE:
+                text = _USER_SAFE_PATTERNS[0].sub("[已脱敏邮箱]", text)
+                text = _USER_SAFE_PATTERNS[1].sub("[已脱敏内部路径]", text)
             redacted.append(
                 ReasoningSegment(
                     sequence=segment.sequence,
@@ -214,7 +227,18 @@ class ReasoningRedactor:
 class ReasoningCapture:
     """聚合 allowlist reasoning 事件，并按 UTF-8 字节上限生成安全结果。"""
 
-    _ALLOWLIST = frozenset({"reasoning/delta", "reasoning/message", "assistant/reasoning"})
+    _ALLOWLIST = frozenset(
+        {
+            "reasoning/delta",
+            "reasoning/message",
+            "assistant/reasoning",
+            "reasoning_delta",
+            "reasoning_content",
+            "reasoning_content_delta",
+            "reasoning_text_delta",
+            "llm/reasoning_delta",
+        }
+    )
 
     def __init__(self, policy: ReasoningPolicy) -> None:
         self.policy = policy
@@ -225,7 +249,16 @@ class ReasoningCapture:
             return
         self._segments.append(segment)
 
-    def finish(self, *, view: ReasoningView = ReasoningView.USER_SAFE) -> ReasoningCaptureResult:
+    @property
+    def segments(self) -> tuple[ReasoningSegment, ...]:
+        return tuple(sorted(self._segments, key=lambda item: item.sequence))
+
+    def finish(
+        self,
+        *,
+        view: ReasoningView = ReasoningView.USER_SAFE,
+        forbidden_texts: Iterable[str] = (),
+    ) -> ReasoningCaptureResult:
         if not self.policy.enabled:
             return ReasoningCaptureResult(ReasoningPayloadStatus.DISABLED)
         if not self._segments:
@@ -234,7 +267,7 @@ class ReasoningCapture:
                 error_code="REASONING_UNAVAILABLE",
             )
 
-        safe_segments = ReasoningRedactor.redact(view, sorted(self._segments, key=lambda item: item.sequence))
+        safe_segments = ReasoningRedactor.redact(view, self.segments, forbidden_texts=forbidden_texts)
         output: list[ReasoningSegment] = []
         used = 0
         truncated = False

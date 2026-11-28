@@ -129,7 +129,14 @@ class MySqlReasoningDebugRepository:
                 "object_ref, content_sha256, size_bytes, encryption_key_version, redaction_version, status, "
                 "retention_expires_at, created_at, deleted_at) "
                 "VALUES (%s,%s,%s,%s,%s,%s,'REASONING',%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                "ON DUPLICATE KEY UPDATE payload_id=payload_id",
+                "ON DUPLICATE KEY UPDATE "
+                "object_ref=IF(status='CAPTURING',VALUES(object_ref),object_ref), "
+                "content_sha256=IF(status='CAPTURING',VALUES(content_sha256),content_sha256), "
+                "size_bytes=IF(status='CAPTURING',VALUES(size_bytes),size_bytes), "
+                "encryption_key_version=IF(status='CAPTURING',VALUES(encryption_key_version),encryption_key_version), "
+                "redaction_version=IF(status='CAPTURING',VALUES(redaction_version),redaction_version), "
+                "retention_expires_at=IF(status='CAPTURING',VALUES(retention_expires_at),retention_expires_at), "
+                "status=IF(status='CAPTURING',VALUES(status),status)",
                 (
                     payload.platform_id,
                     payload.tenant_id,
@@ -148,7 +155,19 @@ class MySqlReasoningDebugRepository:
                     self._db_datetime(payload.deleted_at),
                 ),
             )
-        return payload
+            cursor.execute(
+                "SELECT platform_id, tenant_id, payload_id, run_id, orchestration_id, task_id, object_ref, "
+                "content_sha256, size_bytes, encryption_key_version, redaction_version, status, "
+                "retention_expires_at, created_at, deleted_at "
+                "FROM run_debug_reasoning_payloads "
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s AND payload_kind='REASONING'",
+                (payload.platform_id, payload.tenant_id, payload.run_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise DomainError("INVALID_STATE", "思考链索引写入后无法读取")
+            persisted = self._payload(row)
+        return persisted
 
     def get_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
         with self._reader() as (_, cursor):
@@ -185,19 +204,34 @@ class MySqlReasoningDebugRepository:
                     run_id,
                 ),
             )
-            if cursor.rowcount == 0:
-                raise DomainError("RESOURCE_NOT_FOUND", "思考链不存在")
 
-    def list_expired(self, *, now: datetime) -> tuple[ReasoningPayloadIndex, ...]:
+    def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
+        """对象删除已排队后清除引用，避免下轮重复进入过期清理。"""
+
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "UPDATE run_debug_reasoning_payloads SET object_ref=NULL "
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s "
+                "AND payload_kind='REASONING' AND status='EXPIRED'",
+                (identity.platform_id, identity.tenant_id, run_id),
+            )
+
+    def list_expired(
+        self, *, platform_id: str, now: datetime, limit: int = 100
+    ) -> tuple[ReasoningPayloadIndex, ...]:
+        if not 1 <= limit <= 500:
+            raise ValueError("reasoning cleanup limit must be between 1 and 500")
         with self._reader() as (_, cursor):
             cursor.execute(
                 "SELECT platform_id, tenant_id, payload_id, run_id, orchestration_id, task_id, object_ref, "
                 "content_sha256, size_bytes, encryption_key_version, redaction_version, status, "
                 "retention_expires_at, created_at, deleted_at "
                 "FROM run_debug_reasoning_payloads "
-                "WHERE status IN ('AVAILABLE','TRUNCATED') AND retention_expires_at IS NOT NULL "
-                "AND retention_expires_at <= %s",
-                (self._db_datetime(now),),
+                "WHERE platform_id=%s AND ((status IN ('AVAILABLE','TRUNCATED') "
+                "AND retention_expires_at IS NOT NULL AND retention_expires_at <= %s) "
+                "OR (status='EXPIRED' AND object_ref IS NOT NULL)) "
+                "ORDER BY retention_expires_at, payload_id LIMIT %s",
+                (platform_id, self._db_datetime(now), limit),
             )
             rows = cursor.fetchall()
         return tuple(self._payload(row) for row in rows)

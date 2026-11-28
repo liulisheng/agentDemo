@@ -194,6 +194,24 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
         createdAt,
       }
     }
+    const visibleSpanPhase: Record<string, { label: string; text: string }> = {
+      context: { label: '上下文准备', text: '已整理本次 Run 固定的员工指令、Skill 和可用工具权限摘要。' },
+      model: { label: '模型处理', text: '员工正在分析任务或生成答复。' },
+      approval: { label: '等待审批', text: '当前步骤需要授权确认后继续。' },
+      result: { label: '结果汇总', text: '本轮运行结果已整理并固定。' },
+    }
+    const visiblePhase = visibleSpanPhase[span.span_type]
+    if (visiblePhase) {
+      return {
+        id: `span-${span.id}`,
+        role: 'run',
+        label: visiblePhase.label,
+        status,
+        text: visiblePhase.text,
+        detail: eventType,
+        createdAt,
+      }
+    }
     if (span.span_type === 'tool') {
       const toolLabel = readableToolName(toolName)
       if (eventType === 'tool/result') {
@@ -692,11 +710,12 @@ export function ConversationWorkbenchPage() {
       reasoning={reasoningQuery.data ?? null}
       reasoningLoading={reasoningQuery.isLoading || reasoningQuery.isFetching}
       reasoningError={errorMessage(reasoningQuery.error)}
-      canManageReasoning={currentIdentity.roleName === '管理员'}
+      onRetryReasoning={() => { void reasoningQuery.refetch() }}
+      canManageReasoning={reasoningPolicyQuery.data?.can_manage_reasoning ?? false}
       reasoningBusy={deleteReasoningMutation.isPending}
       onDeleteReasoning={runId ? () => deleteReasoningMutation.mutateAsync() : undefined}
       reasoningPolicy={reasoningPolicyQuery.data ?? null}
-      onOpenReasoningPolicy={currentIdentity.roleName === '管理员' ? () => setReasoningPolicyOpen(true) : undefined}
+      onOpenReasoningPolicy={reasoningPolicyQuery.data?.can_manage_reasoning ? () => setReasoningPolicyOpen(true) : undefined}
       snapshot={snapshot}
       approval={authorizedApproval && runStatus === 'AWAITING_APPROVAL' ? {
         toolName: approvalToolName ?? authorizedApproval.tool_id,

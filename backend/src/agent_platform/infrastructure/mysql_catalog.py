@@ -90,6 +90,37 @@ class MySqlCatalogRepository:
             cursor.close()
             connection.close()
 
+    def record_audit_event(self, identity: IdentityContext, event: AuditEventRecord) -> None:
+        """原子追加已由应用层白名单验证的租户审计元数据。"""
+
+        if event.platform_id != identity.platform_id or event.tenant_id != identity.tenant_id:
+            raise DomainError("RESOURCE_NOT_FOUND", "资源不存在")
+        if event.actor_type not in {"USER", "SYSTEM"}:
+            raise DomainError("INVALID_ARGUMENT", "审计 actor_type 非法")
+        if event.actor_type == "USER" and event.actor_user_id != identity.user_id:
+            raise DomainError("AUTHORIZATION_DENIED", "审计 actor 必须与当前身份一致")
+        if event.actor_type == "SYSTEM" and event.actor_user_id is not None:
+            raise DomainError("INVALID_ARGUMENT", "SYSTEM 审计事件不能设置用户 actor")
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "INSERT INTO audit_events "
+                "(platform_id,tenant_id,event_id,actor_type,actor_user_id,run_id,event_type,policy_version,"
+                "resource_type,resource_id,payload_json) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,'reasoning-debug-v1',%s,%s,%s)",
+                (
+                    identity.platform_id,
+                    identity.tenant_id,
+                    event.event_id,
+                    event.actor_type,
+                    event.actor_user_id,
+                    event.payload.get("run_id"),
+                    event.event_type,
+                    event.resource_type,
+                    event.resource_id,
+                    _json_dump(dict(event.payload)),
+                ),
+            )
+
     @contextmanager
     def _reader(self) -> Iterator[tuple[Any, Any]]:
         connection = self._connection_factory()

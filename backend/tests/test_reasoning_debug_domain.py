@@ -42,6 +42,19 @@ def test_capture_ignores_non_reasoning_events_and_redacts_private_content() -> N
     assert "普通答复" not in result.text
 
 
+def test_user_safe_and_admin_debug_views_keep_separate_redaction_levels() -> None:
+    segments = (ReasoningSegment(1, "reasoning/message", "联系 alice@example.com 查看 /Users/alice/private.txt api_key=top-secret"),)
+
+    from agent_platform.domain.reasoning_debug import ReasoningRedactor
+
+    safe_text = ReasoningRedactor.redact(ReasoningView.USER_SAFE, segments)[0].text
+    admin_text = ReasoningRedactor.redact(ReasoningView.ADMIN_DEBUG, segments)[0].text
+    assert "alice@example.com" not in safe_text
+    assert "/Users/alice/private.txt" not in safe_text
+    assert "alice@example.com" in admin_text
+    assert "top-secret" not in safe_text + admin_text
+
+
 def test_capture_truncates_on_utf8_boundary() -> None:
     capture = ReasoningCapture(ReasoningPolicy(enabled=True, max_bytes=1024))
     capture.append(ReasoningSegment(1, "reasoning/delta", "中文思考内容" * 200))

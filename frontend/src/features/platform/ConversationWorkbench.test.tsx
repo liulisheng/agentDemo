@@ -28,6 +28,20 @@ type WorkbenchProps = {
     internal?: boolean
     detail?: string
   }>
+  reasoning?: {
+    run_id: string
+    payload_id: string
+    status: 'DISABLED' | 'CAPTURING' | 'AVAILABLE' | 'TRUNCATED' | 'UNAVAILABLE' | 'EXPIRED' | 'DELETED'
+    view: 'USER_SAFE' | 'ADMIN_DEBUG'
+    engine_name?: string | null
+    redaction_version: string
+    size_bytes: number
+    truncated: boolean
+    retention_expires_at?: string | null
+    content: Array<{ sequence: number; event_type: string; text: string; created_at?: string | null }>
+  } | null
+  canManageReasoning?: boolean
+  onDeleteReasoning?: () => void | Promise<unknown>
   snapshot?: {
     employeeName: string
     employeeVersion: number
@@ -219,7 +233,7 @@ test('shows the answer strategy in the Run snapshot and thinking phase in the ti
         id: 'thinking-1',
         role: 'run',
         label: '思考中',
-        text: '正在整理任务约束。原始思考链不会展示。',
+        text: '正在整理任务约束。可按权限查看脱敏思考链。',
         status: '进行中',
       }]}
     />,
@@ -228,7 +242,45 @@ test('shows the answer strategy in the Run snapshot and thinking phase in the ti
   expect(screen.getByText('深度思考 · 强度高 · 标准答复')).toBeInTheDocument()
   expect(screen.getByText('推理预算：8,192 token · 最大工具步骤：20')).toBeInTheDocument()
   expect(screen.getByText('思考中')).toBeInTheDocument()
-  expect(screen.getByText('正在整理任务约束。原始思考链不会展示。')).toBeInTheDocument()
+  expect(screen.getByText('正在整理任务约束。可按权限查看脱敏思考链。')).toBeInTheDocument()
+})
+
+test('participant can read a user-safe reasoning chain without administrator controls', async () => {
+  const user = userEvent.setup()
+  render(
+    <Workbench
+      conversations={[conversation]}
+      selectedConversationId="conv-1"
+      timeline={[{ id: 'thinking-1', role: 'run', label: '思考中', detail: 'reasoning_started', text: '正在分析任务。' }]}
+      reasoning={{ run_id: 'run-1', payload_id: 'payload-1', status: 'AVAILABLE', view: 'USER_SAFE', redaction_version: 'USER_SAFE_V1', size_bytes: 24, truncated: false, content: [{ sequence: 1, event_type: 'reasoning/message', text: '正在确认数据范围。' }] }}
+      canManageReasoning={false}
+    />,
+  )
+
+  await user.click(screen.getByRole('button', { name: '查看思考链' }))
+  expect(screen.getByText('正在确认数据范围。')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '删除思考链' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '思考链策略' })).not.toBeInTheDocument()
+})
+
+test('administrator must confirm before deleting a reasoning chain', async () => {
+  const user = userEvent.setup()
+  const onDeleteReasoning = vi.fn().mockResolvedValue(undefined)
+  render(
+    <Workbench
+      conversations={[conversation]}
+      selectedConversationId="conv-1"
+      timeline={[{ id: 'thinking-1', role: 'run', label: '思考中', detail: 'reasoning_started', text: '正在分析任务。' }]}
+      reasoning={{ run_id: 'run-1', payload_id: 'payload-1', status: 'AVAILABLE', view: 'ADMIN_DEBUG', redaction_version: 'USER_SAFE_V1', size_bytes: 24, truncated: false, content: [{ sequence: 1, event_type: 'reasoning/message', text: '正在确认数据范围。' }] }}
+      canManageReasoning
+      onDeleteReasoning={onDeleteReasoning}
+    />,
+  )
+  await user.click(screen.getByRole('button', { name: '查看思考链' }))
+  await user.click(screen.getByRole('button', { name: '删除思考链' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('消息和 Trace 会保留')
+  await user.click(screen.getByRole('button', { name: '确认删除思考链' }))
+  expect(onDeleteReasoning).toHaveBeenCalledOnce()
 })
 
 test('narrow viewport keeps all three workbench regions available', () => {

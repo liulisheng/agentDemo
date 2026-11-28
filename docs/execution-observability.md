@@ -1,7 +1,7 @@
 # 执行观测与 Trace
 
-更新时间：2026-11-15
-状态：Trace/Usage/RawPayload 契约已验证
+更新时间：2026-11-29
+状态：Trace/Usage/RawPayload 与受控思考链契约已验证；真实 Provider reasoning 正文字段未验证
 
 ## 数据分层
 
@@ -29,4 +29,29 @@ TraceRepository、UsageLedger 和 RawPayloadStore 的查询都以 platform_id + 
 ~~~bash
 cd backend
 python -m pytest tests/test_usage_observability.py tests/test_raw_payload_policy.py tests/test_control_plane_service.py -q
+~~~
+
+## 受控思考链
+
+思考链分为两层：主时间线的结构化阶段，以及独立加密对象中的脱敏正文。
+
+- `debug_reasoning_policies` 保存租户级开关、保留天数、单 Run 上限和脱敏规则版本；策略在 Run 创建时固化。
+- `run_debug_reasoning_payloads` 只保存 `platform_id + tenant_id + run_id` 范围的对象引用、哈希、大小、密钥版本、脱敏版本、状态和保留期限。
+- 正文使用现有 `RawPayloadPolicy`/加密 ObjectStore；普通 Trace、Usage、Message 和审计 payload 不保存正文。
+- 普通用户读取自己发起或参与 Conversation 的 `USER_SAFE`；owner/admin 读取当前租户有权 Run 的 `ADMIN_DEBUG`。
+- 两种视图都过滤隐藏 Prompt、SecretRef、凭据、完整工具参数、完整工具返回和跨租户内容。
+
+思考链状态为 `DISABLED`、`CAPTURING`、`AVAILABLE`、`TRUNCATED`、`UNAVAILABLE`、`EXPIRED`、`DELETED`。思考链捕获或清理失败不改变 Run、Task 和 Orchestration 的终态。
+
+API：
+
+- `GET/PUT /api/v1/runtime-debug/reasoning-policy`
+- `GET/DELETE /api/v1/runs/{run_id}/reasoning`
+- `GET /api/v1/orchestrations/{orchestration_id}/reasoning`
+
+验证命令：
+
+~~~bash
+cd backend
+python -m pytest tests/test_reasoning_debug_domain.py tests/test_reasoning_debug_api.py tests/test_control_plane_service.py -q
 ~~~

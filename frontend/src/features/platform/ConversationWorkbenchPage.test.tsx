@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, test, vi } from 'vitest'
@@ -18,6 +18,10 @@ const { api, identity } = vi.hoisted(() => ({
     submitConversationTurn: vi.fn(),
     getRun: vi.fn(),
     getRunTrace: vi.fn(),
+    getRunReasoning: vi.fn(),
+    getReasoningPolicy: vi.fn(),
+    updateReasoningPolicy: vi.fn(),
+    deleteRunReasoning: vi.fn(),
     getToolApproval: vi.fn(),
     approveToolApproval: vi.fn(),
     rejectToolApproval: vi.fn(),
@@ -47,6 +51,10 @@ vi.mock('../management/TenantContext', () => ({
 beforeEach(() => {
   Object.values(api).forEach((mock) => mock.mockReset())
   identity.fakeUser = 'admin-local'
+  api.getReasoningPolicy.mockResolvedValue({ enabled: true, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
+  api.getRunReasoning.mockResolvedValue({ run_id: 'run-1', payload_id: 'payload-1', status: 'AVAILABLE', view: 'ADMIN_DEBUG', engine_name: 'fake', redaction_version: 'USER_SAFE_V1', size_bytes: 24, truncated: false, retention_expires_at: '2026-12-05T00:00:00Z', content: [{ sequence: 1, event_type: 'reasoning/message', text: '正在分析用户请求。' }] })
+  api.updateReasoningPolicy.mockResolvedValue({ enabled: true, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
+  api.deleteRunReasoning.mockResolvedValue({ run_id: 'run-1', status: 'DELETED' })
 })
 
 function renderPage() {
@@ -167,6 +175,36 @@ test('loads tenant scoped Conversation, Run, Trace and exact Approval preview', 
     { preview_sha256: 'a'.repeat(64), idempotency_key: expect.any(String) },
     'admin-local',
   )
+})
+
+test('shows a participant reasoning chain and lets an admin manage the encrypted retention policy', async () => {
+  const user = userEvent.setup()
+  baseApiState()
+  api.getReasoningPolicy.mockResolvedValueOnce({ enabled: false, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'SUCCEEDED' },
+    spans: [
+      { id: 'context-1', span_type: 'context', status: 'succeeded', sequence: 1, attributes: { created_at: '2026-11-28T09:59:59Z' } },
+      { id: 'reasoning-1', span_type: 'runtime', status: 'succeeded', sequence: 2, attributes: { event_type: 'reasoning_started', created_at: '2026-11-28T10:00:00Z' } },
+      { id: 'result-1', span_type: 'result', status: 'succeeded', sequence: 3, attributes: { created_at: '2026-11-28T10:00:01Z' } },
+    ],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, source: 'test', estimated: false },
+  })
+  renderPage()
+
+  expect(await screen.findByText('上下文准备')).toBeInTheDocument()
+  expect(screen.getByText('结果汇总')).toBeInTheDocument()
+  await user.click(await screen.findByRole('button', { name: '查看思考链' }))
+  expect(await screen.findByText('正在分析用户请求。')).toBeInTheDocument()
+  expect(api.getRunReasoning).toHaveBeenCalledWith('run-1', 'admin-local')
+
+  await user.click(screen.getByRole('button', { name: '思考链策略' }))
+  const dialog = screen.getByRole('dialog', { name: '原始思考策略' })
+  await user.click(within(dialog).getByRole('checkbox', { name: '保存新 Run 的原始思考' }))
+  await user.click(within(dialog).getByRole('button', { name: '保存策略' }))
+  expect(within(dialog).getByText(/可能保存敏感的模型推理内容/)).toBeInTheDocument()
+  await user.click(within(dialog).getByRole('button', { name: '确认开启' }))
+  expect(api.updateReasoningPolicy).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }), 'admin-local')
 })
 
 test('hides the Approval preview and decisions when the Run requester is another user', async () => {

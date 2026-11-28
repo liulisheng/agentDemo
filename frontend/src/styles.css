@@ -270,7 +270,10 @@ body { margin: 0; min-width: 320px; }
 .workbench-reasoning-content p + p { padding-top: 6px; border-top: 1px solid #eaf0ed; }
 .workbench-reasoning-content strong { color: var(--wb-pine); }
 .workbench-reasoning-error { color: var(--wb-rust) !important; }
+.workbench-reasoning-error-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--wb-rust); font-size: 10px; }
 .workbench-reasoning-empty { color: var(--wb-muted) !important; }
+.workbench-reasoning-confirm { display: grid; gap: 7px; margin-top: 4px; padding: 8px 9px; border: 1px solid #ecd9b6; border-radius: 7px; color: #795d2c; background: var(--wb-amber-soft); font-size: 10px; }
+.workbench-reasoning-confirm > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .workbench-snapshot-reasoning { gap: 6px; }
 .workbench-snapshot-reasoning small { color: var(--wb-muted); font-size: 10px; line-height: 1.45; }
 .workbench-reasoning-policy-dialog { width: min(560px, calc(100vw - 24px)); padding: 0; border: 1px solid var(--wb-line); border-radius: 12px; color: var(--wb-ink); background: #fff; box-shadow: 0 20px 70px rgb(20 42 32 / 24%); }

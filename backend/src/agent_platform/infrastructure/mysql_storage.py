@@ -340,6 +340,14 @@ class MySqlMediaAssetRepository:
             if cursor.fetchone() is not None:
                 return True
         cursor.execute(
+            "SELECT 1 FROM run_debug_reasoning_payloads "
+            "WHERE platform_id=%s AND tenant_id=%s AND object_ref=%s "
+            "AND status IN ('AVAILABLE','TRUNCATED') LIMIT 1",
+            (platform_id, tenant_id, object_ref),
+        )
+        if cursor.fetchone() is not None:
+            return True
+        cursor.execute(
             "SELECT 1 FROM skill_file_entries sfe JOIN media_assets ma "
             "ON ma.platform_id=sfe.platform_id AND ma.tenant_id=sfe.tenant_id "
             "AND ma.asset_id=sfe.media_asset_id WHERE sfe.platform_id=%s AND sfe.tenant_id=%s "

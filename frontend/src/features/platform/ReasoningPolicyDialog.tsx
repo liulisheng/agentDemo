@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 export interface ReasoningPolicyDialogValue {
   enabled: boolean
@@ -24,6 +24,22 @@ export function ReasoningPolicyDialog({ open, policy, busy = false, onClose, onS
   const [maxBytes, setMaxBytes] = useState(2 * 1024 * 1024)
   const [redactionVersion, setRedactionVersion] = useState('USER_SAFE_V1')
   const [confirmingEnable, setConfirmingEnable] = useState(false)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const element = dialogRef.current
+    if (!element) return
+    if (open && !element.open) {
+      if (typeof element.showModal === 'function') {
+        try { element.showModal() } catch { element.setAttribute('open', '') }
+      } else {
+        element.setAttribute('open', '')
+      }
+    } else if (!open && element.open) {
+      if (typeof element.close === 'function') element.close()
+      else element.removeAttribute('open')
+    }
+  }, [open])
 
   useEffect(() => {
     if (!policy) return
@@ -45,7 +61,12 @@ export function ReasoningPolicyDialog({ open, policy, busy = false, onClose, onS
   if (!open || !policy) return null
 
   return (
-    <dialog className="workbench-reasoning-policy-dialog" open aria-labelledby="reasoning-policy-title">
+    <dialog
+      ref={dialogRef}
+      className="workbench-reasoning-policy-dialog"
+      aria-labelledby="reasoning-policy-title"
+      onCancel={(event) => { event.preventDefault(); onClose() }}
+    >
       <form method="dialog" onSubmit={submit}>
         <header>
           <div>

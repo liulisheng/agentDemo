@@ -166,6 +166,8 @@ class ControlPlaneService:
         identity: IdentityContext,
         run: RunRecord,
         events: tuple[RuntimeEvent, ...],
+        *,
+        forbidden_texts: tuple[str, ...] = (),
     ) -> ReasoningPayloadIndex:
         """将可选思考正文与普通 Trace 分开保存；捕获失败不能改变 Run 终态。"""
 
@@ -181,11 +183,13 @@ class ControlPlaneService:
             return self.reasoning_payload_repository.insert_payload(payload)
 
         capture = ReasoningCapture(policy)
-        for sequence, event in enumerate(events, start=1):
-            segment = self._reasoning_segment(event, sequence)
+        capture_sequence = 0
+        for event in events:
+            segment = self._reasoning_segment(event, capture_sequence + 1)
             if segment is not None:
                 capture.append(segment)
-        result = capture.finish(view=ReasoningView.ADMIN_DEBUG)
+                capture_sequence += 1
+        result = capture.finish(view=ReasoningView.ADMIN_DEBUG, forbidden_texts=forbidden_texts)
         if result.status in {ReasoningPayloadStatus.DISABLED, ReasoningPayloadStatus.UNAVAILABLE}:
             payload = ReasoningPayloadIndex.unavailable(
                 platform_id=identity.platform_id,
@@ -197,25 +201,48 @@ class ControlPlaneService:
             return self.reasoning_payload_repository.insert_payload(payload)
 
         now = datetime.now(UTC)
-        document = json.dumps(
-            {
-                "schema_version": 1,
-                "view": ReasoningView.ADMIN_DEBUG.value,
-                "redaction_version": policy.redaction_version,
-                "truncated": result.truncated,
-                "segments": [
-                    {
-                        "sequence": segment.sequence,
-                        "event_type": segment.event_type,
-                        "text": segment.text,
-                        "created_at": segment.created_at,
-                    }
-                    for segment in result.segments
-                ],
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
+        stored_segments = result.segments
+        stored_truncated = result.truncated
+
+        def serialize_segments(segments: tuple[ReasoningSegment, ...], truncated: bool) -> bytes:
+            return json.dumps(
+                {
+                    "schema_version": 1,
+                    "redaction_version": policy.redaction_version,
+                    "admin_debug": {
+                        "truncated": truncated,
+                        "segments": [
+                            {
+                                "sequence": segment.sequence,
+                                "event_type": segment.event_type,
+                                "text": segment.text,
+                                "created_at": segment.created_at,
+                            }
+                            for segment in segments
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+
+        document = serialize_segments(stored_segments, stored_truncated)
+        if len(document) > policy.max_bytes:
+            # 极多极短 delta 会让 JSON 索引开销大于文本；合并后再按完整对象字节上限截断。
+            merged_text = "\n".join(segment.text for segment in stored_segments)
+            first_segment = stored_segments[0]
+            empty_segment = replace(first_segment, text="")
+            envelope_size = len(serialize_segments((empty_segment,), True))
+            text_budget = max(0, policy.max_bytes - envelope_size)
+            merged_bytes = merged_text.encode("utf-8")[:text_budget]
+            merged_text = merged_bytes.decode("utf-8", errors="ignore")
+            stored_segments = (replace(first_segment, text=merged_text),)
+            stored_truncated = True
+            document = serialize_segments(stored_segments, True)
+            while len(document) > policy.max_bytes and merged_text:
+                merged_text = merged_text[:-1]
+                stored_segments = (replace(first_segment, text=merged_text),)
+                document = serialize_segments(stored_segments, True)
         if self.reasoning_raw_store is None:
             status = ReasoningPayloadStatus.UNAVAILABLE
             payload = ReasoningPayloadIndex.unavailable(
@@ -243,9 +270,9 @@ class ControlPlaneService:
                 object_ref=raw_ref.object_ref,
                 content_sha256=raw_ref.sha256,
                 size_bytes=raw_ref.size_bytes,
-                encryption_key_version=None,
+                encryption_key_version=raw_ref.encryption_key_version,
                 redaction_version=policy.redaction_version,
-                status=result.status,
+                status=ReasoningPayloadStatus.TRUNCATED if stored_truncated else result.status,
                 retention_expires_at=policy.expires_at(now=now),
                 created_at=now,
                 orchestration_id=run.orchestration_id,
@@ -262,6 +289,75 @@ class ControlPlaneService:
                 now=now,
             )
         return self.reasoning_payload_repository.insert_payload(payload)
+
+    def _begin_reasoning_capture(self, identity: IdentityContext, run: RunRecord) -> None:
+        """Run 开始前发布状态索引，便于工作台轮询且不创建明文对象。"""
+
+        policy = run.snapshot.reasoning_policy
+        status = ReasoningPayloadStatus.CAPTURING if policy.enabled else ReasoningPayloadStatus.DISABLED
+        now = datetime.now(UTC)
+        payload = ReasoningPayloadIndex(
+            platform_id=identity.platform_id,
+            tenant_id=identity.tenant_id,
+            payload_id=generate_database_id(),
+            run_id=run.run_id,
+            object_ref=None,
+            content_sha256=None,
+            size_bytes=0,
+            encryption_key_version=None,
+            redaction_version=policy.redaction_version,
+            status=status,
+            retention_expires_at=policy.expires_at(now=now) if policy.enabled else None,
+            created_at=now,
+            orchestration_id=run.orchestration_id,
+            task_id=run.task_id,
+        )
+        self.reasoning_payload_repository.insert_payload(payload)
+
+    @staticmethod
+    def _reasoning_forbidden_texts(
+        run: RunRecord,
+        prompt: str,
+        resolved_agent: ResolvedAgent,
+    ) -> tuple[str, ...]:
+        """过滤精确员工/Skill 指令，团队 Run 还过滤内部计划和任务提示。"""
+
+        values = [resolved_agent.system_prompt, *resolved_agent.skill_instructions]
+        values.extend(item.content for item in resolved_agent.skill_file_contents)
+        if run.orchestration_id is not None or run.snapshot.reasoning_prompt_private:
+            values.append(prompt)
+        return tuple(value for value in values if isinstance(value, str) and value)
+
+    def _mark_reasoning_unavailable(self, identity: IdentityContext, run_id: str) -> None:
+        """已开始但未正常完成的可选思考捕获不得永久停留在 CAPTURING。"""
+
+        try:
+            payload = self.reasoning_payload_repository.get_payload(identity, run_id)
+            if payload.status is ReasoningPayloadStatus.CAPTURING:
+                self.reasoning_payload_repository.update_status(
+                    identity,
+                    run_id,
+                    ReasoningPayloadStatus.UNAVAILABLE,
+                )
+        except DomainError as error:
+            if error.code != "RESOURCE_NOT_FOUND":
+                _logger.warning("reasoning capture status update failed: %s", error.code)
+        except Exception as error:  # noqa: BLE001 — status repair cannot alter Run handling.
+            _logger.warning("reasoning capture status update failed: %s", type(error).__name__)
+
+    def _persist_reasoning_best_effort(
+        self,
+        identity: IdentityContext,
+        run: RunRecord,
+        events: tuple[RuntimeEvent, ...],
+        *,
+        forbidden_texts: tuple[str, ...] = (),
+    ) -> None:
+        try:
+            self._persist_reasoning_payload(identity, run, events, forbidden_texts=forbidden_texts)
+        except Exception as error:  # noqa: BLE001 - optional debug storage cannot fail a Run.
+            _logger.warning("reasoning payload persistence skipped: %s", type(error).__name__)
+            self._mark_reasoning_unavailable(identity, run.run_id)
 
     @staticmethod
     def _new_id(prefix: str) -> str:
@@ -1188,6 +1284,8 @@ class ControlPlaneService:
         session_id: str,
         prompt: str,
         idempotency_key: str | None = None,
+        *,
+        reasoning_prompt_private: bool = False,
     ) -> RunRecord:
         """提交新运行或按当前租户和会话的幂等键返回原运行。"""
 
@@ -1200,7 +1298,13 @@ class ControlPlaneService:
             local_key = (*self._scope(identity, session_id), idempotency_key)
         guard = self._serialize_local_submission(local_key) if local_key is not None else nullcontext()
         with guard:
-            prepared = self._prepare_run(identity, session, prompt, idempotency_key)
+            prepared = self._prepare_run(
+                identity,
+                session,
+                prompt,
+                idempotency_key,
+                reasoning_prompt_private=reasoning_prompt_private,
+            )
             if isinstance(prepared, RunRecord):
                 return prepared
             run, resolved_agent = prepared
@@ -1221,6 +1325,7 @@ class ControlPlaneService:
                 persistent_submission=persistent_submission,
             )
         except Exception:
+            self._mark_reasoning_unavailable(identity, run.run_id)
             if local_key is not None and self._runs[run_key].status is RuntimeStatus.RUNNING:
                 # 已登记的运行若在准备调用或整理结果时异常，也保留原幂等记录。
                 self._runs[run_key] = replace(
@@ -1425,6 +1530,8 @@ class ControlPlaneService:
         session: SessionRecord,
         prompt: str,
         idempotency_key: str | None,
+        *,
+        reasoning_prompt_private: bool = False,
     ) -> RunRecord | tuple[RunRecord, ResolvedAgent]:
         session_id = session.session_id
         digest_payload = {
@@ -1439,6 +1546,7 @@ class ControlPlaneService:
             "runtime_profile_source": session.runtime_profile_source,
             "runtime_model_route_source": session.runtime_model_route_source,
             "runtime_options": session.runtime_options.to_mapping(include_none=True),
+            "reasoning_prompt_private": reasoning_prompt_private,
             "model_route_snapshot": (
                 session.model_route_snapshot.to_snapshot_dict()
                 if session.model_route_snapshot is not None
@@ -1477,6 +1585,8 @@ class ControlPlaneService:
             resolved_agent.snapshot,
             self._reasoning_policy(identity),
         )
+        if reasoning_prompt_private:
+            snapshot = replace(snapshot, reasoning_prompt_private=True)
         run = RunRecord(
             run_id=self._new_id("run"),
             session_id=session.session_id,
@@ -1584,6 +1694,7 @@ class ControlPlaneService:
         def finish_runtime_error(status: RuntimeStatus, error_category: str) -> RunRecord:
             """Trace 记录稳定错误类别；UNKNOWN 必须隔离 Session 且不得重试。"""
 
+            self._mark_reasoning_unavailable(identity, run.run_id)
             run.status = status
             run.error_category = error_category
             self._runs[self._scope(identity, run.run_id)] = run
@@ -1623,6 +1734,11 @@ class ControlPlaneService:
         except DomainError as error:
             # Provider、能力、资源快照和 RuntimeRequest 均在模型 Turn 出站前校验。
             return finish_runtime_error(RuntimeStatus.FAILED, error.code)
+
+        try:
+            self._begin_reasoning_capture(identity, run)
+        except Exception as error:  # noqa: BLE001 - optional debug index cannot fail a Run.
+            _logger.warning("reasoning capture index unavailable: %s", type(error).__name__)
 
         try:
             result = runtime.run(runtime_request)
@@ -1673,11 +1789,6 @@ class ControlPlaneService:
         )
         for event in result.events:
             self._event_to_span(session.trace_id, run, event)
-        try:
-            self._persist_reasoning_payload(identity, run, tuple(result.events))
-        except Exception as error:  # noqa: BLE001 - optional debug storage cannot fail a Run.
-            # 思考链是可选调试能力，任何索引或对象存储故障都不能改变 Run 终态。
-            _logger.warning("reasoning payload persistence skipped: %s", type(error).__name__)
         engine_name = str(getattr(runtime, "engine_name", session.engine_name or "runtime"))
         model_snapshot = run.snapshot.model_route_snapshot
         model_attributes: dict[str, object] = {
@@ -1759,6 +1870,12 @@ class ControlPlaneService:
                 self._save_assistant_message_after_approval(
                     identity, run, assistant_message
                 )
+                self._persist_reasoning_best_effort(
+                    identity,
+                    run,
+                    tuple(result.events),
+                    forbidden_texts=self._reasoning_forbidden_texts(run, prompt, resolved_agent),
+                )
                 return run
 
         self._runs[self._scope(identity, run.run_id)] = run
@@ -1837,6 +1954,12 @@ class ControlPlaneService:
                     runtime_result_ref=result.runtime_result_ref,
                     harness_home_ref=session.harness_home_ref,
                 )
+        self._persist_reasoning_best_effort(
+            identity,
+            run,
+            tuple(result.events),
+            forbidden_texts=self._reasoning_forbidden_texts(run, prompt, resolved_agent),
+        )
         if idempotency_key and persistent_submission:
             self._idempotency[(*self._scope(identity, session_id), idempotency_key)] = run.run_id
         return run
@@ -2029,6 +2152,7 @@ class ControlPlaneService:
                 worker_id=worker_id,
             )
         except Exception:  # noqa: BLE001 — Runtime 出站后不能推断远端无副作用
+            self._mark_reasoning_unavailable(identity, run.run_id)
             return self.persistence.get_run(identity, run.run_id)
 
     def test_employee_version(
@@ -2179,8 +2303,41 @@ class ControlPlaneService:
 
     def get_reasoning_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
         """读取租户范围的思考链索引，不自动把正文混入 Trace。"""
-
-        return self.reasoning_payload_repository.get_payload(identity, run_id)
+        try:
+            return self.reasoning_payload_repository.get_payload(identity, run_id)
+        except DomainError as error:
+            if error.code != "RESOURCE_NOT_FOUND":
+                raise
+            run = self.get_run(identity, run_id)
+            policy = run.snapshot.reasoning_policy
+            if not policy.enabled:
+                status = ReasoningPayloadStatus.DISABLED
+            elif run.status in {
+                RuntimeStatus.QUEUED,
+                RuntimeStatus.STARTING,
+                RuntimeStatus.RUNNING,
+                RuntimeStatus.AWAITING_APPROVAL,
+            }:
+                status = ReasoningPayloadStatus.CAPTURING
+            else:
+                status = ReasoningPayloadStatus.UNAVAILABLE
+            now = datetime.now(UTC)
+            return ReasoningPayloadIndex(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                payload_id=generate_database_id(),
+                run_id=run_id,
+                object_ref=None,
+                content_sha256=None,
+                size_bytes=0,
+                encryption_key_version=None,
+                redaction_version=policy.redaction_version,
+                status=status,
+                retention_expires_at=policy.expires_at(now=now) if policy.enabled else None,
+                created_at=now,
+                orchestration_id=run.orchestration_id,
+                task_id=run.task_id,
+            )
 
     def read_reasoning_document(
         self, identity: IdentityContext, run_id: str
@@ -2204,14 +2361,14 @@ class ControlPlaneService:
 
     def delete_reasoning_payload(self, identity: IdentityContext, run_id: str) -> None:
         payload = self.get_reasoning_payload(identity, run_id)
-        if payload.object_ref is not None and self.reasoning_raw_store is not None:
-            self.reasoning_raw_store.delete(identity, payload.object_ref)
         self.reasoning_payload_repository.update_status(
             identity,
             run_id,
             ReasoningPayloadStatus.DELETED,
             deleted_at=datetime.now(UTC),
         )
+        if payload.object_ref is not None and self.reasoning_raw_store is not None:
+            self.reasoning_raw_store.delete(identity, payload.object_ref)
 
     def get_session_trace(self, identity: IdentityContext, session_id: str) -> tuple[TraceSpan, ...]:
         try:

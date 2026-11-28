@@ -105,6 +105,7 @@ class RunSnapshot:
     runtime_model_route_source: str | None = None
     runtime_options: RuntimeOptions = field(default_factory=RuntimeOptions.defaults)
     reasoning_policy: ReasoningPolicy = field(default_factory=ReasoningPolicy.default)
+    reasoning_prompt_private: bool = False
     hub_resource_refs: tuple[HubResourceSnapshot, ...] = ()
     skill_file_packages: tuple[SkillFilePackageSnapshot, ...] = ()
 

@@ -118,6 +118,11 @@ def create_app(
         )
     ):
         raise ValueError("MySQL 模式必须完整注入目录、执行、Conversation 和对象仓储")
+    if resolved_mode == "mysql" and reasoning_debug_repository is None:
+        connection_factory = getattr(execution_repository, "_connection_factory", None)
+        if not callable(connection_factory):
+            raise ValueError("MySQL 模式必须注入持久化思考链仓储或执行仓储 connection factory")
+        reasoning_debug_repository = MySqlReasoningDebugRepository(connection_factory)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):

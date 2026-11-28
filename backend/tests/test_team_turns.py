@@ -43,7 +43,7 @@ def test_team_turn_uses_router_output_and_stores_user_and_plan_messages() -> Non
             assert session_id.startswith("session-router")
             return SimpleNamespace(engine_name="fake")
 
-        def create_run(self, _identity, _session_id, prompt, idempotency_key):
+        def create_run(self, _identity, _session_id, prompt, idempotency_key, **_kwargs):
             self.calls += 1
             self.prompts.append(prompt)
             assert "本次请求" in prompt

@@ -42,6 +42,12 @@ CREATE TABLE run_debug_reasoning_payloads (
         REFERENCES tenants(platform_id, tenant_id),
     CONSTRAINT fk_reasoning_payload_run FOREIGN KEY (platform_id, tenant_id, run_id)
         REFERENCES runs(platform_id, tenant_id, run_id),
+    CONSTRAINT fk_reasoning_payload_orchestration FOREIGN KEY (platform_id, tenant_id, orchestration_id)
+        REFERENCES orchestration_runs(platform_id, tenant_id, orchestration_id),
+    CONSTRAINT fk_reasoning_payload_task FOREIGN KEY (platform_id, tenant_id, task_id)
+        REFERENCES orchestration_tasks(platform_id, tenant_id, task_id),
+    CONSTRAINT fk_reasoning_payload_object FOREIGN KEY (platform_id, tenant_id, object_ref)
+        REFERENCES media_assets(platform_id, tenant_id, object_ref),
     CONSTRAINT ck_reasoning_payload_kind CHECK (payload_kind = 'REASONING'),
     CONSTRAINT ck_reasoning_payload_status CHECK (status IN ('DISABLED', 'CAPTURING', 'AVAILABLE', 'TRUNCATED', 'UNAVAILABLE', 'EXPIRED', 'DELETED')),
     CONSTRAINT ck_reasoning_payload_available_ref CHECK (status NOT IN ('AVAILABLE', 'TRUNCATED') OR object_ref IS NOT NULL)

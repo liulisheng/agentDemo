@@ -45,6 +45,15 @@ class ReasoningPayloadRepository(Protocol):
     ) -> None:
         ...
 
+    def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
+        """对象删除已排队后清除思考链索引中的可回收引用。"""
+        ...
+
+    def list_expired(
+        self, *, platform_id: str, now: datetime, limit: int = 100
+    ) -> tuple[ReasoningPayloadIndex, ...]:
+        ...
+
 
 class InMemoryReasoningDebugRepository:
     """Fake/单元测试用的租户隔离策略和索引仓储。"""
@@ -63,7 +72,7 @@ class InMemoryReasoningDebugRepository:
     def insert_payload(self, payload: ReasoningPayloadIndex) -> ReasoningPayloadIndex:
         key = (payload.platform_id, payload.tenant_id, payload.run_id)
         existing = self._payloads.get(key)
-        if existing is not None:
+        if existing is not None and existing.status is not ReasoningPayloadStatus.CAPTURING:
             return existing
         self._payloads[key] = payload
         return payload
@@ -86,8 +95,39 @@ class InMemoryReasoningDebugRepository:
         self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
             payload,
             status=status,
-            deleted_at=deleted_at or datetime.now(UTC),
+            deleted_at=(deleted_at or datetime.now(UTC))
+            if status in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}
+            else None,
         )
+
+    def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
+        payload = self.get_payload(identity, run_id)
+        if payload.status is not ReasoningPayloadStatus.EXPIRED:
+            raise DomainError("INVALID_STATE", "只能清除已过期思考链的对象引用")
+        self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
+            payload,
+            object_ref=None,
+        )
+
+    def list_expired(
+        self, *, platform_id: str, now: datetime, limit: int = 100
+    ) -> tuple[ReasoningPayloadIndex, ...]:
+        if not 1 <= limit <= 500:
+            raise ValueError("reasoning cleanup limit must be between 1 and 500")
+        rows = tuple(
+            payload
+            for payload in self._payloads.values()
+            if payload.platform_id == platform_id
+            and (
+                (
+                    payload.status in {ReasoningPayloadStatus.AVAILABLE, ReasoningPayloadStatus.TRUNCATED}
+                    and payload.retention_expires_at is not None
+                    and payload.retention_expires_at <= now
+                )
+                or (payload.status is ReasoningPayloadStatus.EXPIRED and payload.object_ref is not None)
+            )
+        )
+        return tuple(sorted(rows, key=lambda payload: payload.retention_expires_at or now)[:limit])
 
 
 def require_reasoning_admin(identity: IdentityContext) -> None:

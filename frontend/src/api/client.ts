@@ -253,6 +253,7 @@ export interface OrchestrationTaskSummary {
     worker_id: string | null
     fencing_token: number
     run_id: string | null
+    member_id?: string | null
     error_code: string | null
     worker_pool?: string | null
     trace_id?: string | null
@@ -1490,7 +1491,9 @@ export interface OrchestrationReasoningItem {
   run_id: string
   task_id?: string | null
   role: string
+  member_id?: string | null
   member_name: string
+  task_title?: string | null
   reasoning_status: ReasoningPayloadStatus
 }
 

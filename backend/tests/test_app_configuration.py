@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from agent_platform.api.app import create_app, create_app_from_environment
 from agent_platform.application.catalog_service import InMemoryCatalogRepository
+from agent_platform.application.reasoning_debug import InMemoryReasoningDebugRepository
 
 
 def test_mysql_mode_fails_closed_without_all_persistent_adapters() -> None:
@@ -480,6 +481,7 @@ def test_mysql_application_closes_resources_on_shutdown() -> None:
         mcp_repository=object(),
         resource_center_repository=object(),
         object_store=object(),
+        reasoning_debug_repository=InMemoryReasoningDebugRepository(),
         lifecycle_resources=(resource,),
     )
     with TestClient(app) as client:

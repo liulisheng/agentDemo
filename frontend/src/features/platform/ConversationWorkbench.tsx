@@ -109,6 +109,7 @@ export interface ConversationWorkbenchProps {
   canManageReasoning?: boolean
   reasoningBusy?: boolean
   onDeleteReasoning?: () => void | Promise<unknown>
+  onRetryReasoning?: () => void
   reasoningPolicy?: WorkbenchReasoningPolicy | null
   onOpenReasoningPolicy?: () => void
   snapshot?: WorkbenchSnapshot | null
@@ -196,6 +197,7 @@ export function ConversationWorkbench({
   canManageReasoning = false,
   reasoningBusy = false,
   onDeleteReasoning,
+  onRetryReasoning,
   reasoningPolicy = null,
   onOpenReasoningPolicy,
   snapshot = null,
@@ -218,6 +220,7 @@ export function ConversationWorkbench({
   const [searchText, setSearchText] = useState('')
   const [draft, setDraft] = useState('')
   const [reasoningOpenId, setReasoningOpenId] = useState<string | null>(null)
+  const [confirmingReasoningDelete, setConfirmingReasoningDelete] = useState(false)
   const selectedConversation = conversations.find(
     (conversation) => conversation.id === selectedConversationId,
   ) ?? null
@@ -423,10 +426,11 @@ export function ConversationWorkbench({
                               type="button"
                               className="workbench-reasoning-button"
                               onClick={() => setReasoningOpenId((current) => current === event.id ? null : event.id)}
-                              disabled={reasoningLoading || !reasoning}
+                              disabled={reasoningLoading}
                             >
                               {reasoningLoading ? '正在读取思考链…' : reasoningOpenId === event.id ? '收起思考链' : '查看思考链'}
                             </button>
+                            {reasoningError && <div className="workbench-reasoning-error-row" role="alert"><span>思考链读取失败。</span><button type="button" className="workbench-reasoning-button" onClick={onRetryReasoning} disabled={!onRetryReasoning}>重试</button></div>}
                             {reasoningOpenId === event.id && reasoning && (
                               <div className="workbench-reasoning-content">
                                 <div className="workbench-reasoning-meta">
@@ -439,6 +443,21 @@ export function ConversationWorkbench({
                                     <strong>{segment.sequence}.</strong> {segment.text}
                                   </p>
                                 )) : <p className="workbench-reasoning-empty">{reasoningStatusLabel[reasoning.status]}</p>}
+                                {canManageReasoning && onDeleteReasoning && ['AVAILABLE', 'TRUNCATED'].includes(reasoning.status) && (
+                                  confirmingReasoningDelete ? (
+                                    <div className="workbench-reasoning-confirm" role="alert">
+                                      <span>删除后该 Run 的思考链无法恢复；消息和 Trace 会保留。</span>
+                                      <div>
+                                        <button type="button" className="workbench-reasoning-button" onClick={() => setConfirmingReasoningDelete(false)}>取消</button>
+                                        <button type="button" className="workbench-reasoning-delete" disabled={reasoningBusy} onClick={() => {
+                                          void Promise.resolve(onDeleteReasoning()).then(() => setConfirmingReasoningDelete(false), () => setConfirmingReasoningDelete(false))
+                                        }}>{reasoningBusy ? '删除中…' : '确认删除思考链'}</button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <button type="button" className="workbench-reasoning-delete" onClick={() => setConfirmingReasoningDelete(true)}>删除思考链</button>
+                                  )
+                                )}
                               </div>
                             )}
                           </div>
@@ -544,16 +563,6 @@ export function ConversationWorkbench({
                   <span>思考链</span>
                   <strong>{reasoning.view} · {reasoningStatusLabel[reasoning.status]}</strong>
                   <small>{reasoning.truncated ? '超过单 Run 上限，正文已截断。' : `脱敏规则 ${reasoning.redaction_version}`}</small>
-                  {canManageReasoning && onDeleteReasoning && ['AVAILABLE', 'TRUNCATED'].includes(reasoning.status) && (
-                    <button
-                      type="button"
-                      className="workbench-reasoning-delete"
-                      disabled={reasoningBusy}
-                      onClick={() => void onDeleteReasoning()}
-                    >
-                      {reasoningBusy ? '删除中…' : '删除思考链'}
-                    </button>
-                  )}
                 </div>
               )}
               <div className="workbench-snapshot-section">
