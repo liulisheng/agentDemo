@@ -262,13 +262,49 @@ def test_mysql_reasoning_repository_is_idempotent_and_tenant_scoped(disposable_m
     repository.update_status(identity, run_id, ReasoningPayloadStatus.EXPIRED, deleted_at=now)
     pending_cleanup = repository.list_expired(platform_id=platform_id, now=now + timedelta(days=4))
     assert len(pending_cleanup) == 1 and pending_cleanup[0].object_ref == object_ref
+    repository.update_status(identity, run_id, ReasoningPayloadStatus.DELETED, deleted_at=now)
+    pending_delete = repository.list_expired(platform_id=platform_id, now=now + timedelta(days=4))
+    assert len(pending_delete) == 1 and pending_delete[0].status is ReasoningPayloadStatus.DELETED
     repository.clear_object_ref(identity, run_id)
     assert repository.list_expired(platform_id=platform_id, now=now + timedelta(days=4)) == ()
     assert media_repository.is_object_protected(platform_id, tenant_id, object_ref) is False
-    repository.update_status(identity, run_id, ReasoningPayloadStatus.DELETED, deleted_at=now)
     with pytest.raises(DomainError) as cross_tenant:
         repository.get_payload(other, run_id)
     assert cross_tenant.value.code == "RESOURCE_NOT_FOUND"
+
+    terminal_run, running_run = "z" * 26, "w" * 26
+    connection = pool()
+    cursor = connection.cursor()
+    try:
+        for candidate, status in ((terminal_run, "UNKNOWN"), (running_run, "RUNNING")):
+            cursor.execute(
+                "INSERT INTO runs (platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                (platform_id, tenant_id, candidate, session_id, f"stale-{candidate[0]}", "b" * 64, status),
+            )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    for candidate, payload_id in ((terminal_run, "a" * 26), (running_run, "b" * 26)):
+        repository.insert_payload(
+            ReasoningPayloadIndex(
+                platform_id=platform_id,
+                tenant_id=tenant_id,
+                payload_id=payload_id,
+                run_id=candidate,
+                object_ref=None,
+                content_sha256=None,
+                size_bytes=0,
+                encryption_key_version=None,
+                redaction_version="USER_SAFE_V1",
+                status=ReasoningPayloadStatus.CAPTURING,
+                retention_expires_at=now + timedelta(days=3),
+                created_at=now - timedelta(minutes=10),
+            )
+        )
+    stale = repository.list_stale_captures(platform_id=platform_id, before=now)
+    assert [item.run_id for item in stale] == [terminal_run]
 
 
 def test_v015_down_restores_v014_without_deleting_media_assets(tmp_path: Path, disposable_mysql_database) -> None:

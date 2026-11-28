@@ -11,8 +11,8 @@
 
 - [x] 2.1 新增 `ReasoningPolicyService`，读取/更新租户策略并在 Run 创建时固化快照；策略关闭或 ObjectStore 未加密时拒绝启用。
 - [x] 2.2 新增 `ReasoningCapture` 端口和实现，只接收 allowlist reasoning 事件，按 sequence 聚合并按 UTF-8 字节上限截断。
-- [x] 2.3 新增 `ReasoningRedactor`，生成 `USER_SAFE` 和 `ADMIN_DEBUG` 展示数据，过滤隐藏 Prompt、SecretRef、凭据、完整工具参数/返回和其他租户字段。
-- [x] 2.4 复用 `RawPayloadPolicy`/加密 ObjectStore 保存正文，新增 `ReasoningPayloadRepository` 幂等写入、状态更新、删除和过期清理；对象失败不得改变 Run 终态。
+- [x] 2.3 新增 `ReasoningRedactor`，生成 `USER_SAFE` 和 `ADMIN_DEBUG` 展示数据；覆盖 Bearer、短隐藏指令、同次 Run 完整工具参数/返回及跨租户字段过滤回归测试。
+- [x] 2.4 复用 `RawPayloadPolicy`/加密 ObjectStore 保存正文，新增 `ReasoningPayloadRepository` 幂等写入、状态更新、删除和过期清理；管理员删除/过期失败可重试，终态 Run 遗留 CAPTURING 可收敛，捕获故障不得改变 Run 终态。
 - [x] 2.5 为 Fake、Harness 和 Codex Runtime 适配器补充 reasoning 事件归一化测试；没有正文的 Provider 必须返回 `UNAVAILABLE` 而不伪造内容。
 
 ## 3. API、权限和审计
@@ -26,7 +26,7 @@
 ## 4. 员工与团队工作台实现
 
 - [x] 4.1 在 `ConversationWorkbenchPage` 将 Trace 阶段映射为主时间线可见事件，并把思考链查询和普通消息查询分离。
-- [x] 4.2 在 `ConversationWorkbench` 增加普通用户“查看思考链”展开面板、管理员调试标识、状态提示和删除确认；未授权身份不渲染管理员操作。
+- [x] 4.2 在 `ConversationWorkbench` 增加普通用户“查看思考链”展开面板、管理员调试标识、状态提示和删除确认；未授权身份不渲染管理员操作，正文只在用户点击后读取，收起后停止轮询。
 - [x] 4.3 在 `TeamWorkbench` 按 Router、成员和 Finalizer 子 Run 显示结构化阶段和思考链入口，避免跨 Task 混合正文。
 - [x] 4.4 在 `client.ts` 增加策略、Run 和 Orchestration reasoning 类型及 API；使用服务端权限结果控制入口。
 - [x] 4.5 覆盖加载、空、失败、截断、过期、引擎不支持、只读和跨租户状态，保持现有 `--wb-*` 令牌、三栏布局和 1100px/760px 断点。

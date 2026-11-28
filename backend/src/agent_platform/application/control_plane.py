@@ -319,14 +319,55 @@ class ControlPlaneService:
         run: RunRecord,
         prompt: str,
         resolved_agent: ResolvedAgent,
+        events: tuple[RuntimeEvent, ...] = (),
     ) -> tuple[str, ...]:
-        """过滤精确员工/Skill 指令，团队 Run 还过滤内部计划和任务提示。"""
+        """过滤员工/Skill 指令、团队内部提示及同次执行的完整工具数据。"""
 
         values = [resolved_agent.system_prompt, *resolved_agent.skill_instructions]
         values.extend(item.content for item in resolved_agent.skill_file_contents)
         if run.orchestration_id is not None or run.snapshot.reasoning_prompt_private:
             values.append(prompt)
+        for event in events:
+            if event.span_type.upper() != "TOOL" and not event.event_type.startswith("tool/"):
+                continue
+            data = event.payload.get("data", event.payload)
+            if not isinstance(data, Mapping):
+                continue
+            for field in (
+                "arguments",
+                "input",
+                "parameters",
+                "tool_input",
+                "output",
+                "result",
+                "response",
+                "tool_output",
+                "return_value",
+            ):
+                if field in data:
+                    values.extend(ControlPlaneService._tool_payload_texts(data[field]))
         return tuple(value for value in values if isinstance(value, str) and value)
+
+    @staticmethod
+    def _tool_payload_texts(value: object) -> tuple[str, ...]:
+        """收集工具参数/返回的序列化内容和字符串叶子，供捕获器阻止整段回流。"""
+
+        texts: list[str] = []
+        try:
+            texts.append(json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+        except (TypeError, ValueError):
+            pass
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, str):
+                texts.append(item)
+            elif isinstance(item, Mapping):
+                pending.extend(item.keys())
+                pending.extend(item.values())
+            elif isinstance(item, (list, tuple, set, frozenset)):
+                pending.extend(item)
+        return tuple(texts)
 
     def _mark_reasoning_unavailable(self, identity: IdentityContext, run_id: str) -> None:
         """已开始但未正常完成的可选思考捕获不得永久停留在 CAPTURING。"""
@@ -1874,7 +1915,9 @@ class ControlPlaneService:
                     identity,
                     run,
                     tuple(result.events),
-                    forbidden_texts=self._reasoning_forbidden_texts(run, prompt, resolved_agent),
+                    forbidden_texts=self._reasoning_forbidden_texts(
+                        run, prompt, resolved_agent, tuple(result.events)
+                    ),
                 )
                 return run
 
@@ -1958,7 +2001,9 @@ class ControlPlaneService:
             identity,
             run,
             tuple(result.events),
-            forbidden_texts=self._reasoning_forbidden_texts(run, prompt, resolved_agent),
+            forbidden_texts=self._reasoning_forbidden_texts(
+                run, prompt, resolved_agent, tuple(result.events)
+            ),
         )
         if idempotency_key and persistent_submission:
             self._idempotency[(*self._scope(identity, session_id), idempotency_key)] = run.run_id
@@ -2367,8 +2412,11 @@ class ControlPlaneService:
             ReasoningPayloadStatus.DELETED,
             deleted_at=datetime.now(UTC),
         )
-        if payload.object_ref is not None and self.reasoning_raw_store is not None:
+        if payload.object_ref is not None:
+            if self.reasoning_raw_store is None:
+                raise DomainError("OBJECT_STORE_UNAVAILABLE", "思考链对象存储不可用，删除任务已保留等待重试")
             self.reasoning_raw_store.delete(identity, payload.object_ref)
+            self.reasoning_payload_repository.clear_object_ref(identity, run_id)
 
     def get_session_trace(self, identity: IdentityContext, session_id: str) -> tuple[TraceSpan, ...]:
         try:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from agent_platform.application.reasoning_debug import ReasoningPayloadRepository
 from agent_platform.domain.identity import IdentityContext
@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class ReasoningRetentionWorker:
-    """幂等删除当前平台已过期的正文，并将索引收敛到 EXPIRED。"""
+    """重试撤销正文、清理过期对象，并收敛崩溃 Run 遗留的捕获状态。"""
 
     def __init__(
         self,
@@ -43,13 +43,18 @@ class ReasoningRetentionWorker:
                 roles=frozenset(),
                 auth_source="worker",
             )
+            target_status = (
+                ReasoningPayloadStatus.EXPIRED
+                if payload.status in {ReasoningPayloadStatus.AVAILABLE, ReasoningPayloadStatus.TRUNCATED}
+                else payload.status
+            )
             try:
-                # 先撤销读取权限；保留 EXPIRED + object_ref 作为删除 outbox，失败时下轮可安全重试。
-                if payload.status is not ReasoningPayloadStatus.EXPIRED:
+                # 先撤销读取权限；保留终态 + object_ref 作为删除 outbox，失败时下轮可安全重试。
+                if payload.status is not target_status:
                     self.repository.update_status(
                         identity,
                         payload.run_id,
-                        ReasoningPayloadStatus.EXPIRED,
+                        target_status,
                         deleted_at=current,
                     )
                 if payload.object_ref is not None:
@@ -68,24 +73,78 @@ class ReasoningRetentionWorker:
                 continue
             try:
                 if self.audit_recorder is not None:
+                    event_type = (
+                        "REASONING_PAYLOAD_DELETED"
+                        if target_status is ReasoningPayloadStatus.DELETED
+                        else "REASONING_PAYLOAD_EXPIRED"
+                    )
                     self.audit_recorder(
                         identity,
-                        "REASONING_PAYLOAD_EXPIRED",
+                        event_type,
                         resource_type="run_reasoning",
                         resource_id=payload.run_id,
                         payload={
                             "run_id": payload.run_id,
                             "payload_id": payload.payload_id,
-                            "reasoning_status": ReasoningPayloadStatus.EXPIRED.value,
+                            "reasoning_status": target_status.value,
                             "outcome": "SUCCESS",
                         },
                         actor_type="SYSTEM",
                     )
-            except Exception as error:  # noqa: BLE001 — 保留索引用于下轮安全重试
+            except Exception as error:  # noqa: BLE001 — 清理已完成，审计失败不得恢复正文权限
                 logger.warning(
                     "思考链过期审计失败 payload_id=%s error_type=%s",
                     payload.payload_id,
                     type(error).__name__,
                 )
+            cleaned += 1
+
+        stale_before = current - timedelta(minutes=5)
+        stale_captures = self.repository.list_stale_captures(
+            platform_id=self.platform_id,
+            before=stale_before,
+        )
+        for payload in stale_captures:
+            identity = IdentityContext(
+                platform_id=payload.platform_id,
+                tenant_id=payload.tenant_id,
+                user_id=self.worker_id,
+                roles=frozenset(),
+                auth_source="worker",
+            )
+            try:
+                self.repository.update_status(
+                    identity,
+                    payload.run_id,
+                    ReasoningPayloadStatus.UNAVAILABLE,
+                )
+            except Exception as error:  # noqa: BLE001 — 下一轮继续修复终态 Run 的索引
+                logger.warning(
+                    "思考链残留捕获状态收敛失败 payload_id=%s error_type=%s",
+                    payload.payload_id,
+                    type(error).__name__,
+                )
+                continue
+            if self.audit_recorder is not None:
+                try:
+                    self.audit_recorder(
+                        identity,
+                        "REASONING_CAPTURE_ABANDONED",
+                        resource_type="run_reasoning",
+                        resource_id=payload.run_id,
+                        payload={
+                            "run_id": payload.run_id,
+                            "payload_id": payload.payload_id,
+                            "reasoning_status": ReasoningPayloadStatus.UNAVAILABLE.value,
+                            "outcome": "SUCCESS",
+                        },
+                        actor_type="SYSTEM",
+                    )
+                except Exception as error:  # noqa: BLE001 — 状态已收敛，不恢复 CAPTURING
+                    logger.warning(
+                        "思考链残留捕获审计失败 payload_id=%s error_type=%s",
+                        payload.payload_id,
+                        type(error).__name__,
+                    )
             cleaned += 1
         return cleaned

@@ -1,5 +1,6 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 
 from agent_platform.adapters.identity.fake import FakeIdentityProvider
@@ -25,6 +26,7 @@ from agent_platform.domain.reasoning_debug import (
 )
 from agent_platform.domain.teams import TeamMember, TeamMemberRole
 from agent_platform.infrastructure.orchestration_repository import InMemoryOrchestrationRepository
+from agent_platform.ports.runtime import RuntimeEvent
 from agent_platform.ports.storage import LocalObjectStore, SecretRef
 from agent_platform.ports.workspaces import FakeSecretProvider
 from tests._runtime_config_helpers import configure_in_memory_deployment
@@ -54,9 +56,28 @@ def test_enabled_policy_persists_encrypted_admin_chain_without_trace_body(tmp_pa
     repository = InMemoryReasoningDebugRepository()
     policy_service = ReasoningPolicyService(repository, object_store)
     policy_service.update(identity, ReasoningPolicy(enabled=True, retention_days=7, max_bytes=8192))
+    class ToolDataRuntime(FakeRuntimeAdapter):
+        def run(self, request):
+            result = super().run(request)
+            tool_argument = "private-customer-query-928374"
+            tool_result = "private-customer-result-573920"
+            return replace(
+                result,
+                events=(
+                    *result.events,
+                    RuntimeEvent("tool/call", "TOOL", {"data": {"arguments": {"customer_id": tool_argument}}}),
+                    RuntimeEvent("tool/result", "TOOL", {"data": {"result": tool_result}}),
+                    RuntimeEvent(
+                        "reasoning/message",
+                        "RUNTIME",
+                        {"text": f"I used {tool_argument} and received {tool_result}."},
+                    ),
+                ),
+            )
+
     service = ControlPlaneService(
         catalog,
-        FakeRuntimeAdapter(),
+        ToolDataRuntime(),
         object_store=object_store,
         reasoning_policy_service=policy_service,
         reasoning_payload_repository=repository,
@@ -72,6 +93,8 @@ def test_enabled_policy_persists_encrypted_admin_chain_without_trace_body(tmp_pa
     admin_text = "\n".join(item["text"] for item in document["admin_debug"]["segments"])
     assert "alice@example.com" in admin_text
     assert "分析 alice@example.com 的请求" in admin_text
+    assert "private-customer-query-928374" not in admin_text
+    assert "private-customer-result-573920" not in admin_text
     user_safe = ReasoningRedactor.redact(
         ReasoningView.USER_SAFE,
         tuple(ReasoningSegment(**segment) for segment in document["admin_debug"]["segments"]),

@@ -212,7 +212,7 @@ class MySqlReasoningDebugRepository:
             cursor.execute(
                 "UPDATE run_debug_reasoning_payloads SET object_ref=NULL "
                 "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s "
-                "AND payload_kind='REASONING' AND status='EXPIRED'",
+                "AND payload_kind='REASONING' AND status IN ('EXPIRED','DELETED')",
                 (identity.platform_id, identity.tenant_id, run_id),
             )
 
@@ -229,9 +229,31 @@ class MySqlReasoningDebugRepository:
                 "FROM run_debug_reasoning_payloads "
                 "WHERE platform_id=%s AND ((status IN ('AVAILABLE','TRUNCATED') "
                 "AND retention_expires_at IS NOT NULL AND retention_expires_at <= %s) "
-                "OR (status='EXPIRED' AND object_ref IS NOT NULL)) "
+                "OR (status IN ('EXPIRED','DELETED') AND object_ref IS NOT NULL)) "
                 "ORDER BY retention_expires_at, payload_id LIMIT %s",
                 (platform_id, self._db_datetime(now), limit),
+            )
+            rows = cursor.fetchall()
+        return tuple(self._payload(row) for row in rows)
+
+    def list_stale_captures(
+        self, *, platform_id: str, before: datetime, limit: int = 100
+    ) -> tuple[ReasoningPayloadIndex, ...]:
+        """只回收已终态 Run 的旧 CAPTURING 索引，避免干扰长时间活动 Run。"""
+
+        if not 1 <= limit <= 500:
+            raise ValueError("reasoning cleanup limit must be between 1 and 500")
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT p.platform_id, p.tenant_id, p.payload_id, p.run_id, p.orchestration_id, p.task_id, "
+                "p.object_ref, p.content_sha256, p.size_bytes, p.encryption_key_version, p.redaction_version, "
+                "p.status, p.retention_expires_at, p.created_at, p.deleted_at "
+                "FROM run_debug_reasoning_payloads p JOIN runs r "
+                "ON r.platform_id=p.platform_id AND r.tenant_id=p.tenant_id AND r.run_id=p.run_id "
+                "WHERE p.platform_id=%s AND p.status='CAPTURING' AND p.created_at<=%s "
+                "AND r.state IN ('SUCCEEDED','FAILED','CANCELLED','UNKNOWN') "
+                "ORDER BY p.created_at,p.payload_id LIMIT %s",
+                (platform_id, self._db_datetime(before), limit),
             )
             rows = cursor.fetchall()
         return tuple(self._payload(row) for row in rows)

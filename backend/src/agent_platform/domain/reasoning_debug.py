@@ -34,9 +34,9 @@ _MAX_RETENTION_DAYS = 30
 _MIN_MAX_BYTES = 1024
 _MAX_MAX_BYTES = 10 * 1024 * 1024
 _SECRET_PATTERNS = (
-    re.compile(r"(?i)(api[_-]?key|secret|token|password|authorization)\s*[:=]\s*[^\s,;]+"),
-    re.compile(r"(?i)bearer\s+[a-z0-9._-]+"),
-    re.compile(r"(?i)secretref\s*[:=]\s*[^\s,;]+"),
+    re.compile(r'''(?i)\bbearer\s+(?:"[^"]*"|'[^']*'|[^\s,;]+)'''),
+    re.compile(r'''(?i)(api[_-]?key|secret|token|password|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)'''),
+    re.compile(r'''(?i)(secretref)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)'''),
 )
 _USER_SAFE_PATTERNS = (
     re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE),
@@ -200,12 +200,22 @@ class ReasoningRedactor:
         *,
         forbidden_texts: Iterable[str] = (),
     ) -> tuple[ReasoningSegment, ...]:
-        blocked = tuple(text for text in forbidden_texts if isinstance(text, str) and len(text.encode("utf-8")) >= 16)
+        blocked = tuple(text for text in forbidden_texts if isinstance(text, str) and text.strip())
         redacted: list[ReasoningSegment] = []
         for segment in segments:
             text = segment.text
-            if any(forbidden in text for forbidden in blocked):
-                text = "[已过滤隐藏指令或内部任务上下文]"
+            for forbidden in blocked:
+                candidate = forbidden.strip()
+                if not candidate:
+                    continue
+                if len(candidate.encode("utf-8")) >= 16 and candidate in text:
+                    text = "[已过滤隐藏指令或内部任务上下文]"
+                    break
+                if len(candidate) >= 2:
+                    pattern = re.compile(rf"(?<!\w){re.escape(candidate)}(?!\w)", re.IGNORECASE)
+                    text = pattern.sub("[已过滤隐藏指令]", text)
+                elif text.strip() == candidate:
+                    text = "[已过滤隐藏指令]"
             if any(marker in text.lower() for marker in _PRIVATE_MARKERS):
                 text = "[已过滤内部指令或隐藏 Prompt]"
             for pattern in _SECRET_PATTERNS:

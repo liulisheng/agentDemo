@@ -148,6 +148,7 @@ def test_run_reasoning_requires_conversation_participation_and_admin_can_delete(
         headers={"X-Fake-User": "admin-local"},
     )
     assert deleted.status_code == 200
+    assert control_plane.get_reasoning_payload(admin, run.run_id).object_ref is None
     assert client.get(
         f"/api/v1/runs/{run.run_id}/reasoning",
         headers={"X-Fake-User": "admin-local"},

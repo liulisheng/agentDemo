@@ -49,6 +49,12 @@ class ReasoningPayloadRepository(Protocol):
         """对象删除已排队后清除思考链索引中的可回收引用。"""
         ...
 
+    def list_stale_captures(
+        self, *, platform_id: str, before: datetime, limit: int = 100
+    ) -> tuple[ReasoningPayloadIndex, ...]:
+        """列出 Run 已终态且长期停留在 CAPTURING 的索引。"""
+        ...
+
     def list_expired(
         self, *, platform_id: str, now: datetime, limit: int = 100
     ) -> tuple[ReasoningPayloadIndex, ...]:
@@ -102,8 +108,8 @@ class InMemoryReasoningDebugRepository:
 
     def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
         payload = self.get_payload(identity, run_id)
-        if payload.status is not ReasoningPayloadStatus.EXPIRED:
-            raise DomainError("INVALID_STATE", "只能清除已过期思考链的对象引用")
+        if payload.status not in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}:
+            raise DomainError("INVALID_STATE", "只能清除已撤销思考链的对象引用")
         self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
             payload,
             object_ref=None,
@@ -124,10 +130,21 @@ class InMemoryReasoningDebugRepository:
                     and payload.retention_expires_at is not None
                     and payload.retention_expires_at <= now
                 )
-                or (payload.status is ReasoningPayloadStatus.EXPIRED and payload.object_ref is not None)
+                or (
+                    payload.status in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}
+                    and payload.object_ref is not None
+                )
             )
         )
         return tuple(sorted(rows, key=lambda payload: payload.retention_expires_at or now)[:limit])
+
+    def list_stale_captures(
+        self, *, platform_id: str, before: datetime, limit: int = 100
+    ) -> tuple[ReasoningPayloadIndex, ...]:
+        # Fake 仓储不保存 Run 生命周期；生产状态收敛由 MySQL 查询关联终态 Run 完成。
+        if not 1 <= limit <= 500:
+            raise ValueError("reasoning cleanup limit must be between 1 and 500")
+        return ()
 
 
 def require_reasoning_admin(identity: IdentityContext) -> None:

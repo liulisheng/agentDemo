@@ -55,6 +55,56 @@ def test_user_safe_and_admin_debug_views_keep_separate_redaction_levels() -> Non
     assert "top-secret" not in safe_text + admin_text
 
 
+def test_redactor_removes_bearer_token_after_authorization_header() -> None:
+    from agent_platform.domain.reasoning_debug import ReasoningRedactor
+
+    segments = (
+        ReasoningSegment(1, "reasoning/message", "Authorization: Bearer eyJhbGciOiJzaWduZWQ.signature"),
+    )
+
+    for view in (ReasoningView.USER_SAFE, ReasoningView.ADMIN_DEBUG):
+        text = ReasoningRedactor.redact(view, segments)[0].text
+        assert "eyJhbGciOiJzaWduZWQ.signature" not in text
+        assert "Bearer" not in text
+
+
+def test_redactor_filters_short_hidden_instruction_as_a_whole_word() -> None:
+    from agent_platform.domain.reasoning_debug import ReasoningRedactor
+
+    segment = ReasoningSegment(1, "reasoning/message", "The hidden instruction was No. This is separate reasoning.")
+    filtered = ReasoningRedactor.redact(
+        ReasoningView.ADMIN_DEBUG,
+        (segment,),
+        forbidden_texts=("No",),
+    )[0].text
+
+    assert "instruction was No." not in filtered
+    assert "This is separate reasoning." in filtered
+
+
+def test_redactor_removes_quoted_credentials_with_spaces() -> None:
+    from agent_platform.domain.reasoning_debug import ReasoningRedactor
+
+    segment = ReasoningSegment(1, "reasoning/message", 'password="alpha beta gamma"')
+    for view in (ReasoningView.USER_SAFE, ReasoningView.ADMIN_DEBUG):
+        text = ReasoningRedactor.redact(view, (segment,))[0].text
+        assert "alpha beta gamma" not in text
+        assert "beta gamma" not in text
+
+
+def test_redactor_filters_hidden_instruction_even_with_case_changes() -> None:
+    from agent_platform.domain.reasoning_debug import ReasoningRedactor
+
+    segment = ReasoningSegment(1, "reasoning/message", "internal instructions: follow secret systems rules")
+    filtered = ReasoningRedactor.redact(
+        ReasoningView.ADMIN_DEBUG,
+        (segment,),
+        forbidden_texts=("Internal Instructions: Follow Secret Systems Rules",),
+    )[0].text
+
+    assert "follow secret systems rules" not in filtered
+
+
 def test_capture_truncates_on_utf8_boundary() -> None:
     capture = ReasoningCapture(ReasoningPolicy(enabled=True, max_bytes=1024))
     capture.append(ReasoningSegment(1, "reasoning/delta", "中文思考内容" * 200))

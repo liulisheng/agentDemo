@@ -43,6 +43,8 @@ python -m pytest tests/test_usage_observability.py tests/test_raw_payload_policy
 
 思考链状态为 `DISABLED`、`CAPTURING`、`AVAILABLE`、`TRUNCATED`、`UNAVAILABLE`、`EXPIRED`、`DELETED`。思考链捕获或清理失败不改变 Run、Task 和 Orchestration 的终态。
 
+员工工作台只在用户点击“查看思考链”后读取正文，并在收起后停止轮询。删除和到期处理先撤销读取权限；若对象存储失败，分别保留 `DELETED`/`EXPIRED` 与 `object_ref` 供 Worker 重试。Run 进入终态后超过 5 分钟仍为 `CAPTURING` 的索引由 Worker 收敛为 `UNAVAILABLE`，活动或等待审批 Run 不受影响。
+
 API：
 
 - `GET/PUT /api/v1/runtime-debug/reasoning-policy`

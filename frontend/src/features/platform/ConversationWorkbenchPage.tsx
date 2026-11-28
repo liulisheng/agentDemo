@@ -361,6 +361,7 @@ export function ConversationWorkbenchPage() {
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [runIdOverrides, setRunIdOverrides] = useState<Record<string, string>>({})
+  const [reasoningRequestedRunId, setReasoningRequestedRunId] = useState<string | null>(null)
   const [cachedRunResults, setCachedRunResults] = useState<Record<string, CachedRunResult>>({})
   const [optimisticConversation, setOptimisticConversation] = useState<WorkbenchConversationContext | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -417,6 +418,10 @@ export function ConversationWorkbenchPage() {
     ? runIdOverrides[selectedConversation.id] ?? selectedConversation.runId
     : null
 
+  useEffect(() => {
+    setReasoningRequestedRunId(null)
+  }, [runId])
+
   const messagesQuery = useQuery({
     queryKey: ['workbench-messages', fakeUser, selectedConversation?.id],
     queryFn: () => listConversationMessages(selectedConversation?.id ?? '', fakeUser),
@@ -443,7 +448,7 @@ export function ConversationWorkbenchPage() {
   const reasoningQuery = useQuery<ReasoningPayload>({
     queryKey: ['workbench-reasoning', fakeUser, runId],
     queryFn: () => getRunReasoning(runId ?? '', fakeUser),
-    enabled: Boolean(runId),
+    enabled: Boolean(runId) && reasoningRequestedRunId === runId,
     refetchInterval: (query) => {
       const status = query.state.data?.status
       return status && ['AVAILABLE', 'TRUNCATED', 'EXPIRED', 'DELETED', 'UNAVAILABLE', 'DISABLED'].includes(status)
@@ -710,7 +715,12 @@ export function ConversationWorkbenchPage() {
       reasoning={reasoningQuery.data ?? null}
       reasoningLoading={reasoningQuery.isLoading || reasoningQuery.isFetching}
       reasoningError={errorMessage(reasoningQuery.error)}
-      onRetryReasoning={() => { void reasoningQuery.refetch() }}
+      onOpenReasoning={() => { if (runId) setReasoningRequestedRunId(runId) }}
+      onCloseReasoning={() => setReasoningRequestedRunId(null)}
+      onRetryReasoning={() => {
+        if (runId) setReasoningRequestedRunId(runId)
+        void reasoningQuery.refetch()
+      }}
       canManageReasoning={reasoningPolicyQuery.data?.can_manage_reasoning ?? false}
       reasoningBusy={deleteReasoningMutation.isPending}
       onDeleteReasoning={runId ? () => deleteReasoningMutation.mutateAsync() : undefined}

@@ -109,6 +109,8 @@ export interface ConversationWorkbenchProps {
   canManageReasoning?: boolean
   reasoningBusy?: boolean
   onDeleteReasoning?: () => void | Promise<unknown>
+  onOpenReasoning?: () => void
+  onCloseReasoning?: () => void
   onRetryReasoning?: () => void
   reasoningPolicy?: WorkbenchReasoningPolicy | null
   onOpenReasoningPolicy?: () => void
@@ -197,6 +199,8 @@ export function ConversationWorkbench({
   canManageReasoning = false,
   reasoningBusy = false,
   onDeleteReasoning,
+  onOpenReasoning,
+  onCloseReasoning,
   onRetryReasoning,
   reasoningPolicy = null,
   onOpenReasoningPolicy,
@@ -425,7 +429,15 @@ export function ConversationWorkbench({
                             <button
                               type="button"
                               className="workbench-reasoning-button"
-                              onClick={() => setReasoningOpenId((current) => current === event.id ? null : event.id)}
+                              onClick={() => {
+                                if (reasoningOpenId === event.id) {
+                                  setReasoningOpenId(null)
+                                  onCloseReasoning?.()
+                                } else {
+                                  setReasoningOpenId(event.id)
+                                  onOpenReasoning?.()
+                                }
+                              }}
                               disabled={reasoningLoading}
                             >
                               {reasoningLoading ? '正在读取思考链…' : reasoningOpenId === event.id ? '收起思考链' : '查看思考链'}

@@ -11,6 +11,11 @@
 - **WHEN** 用户是员工 Conversation 的创建者或参与者，且该 Run 有可用思考链
 - **THEN** 工作台显示结构化阶段，并提供“查看思考链”入口；读取内容为 `USER_SAFE`，按服务端 sequence 和本地时间展示
 
+#### Scenario: Participant explicitly opens the reasoning chain
+
+- **WHEN** 页面显示“查看思考链”入口但用户尚未点击
+- **THEN** 工作台不请求正文、不产生思考链读取审计；点击后才读取正文，收起面板后停止轮询
+
 #### Scenario: Participant reads team reasoning chain
 
 - **WHEN** 用户有权访问 TEAM Conversation，且 Router、成员或 Finalizer 子 Run 有思考链

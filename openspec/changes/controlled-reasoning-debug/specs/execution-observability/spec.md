@@ -54,6 +54,11 @@
 - **WHEN** 当前租户 owner/admin 读取有权 Run 的思考链
 - **THEN** API 返回 `ADMIN_DEBUG` 内容和脱敏/截断元数据，但不返回凭据或跨租户内容
 
+#### Scenario: Tool payload and short hidden instructions are redacted
+
+- **WHEN** reasoning 事件重复同次 Run 的工具参数/返回内容，或命中短隐藏指令
+- **THEN** 系统在 USER_SAFE 与 ADMIN_DEBUG 两种视图都过滤完整工具输入/输出，并清除隐藏指令文本
+
 #### Scenario: Payload exceeds the configured limit
 
 - **WHEN** 聚合正文超过 Run 固化的 `max_bytes`
@@ -71,7 +76,12 @@
 #### Scenario: Administrator deletes a payload
 
 - **WHEN** owner/admin 删除 `AVAILABLE` 或 `TRUNCATED` 思考链
-- **THEN** 系统先阻止后续读取，再删除正文；删除失败保留可重试状态且不删除 Conversation/Trace
+- **THEN** 系统先阻止后续读取并将索引设为 `DELETED`，再删除正文；删除失败保留 `DELETED + object_ref` 供 Worker 重试，成功后清空引用且不删除 Conversation/Trace
+
+#### Scenario: Terminal Run leaves capture incomplete
+
+- **WHEN** Run 已进入 `SUCCEEDED`、`FAILED`、`CANCELLED` 或 `UNKNOWN`，且思考链索引超过 5 分钟仍为 `CAPTURING`
+- **THEN** 清理 Worker 将索引收敛为 `UNAVAILABLE`；仍在运行或等待审批的 Run 不受影响
 
 #### Scenario: Duplicate completion is retried
 

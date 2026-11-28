@@ -194,6 +194,7 @@ test('shows a participant reasoning chain and lets an admin manage the encrypted
 
   expect(await screen.findByText('上下文准备')).toBeInTheDocument()
   expect(screen.getByText('结果汇总')).toBeInTheDocument()
+  expect(api.getRunReasoning).not.toHaveBeenCalled()
   await user.click(await screen.findByRole('button', { name: '查看思考链' }))
   expect(await screen.findByText('正在分析用户请求。')).toBeInTheDocument()
   expect(api.getRunReasoning).toHaveBeenCalledWith('run-1', 'admin-local')
