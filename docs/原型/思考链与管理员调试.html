@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="思考链与管理员调试静态原型，沿用员工工作台和团队协作的现有视觉基线。">
+  <title>思考链与管理员调试 · Agent Platform</title>
+  <style>
+    :root{color-scheme:light;--wb-ink:#25363c;--wb-muted:#77858a;--wb-line:#d7e0e2;--wb-canvas:#f3f6f6;--wb-paper:#fff;--wb-pine:#21645f;--wb-pine-soft:#e8f2f0;--wb-amber:#af7417;--wb-amber-soft:#fff8e9;--wb-rust:#a23d36;--wb-rust-soft:#fff4f0;--wb-blue:#1673d1;--wb-purple:#655da8;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}*{box-sizing:border-box}body{margin:0;min-width:320px;color:var(--wb-ink);background:var(--wb-canvas);font-size:14px;line-height:1.55}button,input,select{font:inherit;color:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #78b4a4;outline-offset:2px}.app-shell{display:grid;min-height:100vh;grid-template-columns:222px minmax(0,1fr)}.sidebar{display:flex;flex-direction:column;gap:20px;padding:17px 10px;border-right:1px solid var(--wb-line);background:var(--wb-paper)}.brand{display:flex;align-items:center;gap:10px;padding:4px 7px;font-size:14px;font-weight:800}.brand-mark{display:grid;width:30px;height:30px;place-items:center;border-radius:8px;color:#fff;background:var(--wb-pine);font-weight:800}.nav-label{padding:0 8px;color:var(--wb-muted);font-size:10px;font-weight:750}.side-nav{display:grid;gap:4px}.side-nav button{min-height:36px;padding:8px 10px;border:0;border-radius:7px;color:#46575d;background:transparent;text-align:left;font-size:11px;font-weight:650}.side-nav button.active,.side-nav button:hover{color:var(--wb-pine);background:var(--wb-pine-soft)}.side-note{margin-top:auto;padding:10px;color:var(--wb-muted);font-size:10px;line-height:1.5}.main-column{min-width:0}.topbar{display:flex;min-height:68px;align-items:center;justify-content:space-between;gap:18px;padding:10px 26px;border-bottom:1px solid var(--wb-line);background:var(--wb-paper)}.tenant-context{display:grid;gap:2px}.tenant-context span,.identity label{color:var(--wb-muted);font-size:10px}.tenant-context strong{font-size:13px}.identity{display:flex;align-items:center;gap:8px}.identity select{min-height:32px;padding:5px 9px;border:1px solid var(--wb-line);border-radius:7px;background:#fff;font-size:10px}.main{padding:18px 26px 36px}.page-heading{display:flex;align-items:end;justify-content:space-between;gap:20px;margin-bottom:14px}.kicker{color:var(--wb-pine);font-size:11px;font-weight:700;letter-spacing:.055em}.page-heading h1{margin:4px 0 2px;font-size:27px;font-weight:650;letter-spacing:-.025em}.page-heading p{margin:0;color:var(--wb-muted);font-size:13px}.heading-actions{display:flex;align-items:end;gap:8px}.field{display:grid;gap:4px}.field label{color:#4f6368;font-size:10px;font-weight:700}.field select{min-height:36px;padding:6px 9px;border:1px solid var(--wb-line);border-radius:8px;background:#fff;font-size:11px}.mode-tabs{display:flex;gap:5px;width:max-content;margin:0 0 14px;padding:3px;border:1px solid var(--wb-line);border-radius:8px;background:#f6f8f7}.mode-tabs button{min-height:32px;padding:6px 12px;border:0;border-radius:6px;color:var(--wb-muted);background:transparent;font-size:11px;font-weight:650}.mode-tabs button[aria-selected=true]{color:var(--wb-pine);background:#fff;box-shadow:0 0 0 1px #c8ddd3}.notice{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:13px;padding:10px 13px;border:1px solid #d5e3d8;border-radius:9px;color:#3d6652;background:#f3f8f4;font-size:12px}.notice.warning{border-color:#ecd9b6;color:#795d2c;background:var(--wb-amber-soft)}.notice.error{border-color:#ecc8bd;color:#8e4032;background:var(--wb-rust-soft)}.notice strong{display:block;margin-bottom:2px}.notice span{display:block;line-height:1.5}.primary,.secondary,.link-button{font-weight:650}.primary{min-height:36px;padding:8px 13px;border:1px solid var(--wb-pine);border-radius:8px;color:#fff;background:var(--wb-pine);font-size:11px}.primary:hover{background:#194f4a}.primary:disabled{cursor:not-allowed;opacity:.5}.secondary{min-height:34px;padding:7px 11px;border:1px solid var(--wb-line);border-radius:8px;color:#40545a;background:#fff;font-size:11px}.secondary:hover{border-color:#b5d0c8;color:var(--wb-pine)}.link-button{border:0;color:var(--wb-blue);background:transparent;font-size:11px}.workbench-grid{display:grid;min-width:0;min-height:680px;grid-template-columns:minmax(245px,280px) minmax(390px,1fr) minmax(300px,340px);gap:12px}.panel{min-width:0;min-height:0;border:1px solid var(--wb-line);border-radius:12px;background:var(--wb-paper)}.panel-heading,.timeline-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}.panel-heading{padding:16px 14px 13px}.panel-heading h2,.timeline-heading h2{margin:2px 0 0;color:var(--wb-ink);font-size:16px;font-weight:650}.panel-kicker{color:var(--wb-muted);font-size:10px}.conversation-panel{display:flex;flex-direction:column;padding:0 12px 10px}.search-label{margin:0 4px 5px;color:var(--wb-muted);font-size:11px}.search{min-height:36px;margin:0 2px 12px;padding:7px 9px;border:1px solid var(--wb-line);border-radius:8px;background:#fbfdfc;font-size:12px}.conversation-list{display:grid;gap:5px;overflow:auto}.conversation{display:grid;width:100%;gap:7px;padding:11px 10px;border:1px solid transparent;border-radius:9px;background:transparent;text-align:left}.conversation:hover{background:#f6f9f7}.conversation.selected{border-color:#c8ddd6;border-left:3px solid var(--wb-pine);background:var(--wb-pine-soft)}.conversation-top,.conversation-meta{display:flex;align-items:center;justify-content:space-between;gap:8px}.conversation-top strong{overflow:hidden;color:var(--wb-ink);font-size:12px;text-overflow:ellipsis;white-space:nowrap}.conversation-top time,.conversation-preview,.conversation-meta{color:var(--wb-muted);font-size:10px}.conversation-preview{display:-webkit-box;overflow:hidden;font-size:11px;line-height:1.5;-webkit-box-orient:vertical;-webkit-line-clamp:2}.status{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.status-dot{width:6px;height:6px;border-radius:50%;background:#899994}.status.succeeded .status-dot,.status.running .status-dot{background:var(--wb-pine)}.status.approval{color:var(--wb-amber)}.status.approval .status-dot{background:#d28b20}.status.failed,.status.expired{color:var(--wb-rust)}.status.failed .status-dot,.status.expired .status-dot{background:var(--wb-rust)}.status.disabled{color:var(--wb-muted)}.empty-state,.loading-state{display:grid;justify-items:center;gap:8px;padding:42px 14px;color:var(--wb-muted);text-align:center}.empty-state strong{color:var(--wb-ink);font-size:12px}.empty-state span,.loading-state span{font-size:11px;line-height:1.5}.states{margin-top:auto;padding-top:10px;border-top:1px solid var(--wb-line)}.states summary{color:var(--wb-muted);cursor:pointer;font-size:10px}.states-row{display:flex;flex-wrap:wrap;gap:6px;padding-top:8px}.states-row button{padding:5px 8px;border:1px solid var(--wb-line);border-radius:6px;background:#fff;font-size:10px}.timeline-panel{display:flex;flex-direction:column;overflow:hidden}.timeline-heading{min-height:68px;padding:12px 20px;border-bottom:1px solid var(--wb-line)}.timeline-heading h2{font-size:16px}.header-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}.chip{display:inline-flex;align-items:center;padding:4px 8px;border-radius:999px;color:#17695c;background:var(--wb-pine-soft);font-size:10px}.chip.debug{color:#765b20;background:var(--wb-amber-soft)}.chip.admin{color:#4562a8;background:#eef1fb}.timeline-scroll{display:grid;min-height:0;flex:1;align-content:start;gap:4px;overflow:auto;padding:22px 20px}.event{position:relative;display:grid;grid-template-columns:16px minmax(0,1fr);gap:12px;padding:0 0 22px}.event:not(:last-child)::after{position:absolute;top:14px;bottom:0;left:5px;width:1px;background:#dce6e2;content:""}.marker{position:relative;z-index:1;width:11px;height:11px;margin-top:2px;border:2px solid #86a89c;border-radius:50%;background:#fff}.event.user .marker{border-color:#d29a3b}.event.router .marker{border-color:var(--wb-purple);background:#f0eefb}.event.tool .marker{border-color:var(--wb-pine);background:var(--wb-pine-soft)}.event.finalizer .marker{border-color:#8a7041;background:var(--wb-amber-soft)}.event-meta{display:flex;align-items:center;justify-content:space-between;gap:12px}.event-label{color:var(--wb-muted);font-size:11px;font-weight:650}.event time{color:#8a9994;font-size:10px;white-space:nowrap}.event p{margin:5px 0 0;color:var(--wb-ink);font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}.event-status{display:inline-block;margin-top:7px;color:var(--wb-muted);font-size:10px}.event-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.event-actions button{min-height:27px;padding:4px 8px;border:1px solid var(--wb-line);border-radius:6px;color:var(--wb-pine);background:#fff;font-size:10px;font-weight:650}.event-actions button:hover{border-color:#b6d2c9;background:#f6faf8}.task-inline{display:grid;gap:5px;margin-top:8px;padding:9px 10px;border:1px solid #dce8e3;border-radius:8px;background:#fbfdfc}.task-inline strong{color:#314944;font-size:11px}.task-inline span{color:var(--wb-muted);font-size:10px}.chain{display:grid;gap:7px;margin:9px 0 0 28px;padding:10px 11px;border:1px solid #dce8e3;border-radius:9px;background:#fbfdfc}.chain-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.chain-head strong{color:var(--wb-pine);font-size:11px}.chain-head span{color:var(--wb-muted);font-size:9px}.chain p{margin:0;color:#314944;font-size:11px;line-height:1.6}.chain p + p{padding-top:6px;border-top:1px solid #eaf0ed}.chain-note{color:var(--wb-muted);font-size:9px}.composer{display:grid;gap:8px;padding:14px 16px 16px;border-top:1px solid var(--wb-line);background:#fbfdfc}.composer label{color:var(--wb-muted);font-size:11px;font-weight:650}.composer textarea{width:100%;min-height:76px;resize:vertical;padding:10px 11px;border:1px solid var(--wb-line);border-radius:9px;background:#fff;font-size:13px;line-height:1.55}.composer-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.composer-row small{color:var(--wb-muted);font-size:10px}.snapshot-panel{display:flex;flex-direction:column;overflow:auto;padding:15px 14px}.snapshot-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 3px 14px;border-bottom:1px solid var(--wb-line)}.snapshot-heading h2{margin:3px 0 0;font-size:16px;font-weight:650}.readonly{padding:4px 7px;border-radius:6px;color:var(--wb-pine);background:var(--wb-pine-soft);font-size:10px}.snapshot{display:grid;gap:15px;padding:16px 3px}.snapshot-row{display:grid;gap:5px;padding-top:11px;border-top:1px solid #eaf0ed}.snapshot-row:first-child{padding-top:0;border-top:0}.snapshot-row span{color:var(--wb-muted);font-size:10px}.snapshot-row strong{color:#314944;font-size:11px;font-weight:600;overflow-wrap:anywhere}.strategy-box{display:grid;gap:6px;padding:10px;border:1px solid #cfe2dc;border-radius:8px;background:#f7fbf9}.strategy-box strong{font-size:12px}.strategy-box small{color:var(--wb-muted);font-size:10px}.admin-box{display:grid;gap:8px;padding:10px;border:1px solid #ecd9b6;border-left:3px solid #d49a38;border-radius:9px;background:var(--wb-amber-soft)}.admin-box strong{color:#6f5928;font-size:11px}.admin-box span{color:#795d2c;font-size:10px;line-height:1.5}.member-box{display:grid;gap:7px;padding:10px;border:1px solid #dce8e3;border-radius:8px;background:#fbfdfc}.member-box strong{font-size:11px}.member-box span{color:var(--wb-muted);font-size:10px}.dialog{width:min(620px,calc(100vw - 24px));max-height:min(88vh,760px);padding:0;border:1px solid var(--wb-line);border-radius:12px;box-shadow:0 20px 70px rgb(20 42 32 / 24%)}.dialog::backdrop{background:rgb(19 35 30 / 38%)}.dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--wb-line)}.dialog-head h2{margin:0 0 4px;font-size:15px}.dialog-head p{margin:0;color:var(--wb-muted);font-size:11px}.dialog-close{width:30px;height:30px;border:1px solid var(--wb-line);border-radius:7px;color:var(--wb-muted);background:#fff;font-size:18px}.dialog-body{display:grid;gap:12px;overflow:auto;padding:15px 18px 18px}.dialog-context{display:flex;flex-wrap:wrap;gap:6px}.dialog-context span{padding:4px 7px;border-radius:5px;color:var(--wb-muted);background:#f1f6f3;font-size:10px}.dialog-note{padding:9px 10px;border-left:3px solid #d7a14a;border-radius:4px;color:#6f5928;background:var(--wb-amber-soft);font-size:10px;line-height:1.5}.reasoning-content{display:grid;gap:8px;padding:11px;border:1px solid var(--wb-line);border-radius:8px;background:#f8faf9}.reasoning-content article{display:grid;gap:4px;padding:8px 0;border-top:1px solid #eaf0ed}.reasoning-content article:first-child{padding-top:0;border-top:0}.reasoning-content strong{color:var(--wb-pine);font-size:10px}.reasoning-content p{margin:0;color:#314944;font-size:12px;line-height:1.65}.dialog-actions{display:flex;justify-content:flex-end;gap:8px}.dialog-actions button{min-height:34px;padding:7px 12px;border-radius:8px;font-size:11px;font-weight:650}.dialog-actions .save{border:1px solid var(--wb-pine);color:#fff;background:var(--wb-pine)}.dialog-actions .close{border:1px solid var(--wb-line);background:#fff}.policy-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.policy-grid label{display:grid;gap:4px;color:#4f6368;font-size:10px;font-weight:700}.policy-grid input{min-height:36px;padding:6px 9px;border:1px solid var(--wb-line);border-radius:8px;background:#fff;font-size:11px}.switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid #cfe2dc;border-radius:8px;background:#f7fbf9}.switch-row label{display:grid;gap:3px;color:#314944;font-size:11px;font-weight:650}.switch-row small{color:var(--wb-muted);font-size:10px;font-weight:400}.switch-row input{width:18px;height:18px}.state-error{padding:10px 12px;border:1px solid #ecc8bd;border-radius:8px;color:#8e4032;background:var(--wb-rust-soft);font-size:11px}.state-empty{padding:24px;border:1px dashed #b9c9c0;border-radius:9px;color:var(--wb-muted);font-size:11px;text-align:center}@media(max-width:1100px){.workbench-grid{grid-template-columns:minmax(220px,260px) minmax(0,1fr)}.snapshot-panel{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,.9fr);gap:14px}.snapshot-heading{grid-column:1/-1}}@media(max-width:760px){.app-shell{grid-template-columns:1fr}.sidebar{gap:8px;padding:8px;border-right:0;border-bottom:1px solid var(--wb-line)}.side-nav{display:flex;overflow:auto}.side-nav button{white-space:nowrap}.topbar{padding:9px 13px}.main{padding:12px}.page-heading{align-items:stretch;flex-direction:column}.heading-actions{align-items:stretch;flex-direction:column}.field select{width:100%}.mode-tabs{width:100%}.mode-tabs button{flex:1}.workbench-grid{grid-template-columns:1fr;min-height:0;gap:10px}.conversation-panel{max-height:400px}.timeline-panel{min-height:620px}.snapshot-panel{display:flex;grid-column:auto}.composer-row{align-items:stretch;flex-direction:column}.composer-row button{width:100%}.policy-grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">A</span><span>Agent Platform</span></div>
+    <div class="nav-label">管理控制台</div>
+    <nav class="side-nav" aria-label="管理导航">
+      <button type="button">数字员工</button><button type="button">资源中心</button><button type="button">模型管理</button><button type="button">部署记录</button><button class="active" type="button" aria-current="page">运行工作台</button>
+    </nav>
+    <p class="side-note">静态原型 · 演示数据不连接 API、模型或 ObjectStore。</p>
+  </aside>
+  <div class="main-column">
+    <header class="topbar">
+      <div class="tenant-context"><span>当前租户</span><strong>租户 A · 数仓空间</strong></div>
+      <label class="identity"><span>登录身份</span><select id="identity-select" aria-label="登录身份"><option value="admin">租户 A · 管理员</option><option value="member">租户 A · 成员</option></select></label>
+    </header>
+    <main class="main">
+      <header class="page-heading">
+        <div><div class="kicker">员工执行 / 工作台</div><h1>思考链与管理员调试</h1><p>结构化阶段对所有有权用户可见；思考链按 Conversation 参与范围脱敏展示。</p></div>
+        <div class="heading-actions"><div class="field"><label for="state-select">演示状态</label><select id="state-select"><option value="ready">成功 · 有思考链</option><option value="loading">加载中</option><option value="empty">空状态</option><option value="error">读取失败</option><option value="expired">思考链已过期</option><option value="unsupported">引擎不支持 reasoning</option><option value="readonly">只读身份</option></select></div><button class="secondary" id="open-policy" type="button">原始思考策略</button></div>
+      </header>
+      <div class="mode-tabs" role="tablist" aria-label="工作台模式"><button id="single-tab" type="button" role="tab" aria-selected="true">数字员工对话</button><button id="team-tab" type="button" role="tab" aria-selected="false">团队协作</button></div>
+      <div id="page-notice" class="notice"><div><strong>当前身份：租户 A · 管理员</strong><span>管理员可查看当前租户有权 Run 的 ADMIN_DEBUG 思考链，并管理保存策略。</span></div><span class="chip admin">ADMIN_DEBUG</span></div>
+      <div class="workbench-grid">
+        <nav class="panel conversation-panel" aria-label="对话列表">
+          <div class="panel-heading"><div><div class="panel-kicker" id="list-kicker">员工对话</div><h2>最近工作</h2></div><button class="link-button" type="button">新对话</button></div>
+          <label class="search-label" for="conversation-search">查找对话</label><input class="search" id="conversation-search" type="search" placeholder="搜索标题或消息">
+          <div class="conversation-list" id="conversation-list"></div>
+          <div class="states"><details><summary>状态预览</summary><div class="states-row"><button type="button" data-list-state="loading">加载中</button><button type="button" data-list-state="empty">空列表</button><button type="button" data-list-state="error">读取失败</button><button type="button" data-list-state="ready">恢复结果</button></div></details></div>
+        </nav>
+        <section class="panel timeline-panel" aria-label="对话与思考时间线">
+          <div class="timeline-heading"><div><div class="panel-kicker" id="timeline-kicker">当前员工 · Session session-42</div><h2 id="timeline-title">销售异常分析</h2><div class="header-meta" id="header-meta"><span class="chip">深度思考</span><span class="chip">参与者可见思考链</span></div></div><span class="status succeeded" id="run-status"><i class="status-dot"></i>已完成</span></div>
+          <div class="timeline-scroll" id="timeline"></div>
+          <form class="composer" id="composer-form"><label for="task-input">提交任务</label><textarea id="task-input" placeholder="描述要交给员工或团队完成的工作…" rows="3"></textarea><div class="composer-row"><small id="composer-note">演示数据不会提交到真实服务。</small><button class="primary" type="submit">提交任务</button></div></form>
+        </section>
+        <aside class="panel snapshot-panel" aria-label="运行与权限快照">
+          <div class="snapshot-heading"><div><div class="panel-kicker">运行与权限</div><h2 id="snapshot-title">当前 Run</h2></div><span class="readonly" id="permission-badge">管理员</span></div>
+          <div class="snapshot" id="snapshot"></div>
+        </aside>
+      </div>
+      <p class="side-note footer-note">原型基线：沿用员工工作台和团队协作的 --wb-* 令牌、三栏布局、浅色状态语义与 1100px / 760px 断点。</p>
+    </main>
+  </div>
+</div>
+
+<dialog id="reasoning-dialog" class="dialog" aria-labelledby="reasoning-title"><div class="dialog-head"><div><h2 id="reasoning-title">思考链</h2><p id="reasoning-subtitle">USER_SAFE · 仅展示当前 Conversation 的脱敏内容</p></div><button class="dialog-close" type="button" data-close="reasoning-dialog" aria-label="关闭思考链">×</button></div><div class="dialog-body"><div class="dialog-context" id="reasoning-context"></div><div class="dialog-note">思考链用于定位理解、工具选择和结论问题。隐藏 Prompt、凭据、完整工具参数与完整工具返回已过滤。</div><div class="reasoning-content" id="reasoning-content"></div><div class="dialog-actions"><button class="close" type="button" data-close="reasoning-dialog">关闭</button><button class="save" id="delete-reasoning" type="button" hidden>删除思考链</button></div></div></dialog>
+<dialog id="policy-dialog" class="dialog" aria-labelledby="policy-title"><div class="dialog-head"><div><h2 id="policy-title">原始思考策略</h2><p>只影响新 Run；正文使用加密 ObjectStore 保存。</p></div><button class="dialog-close" type="button" data-close="policy-dialog" aria-label="关闭原始思考策略">×</button></div><form class="dialog-body" id="policy-form"><div class="switch-row"><label for="policy-enabled">保存新 Run 的原始思考<small>参与者看到 USER_SAFE，管理员可查看 ADMIN_DEBUG。</small></label><input id="policy-enabled" type="checkbox" checked></div><div class="policy-grid"><label for="retention-days">保留天数<input id="retention-days" type="number" min="1" max="30" value="7"></label><label for="max-bytes">单 Run 上限<input id="max-bytes" type="number" min="1" max="10485760" value="2097152"></label></div><div class="dialog-context"><span>脱敏规则：USER_SAFE_V1</span><span>加密存储：已启用</span><span>租户范围：租户 A</span></div><div class="dialog-note">这是静态演示。真实保存策略由后端校验 owner/admin 权限，普通成员不能修改。</div><div class="dialog-actions"><button class="close" type="button" data-close="policy-dialog">取消</button><button class="save" type="submit">保存策略</button></div></form></dialog>
+
+<script>
+  const state = { identity: 'admin', mode: 'single', scenario: 'ready', policyEnabled: true };
+  const conversations = {
+    single: [
+      ['销售异常分析', '已定位华东区域销售额下降原因。', '10:24:18', '已完成'],
+      ['ODS 到 DWD 工作流', '已生成 OFFLINE 工作流预览，等待确认。', '09:52:36', '等待确认'],
+      ['查询现有工作流', '读取项目、数据源和工作流列表。', '09:31:04', '已完成'],
+    ],
+    team: [
+      ['区域销售异常调查', 'Router 已拆分 3 个任务，成员正在执行。', '10:24:18', '进行中'],
+      ['季度报表汇总', 'Finalizer 已完成上一轮结果汇总。', '09:52:36', '已完成'],
+    ],
+  };
+  const reasoningRows = [
+    ['10:23:42', '任务理解', '先确认销售数据的时间范围和区域维度。'],
+    ['10:23:44', '分析计划', '比较本月与上月销售额，再检查订单量变化。'],
+    ['10:23:49', '工具选择', '需要读取区域销售数据来验证华东区域的异常。'],
+    ['10:24:05', '结果判断', '华东区域订单量下降，准备在答复中说明依据。'],
+  ];
+  const teamReasoning = {
+    router: [['10:23:42', '任务拆解', '将请求拆分为数据查询、区域分析和结果汇总。']],
+    member: [['10:23:56', '成员分析', '先读取华东区域订单量，再与销售额变化交叉验证。']],
+    finalizer: [['10:24:12', '结果汇总', '合并两个成员结果，保留已验证的异常原因。']],
+  };
+  const $ = (id) => document.getElementById(id);
+  const isAdmin = () => state.identity === 'admin';
+  function statusClass(label) { return label === '已完成' ? 'succeeded' : label === '进行中' ? 'running' : label === '等待确认' ? 'approval' : label === '已过期' ? 'expired' : 'disabled'; }
+  function reasoningButton(runId, label) {
+    if (state.scenario === 'expired') return '<span class="event-status">思考链已过期</span>';
+    if (state.scenario === 'unsupported') return '<span class="event-status">当前引擎未提供原始思考</span>';
+    if (state.scenario === 'error') return '<span class="event-status">读取失败 · 可重试</span>';
+    return `<button type="button" data-reasoning="${runId}">${label || '查看思考链'}</button>`;
+  }
+  function renderList() {
+    const list = $('conversation-list');
+    $('list-kicker').textContent = state.mode === 'single' ? '员工对话' : '团队对话';
+    if (state.scenario === 'loading') { list.innerHTML = '<div class="loading-state" role="status"><span>正在读取对话…</span></div>'; return; }
+    if (state.scenario === 'empty') { list.innerHTML = '<div class="empty-state"><strong>还没有工作对话</strong><span>提交任务后，工作过程会保存在这里。</span></div>'; return; }
+    if (state.scenario === 'error') { list.innerHTML = '<div class="empty-state"><strong>对话读取失败</strong><span>已有 Session 不受影响，请重试。</span></div>'; return; }
+    list.innerHTML = conversations[state.mode].map((item, index) => `<button class="conversation${index === 0 ? ' selected' : ''}" type="button"><span class="conversation-top"><strong>${item[0]}</strong><time>${item[2]}</time></span><span class="conversation-preview">${item[1]}</span><span class="conversation-meta"><span class="status ${statusClass(item[3])}"><i class="status-dot"></i>${item[3]}</span>${state.mode === 'team' ? '<span class="chip">TEAM</span>' : ''}</span></button>`).join('');
+  }
+  function chainHtml(rows) { return rows.map((row) => `<p><strong>${row[0]} · ${row[1]}</strong><br>${row[2]}</p>`).join(''); }
+  function renderSingleTimeline() {
+    $('timeline-kicker').textContent = '当前员工 · Session session-42';
+    $('timeline-title').textContent = '销售异常分析';
+    $('header-meta').innerHTML = '<span class="chip">深度思考</span><span class="chip">USER_SAFE / ADMIN_DEBUG</span>';
+    if (state.scenario === 'loading') { $('timeline').innerHTML = '<div class="loading-state" role="status"><span>正在读取思考阶段…</span></div>'; return; }
+    if (state.scenario === 'empty') { $('timeline').innerHTML = '<div class="state-empty">这是员工对话的开始，提交任务后会显示结构化阶段和思考链。</div>'; return; }
+    if (state.scenario === 'error') { $('timeline').innerHTML = '<div class="state-error" role="alert">思考阶段读取失败，请重试。当前已保存的消息不会丢失。</div>'; return; }
+    $('timeline').innerHTML = `<article class="event user"><span class="marker"></span><div><div class="event-meta"><span class="event-label">你</span><time>2026-11-24 10:23:41</time></div><p>请分析本月销售异常，并说明华东区域下降原因。</p></div></article><article class="event"><span class="marker"></span><div><div class="event-meta"><span class="event-label">员工 · 思考中</span><time>10:23:42</time></div><p>正在整理任务约束和分析步骤。</p><span class="event-status">已完成</span><div class="event-actions">${reasoningButton('run-employee', isAdmin() ? '查看管理员调试' : '查看思考链')}</div></div></article><article class="event tool"><span class="marker"></span><div><div class="event-meta"><span class="event-label">工具 · sales_query</span><time>10:23:49</time></div><p>读取区域销售数据。</p><span class="event-status">成功 · 只显示安全摘要</span></div></article><article class="event"><span class="marker"></span><div><div class="event-meta"><span class="event-label">员工 · 结果汇总</span><time>10:24:05</time></div><p>华东区域订单量下降，销售额较上月下降 12%。</p><span class="event-status">已完成</span><div class="event-actions">${reasoningButton('run-employee-result', '查看结果判断')}</div></div></article>`;
+  }
+  function renderTeamTimeline() {
+    $('timeline-kicker').textContent = '当前编排 · orchestration-42';
+    $('timeline-title').textContent = '区域销售异常调查';
+    $('header-meta').innerHTML = '<span class="chip">TEAM · v3</span><span class="chip">3 个任务</span><span class="chip debug">Router / 成员 / Finalizer</span>';
+    if (state.scenario === 'loading') { $('timeline').innerHTML = '<div class="loading-state" role="status"><span>正在读取团队阶段…</span></div>'; return; }
+    if (state.scenario === 'empty') { $('timeline').innerHTML = '<div class="state-empty">这是团队对话的开始，提交任务后 Router Agent 会生成执行阶段。</div>'; return; }
+    if (state.scenario === 'error') { $('timeline').innerHTML = '<div class="state-error" role="alert">团队阶段读取失败，请重试。任务状态仍由服务端保存。</div>'; return; }
+    $('timeline').innerHTML = `<article class="event router"><span class="marker"></span><div><div class="event-meta"><span class="event-label">Router Agent · 任务拆解</span><time>10:23:42</time></div><p>已将请求拆分为数据查询、区域分析和结果汇总。</p><span class="event-status">已完成 · Plan v3</span><div class="event-actions">${reasoningButton('run-router', isAdmin() ? '查看 Router 调试' : '查看 Router 思考链')}</div></div></article><article class="event tool"><span class="marker"></span><div><div class="event-meta"><span class="event-label">数据查询员工 · 思考中</span><time>10:23:56</time></div><p>正在读取华东区域订单量。</p><span class="event-status">已完成 · Task query-east</span><div class="task-inline"><strong>query-east · 已完成</strong><span>fake-pool · Attempt 1 · Trace trace-member-1</span></div><div class="event-actions">${reasoningButton('run-member', isAdmin() ? '查看成员调试' : '查看成员思考链')}</div></div></article><article class="event finalizer"><span class="marker"></span><div><div class="event-meta"><span class="event-label">Finalizer Agent · 结果汇总</span><time>10:24:12</time></div><p>正在合并成员结果并生成最终答复。</p><span class="event-status">进行中 · Task finalize</span><div class="event-actions">${reasoningButton('run-finalizer', isAdmin() ? '查看 Finalizer 调试' : '查看 Finalizer 思考链')}</div></div></article>`;
+  }
+  function renderSnapshot() {
+    $('permission-badge').textContent = isAdmin() ? '管理员' : '只读成员';
+    $('snapshot-title').textContent = state.mode === 'single' ? '当前 Run' : '团队执行';
+    if (state.mode === 'single') {
+      $('snapshot').innerHTML = `<div class="snapshot-row"><span>员工</span><strong>销售分析员工 · v4</strong></div><div class="snapshot-row"><span>执行策略</span><div class="strategy-box"><strong>深度思考 · 强度高</strong><small>标准答复 · 推理预算自动</small></div></div><div class="snapshot-row"><span>思考链权限</span><strong>${isAdmin() ? 'ADMIN_DEBUG · 当前租户 Run' : 'USER_SAFE · 仅参与 Conversation'}</strong></div><div class="snapshot-row"><span>思考链状态</span><strong>${state.scenario === 'expired' ? 'EXPIRED · 已过期' : state.scenario === 'unsupported' ? 'UNAVAILABLE · 引擎未提供' : state.scenario === 'ready' ? 'AVAILABLE · 2.1 MB' : '等待读取'}</strong></div>${isAdmin() ? '<div class="admin-box"><strong>管理员调试</strong><span>策略已开启 · 保留 7 天 · 加密存储已启用</span><button class="link-button" type="button" id="open-policy-inline">管理保存策略</button></div>' : '<div class="member-box"><strong>成员可见范围</strong><span>你可以查看自己发起或参与的 Conversation 思考链。</span></div>'}`;
+    } else {
+      $('snapshot').innerHTML = `<div class="snapshot-row"><span>团队版本</span><strong>销售诊断团队 · v3</strong></div><div class="snapshot-row"><span>成员阶段</span><div class="member-box"><strong>Router · 已完成</strong><span>数据查询员工 · 已完成</span><span>Finalizer · 进行中</span></div></div><div class="snapshot-row"><span>思考链权限</span><strong>${isAdmin() ? 'ADMIN_DEBUG · 3 个子 Run' : 'USER_SAFE · 当前团队 Conversation'}</strong></div>${isAdmin() ? '<div class="admin-box"><strong>团队调试</strong><span>可分别查看 Router、成员和 Finalizer 的思考链。</span><button class="link-button" type="button" id="open-policy-inline">管理保存策略</button></div>' : '<div class="member-box"><strong>成员可见范围</strong><span>只显示当前团队 Conversation 中你有权访问的子 Run。</span></div>'}`;
+    }
+    const inline = $('open-policy-inline'); if (inline) inline.addEventListener('click', () => $('policy-dialog').showModal());
+  }
+  function render() {
+    const notice = $('page-notice');
+    notice.className = state.scenario === 'error' ? 'notice error' : state.scenario === 'expired' || state.scenario === 'unsupported' ? 'notice warning' : 'notice';
+    notice.innerHTML = `<div><strong>当前身份：${isAdmin() ? '租户 A · 管理员' : '租户 A · 成员'}</strong><span>${isAdmin() ? '管理员可查看当前租户有权 Run 的 ADMIN_DEBUG 思考链，并管理保存策略。' : '普通用户可查看自己发起或参与 Conversation 的 USER_SAFE 脱敏思考链。'}</span></div><span class="chip ${isAdmin() ? 'admin' : ''}">${isAdmin() ? 'ADMIN_DEBUG' : 'USER_SAFE'}</span>`;
+    $('open-policy').hidden = !isAdmin();
+    $('composer-note').textContent = isAdmin() ? '演示数据不会提交到真实服务；管理员可在策略面板调整保存范围。' : '演示数据不会提交到真实服务；普通成员只能查看自己有权 Conversation。';
+    renderList();
+    state.mode === 'single' ? renderSingleTimeline() : renderTeamTimeline();
+    renderSnapshot();
+    $('single-tab').setAttribute('aria-selected', state.mode === 'single');
+    $('team-tab').setAttribute('aria-selected', state.mode === 'team');
+  }
+  function openReasoning(runId) {
+    const dialog = $('reasoning-dialog');
+    const admin = isAdmin();
+    $('reasoning-title').textContent = admin ? '管理员原始思考调试' : '思考链';
+    $('reasoning-subtitle').textContent = admin ? 'ADMIN_DEBUG · 当前租户有权 Run · 脱敏后正文' : 'USER_SAFE · 仅展示当前 Conversation 的脱敏内容';
+    $('reasoning-context').innerHTML = `<span>Run：${runId}</span><span>租户：租户 A</span><span>引擎：DeepSeek Harness</span><span>保留至：2026-12-05</span>`;
+    const rows = state.mode === 'team' ? (runId.includes('router') ? teamReasoning.router : runId.includes('member') ? teamReasoning.member : teamReasoning.finalizer) : reasoningRows;
+    $('reasoning-content').innerHTML = state.scenario === 'expired' ? '<div class="state-empty">调试内容已过期，结构化阶段和 Conversation 仍可读取。</div>' : state.scenario === 'unsupported' ? '<div class="state-empty">当前引擎未提供原始思考，只有结构化阶段可用。</div>' : chainHtml(rows) + `<div class="chain-note">${admin ? '管理员调试视图：仍过滤凭据、SecretRef、隐藏 Prompt 和完整工具数据。' : '普通用户视图：已过滤隐藏 Prompt、凭据和完整工具数据。'}</div>`;
+    $('delete-reasoning').hidden = !admin || state.scenario === 'expired' || state.scenario === 'unsupported';
+    dialog.showModal();
+  }
+  $('identity-select').addEventListener('change', (event) => { state.identity = event.target.value; render(); });
+  $('state-select').addEventListener('change', (event) => { state.scenario = event.target.value; render(); });
+  $('single-tab').addEventListener('click', () => { state.mode = 'single'; render(); });
+  $('team-tab').addEventListener('click', () => { state.mode = 'team'; render(); });
+  $('open-policy').addEventListener('click', () => $('policy-dialog').showModal());
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-reasoning]');
+    if (button) openReasoning(button.dataset.reasoning);
+    const close = event.target.closest('[data-close]');
+    if (close) $(close.dataset.close).close();
+    if (event.target.id === 'delete-reasoning') { state.scenario = 'expired'; $('reasoning-dialog').close(); render(); }
+  });
+  document.querySelectorAll('[data-list-state]').forEach((button) => button.addEventListener('click', () => { state.scenario = button.dataset.listState === 'ready' ? 'ready' : button.dataset.listState; $('state-select').value = state.scenario; render(); }));
+  $('policy-form').addEventListener('submit', (event) => { event.preventDefault(); state.policyEnabled = $('policy-enabled').checked; $('policy-dialog').close(); render(); });
+  $('composer-form').addEventListener('submit', (event) => { event.preventDefault(); const input = $('task-input'); if (!input.value.trim()) return; state.scenario = 'loading'; $('state-select').value = 'loading'; input.value = ''; render(); window.setTimeout(() => { state.scenario = 'ready'; $('state-select').value = 'ready'; render(); }, 900); });
+  render();
+</script>
+</body>
+</html>
