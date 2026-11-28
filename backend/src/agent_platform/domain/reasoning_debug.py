@@ -71,6 +71,19 @@ class ReasoningPolicy:
 
         return cls()
 
+    @classmethod
+    def from_mapping(cls, value: object) -> ReasoningPolicy:
+        """从持久化 JSON 恢复策略；旧 Run 缺失字段时保持默认关闭。"""
+
+        if not isinstance(value, dict):
+            return cls.default()
+        return cls(
+            enabled=bool(value.get("enabled", False)),
+            retention_days=int(value.get("retention_days", 7)),
+            max_bytes=int(value.get("max_bytes", 2 * 1024 * 1024)),
+            redaction_version=str(value.get("redaction_version", "USER_SAFE_V1")),
+        )
+
     def expires_at(self, *, now: datetime | None = None) -> datetime:
         current = now or datetime.now(UTC)
         if current.tzinfo is None:

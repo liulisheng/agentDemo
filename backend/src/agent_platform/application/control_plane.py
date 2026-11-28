@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
@@ -15,6 +16,12 @@ from agent_platform.application.context import BusinessContextAssembler
 from agent_platform.application.engine_providers import (
     EngineProviderRegistry,
     validate_profile_worker_policy,
+)
+from agent_platform.application.raw_payload import LocalRawPayloadStore, RawPayloadPolicy
+from agent_platform.application.reasoning_debug import (
+    InMemoryReasoningDebugRepository,
+    ReasoningPayloadRepository,
+    ReasoningPolicyService,
 )
 from agent_platform.application.resolvers import AgentResolver, ResolvedAgent
 from agent_platform.application.runtime_defaults import RuntimeDefaultsService
@@ -34,10 +41,19 @@ from agent_platform.domain.mcp import McpProfileStatus, McpRiskLevel, ToolApprov
 from agent_platform.domain.model_routes import ModelRouteSnapshot
 from agent_platform.domain.observability import (
     RunRecord,
+    RunSnapshot,
     RunTimeline,
     SessionRecord,
     SpanType,
     TraceSpan,
+)
+from agent_platform.domain.reasoning_debug import (
+    ReasoningCapture,
+    ReasoningPayloadIndex,
+    ReasoningPayloadStatus,
+    ReasoningPolicy,
+    ReasoningSegment,
+    ReasoningView,
 )
 from agent_platform.ports.conversation_repository import ConversationRepository
 from agent_platform.ports.execution_repository import AssistantMessageRef, ExecutionRepository
@@ -52,6 +68,8 @@ from agent_platform.ports.runtime import (
     RuntimeResult,
 )
 from agent_platform.ports.storage import ObjectStore, UploadRequest
+
+_logger = logging.getLogger(__name__)
 
 
 class ControlPlaneService:
@@ -69,6 +87,8 @@ class ControlPlaneService:
         model_authorization_provider: ModelAuthorizationProvider | None = None,
         runtime_defaults: RuntimeDefaultsService | None = None,
         engine_providers: EngineProviderRegistry | None = None,
+        reasoning_policy_service: ReasoningPolicyService | None = None,
+        reasoning_payload_repository: ReasoningPayloadRepository | None = None,
     ) -> None:
         self.catalog = catalog
         self.runtime = runtime
@@ -78,6 +98,14 @@ class ControlPlaneService:
         self.conversation_repository = conversation_repository
         self.runtime_defaults = runtime_defaults
         self.engine_providers = engine_providers
+        self.reasoning_payload_repository = reasoning_payload_repository or InMemoryReasoningDebugRepository()
+        if reasoning_policy_service is None:
+            reasoning_policy_service = ReasoningPolicyService(
+                self.reasoning_payload_repository,
+                object_store,
+            )
+        self.reasoning_policy_service = reasoning_policy_service
+        self.reasoning_raw_store = LocalRawPayloadStore(object_store) if object_store is not None else None
         self.agent_resolver = AgentResolver(
             catalog,
             resource_center_repository,
@@ -98,6 +126,142 @@ class ControlPlaneService:
     @staticmethod
     def _scope(identity: IdentityContext, resource_id: str) -> tuple[str, str, str]:
         return identity.platform_id, identity.tenant_id, resource_id
+
+    def _reasoning_policy(self, identity: IdentityContext) -> ReasoningPolicy:
+        """新 Run 创建时读取一次策略，后续只使用快照，避免管理员更新影响运行中的 Run。"""
+
+        return self.reasoning_policy_service.get(identity)
+
+    @staticmethod
+    def _pin_reasoning_policy(
+        identity: IdentityContext,
+        snapshot: RunSnapshot,
+        policy: ReasoningPolicy | None = None,
+    ) -> RunSnapshot:
+        return replace(snapshot, reasoning_policy=policy or ReasoningPolicy.default())
+
+    @staticmethod
+    def _reasoning_segment(event: RuntimeEvent, sequence: int) -> ReasoningSegment | None:
+        """只从明确的 reasoning 事件读取正文，不把普通消息或工具返回当成思考链。"""
+
+        if event.event_type not in ReasoningCapture._ALLOWLIST:
+            return None
+        payload = event.payload
+        data = payload.get("data", payload)
+        if not isinstance(data, Mapping):
+            return None
+        text = data.get("text", data.get("content"))
+        if not isinstance(text, str) or not text:
+            return None
+        created_at = data.get("created_at")
+        return ReasoningSegment(
+            sequence=sequence,
+            event_type=event.event_type,
+            text=text,
+            created_at=str(created_at) if isinstance(created_at, str) else None,
+        )
+
+    def _persist_reasoning_payload(
+        self,
+        identity: IdentityContext,
+        run: RunRecord,
+        events: tuple[RuntimeEvent, ...],
+    ) -> ReasoningPayloadIndex:
+        """将可选思考正文与普通 Trace 分开保存；捕获失败不能改变 Run 终态。"""
+
+        policy = run.snapshot.reasoning_policy
+        if not policy.enabled:
+            payload = ReasoningPayloadIndex.unavailable(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                run_id=run.run_id,
+                redaction_version=policy.redaction_version,
+                status=ReasoningPayloadStatus.DISABLED,
+            )
+            return self.reasoning_payload_repository.insert_payload(payload)
+
+        capture = ReasoningCapture(policy)
+        for sequence, event in enumerate(events, start=1):
+            segment = self._reasoning_segment(event, sequence)
+            if segment is not None:
+                capture.append(segment)
+        result = capture.finish(view=ReasoningView.ADMIN_DEBUG)
+        if result.status in {ReasoningPayloadStatus.DISABLED, ReasoningPayloadStatus.UNAVAILABLE}:
+            payload = ReasoningPayloadIndex.unavailable(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                run_id=run.run_id,
+                redaction_version=policy.redaction_version,
+                status=result.status,
+            )
+            return self.reasoning_payload_repository.insert_payload(payload)
+
+        now = datetime.now(UTC)
+        document = json.dumps(
+            {
+                "schema_version": 1,
+                "view": ReasoningView.ADMIN_DEBUG.value,
+                "redaction_version": policy.redaction_version,
+                "truncated": result.truncated,
+                "segments": [
+                    {
+                        "sequence": segment.sequence,
+                        "event_type": segment.event_type,
+                        "text": segment.text,
+                        "created_at": segment.created_at,
+                    }
+                    for segment in result.segments
+                ],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if self.reasoning_raw_store is None:
+            status = ReasoningPayloadStatus.UNAVAILABLE
+            payload = ReasoningPayloadIndex.unavailable(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                run_id=run.run_id,
+                redaction_version=policy.redaction_version,
+                status=status,
+                now=now,
+            )
+            return self.reasoning_payload_repository.insert_payload(payload)
+        try:
+            raw_ref = self.reasoning_raw_store.save(
+                identity,
+                document,
+                RawPayloadPolicy(enabled=True, retention_days=policy.retention_days),
+            )
+            if raw_ref is None:
+                raise ValueError("reasoning raw payload policy unexpectedly disabled")
+            payload = ReasoningPayloadIndex(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                payload_id=generate_database_id(),
+                run_id=run.run_id,
+                object_ref=raw_ref.object_ref,
+                content_sha256=raw_ref.sha256,
+                size_bytes=raw_ref.size_bytes,
+                encryption_key_version=None,
+                redaction_version=policy.redaction_version,
+                status=result.status,
+                retention_expires_at=policy.expires_at(now=now),
+                created_at=now,
+                orchestration_id=run.orchestration_id,
+                task_id=run.task_id,
+            )
+        except Exception as error:  # noqa: BLE001 - optional debug storage cannot fail a Run.
+            _logger.warning("reasoning payload capture unavailable: %s", type(error).__name__)
+            payload = ReasoningPayloadIndex.unavailable(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                run_id=run.run_id,
+                redaction_version=policy.redaction_version,
+                status=ReasoningPayloadStatus.UNAVAILABLE,
+                now=now,
+            )
+        return self.reasoning_payload_repository.insert_payload(payload)
 
     @staticmethod
     def _new_id(prefix: str) -> str:
@@ -1106,7 +1270,11 @@ class ControlPlaneService:
             submitted_by_user_id=identity.user_id,
             trace_id=session.trace_id,
             prompt_digest=hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-            snapshot=resolved_agent.snapshot,
+            snapshot=self._pin_reasoning_policy(
+                identity,
+                resolved_agent.snapshot,
+                self._reasoning_policy(identity),
+            ),
             status=RuntimeStatus.QUEUED,
         )
         run.context_snapshot = self.context_assembler.assemble(
@@ -1304,7 +1472,11 @@ class ControlPlaneService:
             raise
 
         resolved_agent = self._resolve_session_agent(identity, session, deployment)
-        snapshot = resolved_agent.snapshot
+        snapshot = self._pin_reasoning_policy(
+            identity,
+            resolved_agent.snapshot,
+            self._reasoning_policy(identity),
+        )
         run = RunRecord(
             run_id=self._new_id("run"),
             session_id=session.session_id,
@@ -1501,6 +1673,11 @@ class ControlPlaneService:
         )
         for event in result.events:
             self._event_to_span(session.trace_id, run, event)
+        try:
+            self._persist_reasoning_payload(identity, run, tuple(result.events))
+        except Exception as error:  # noqa: BLE001 - optional debug storage cannot fail a Run.
+            # 思考链是可选调试能力，任何索引或对象存储故障都不能改变 Run 终态。
+            _logger.warning("reasoning payload persistence skipped: %s", type(error).__name__)
         engine_name = str(getattr(runtime, "engine_name", session.engine_name or "runtime"))
         model_snapshot = run.snapshot.model_route_snapshot
         model_attributes: dict[str, object] = {

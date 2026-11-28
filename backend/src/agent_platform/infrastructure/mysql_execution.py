@@ -26,6 +26,7 @@ from agent_platform.domain.observability import (
     SpanType,
     TraceSpan,
 )
+from agent_platform.domain.reasoning_debug import ReasoningPolicy
 from agent_platform.domain.usage import (
     ModelCallRecord,
     ToolInvocationRecord,
@@ -71,6 +72,12 @@ def _snapshot_data(snapshot: RunSnapshot) -> dict[str, object]:
         "runtime_profile_source": snapshot.runtime_profile_source,
         "runtime_model_route_source": snapshot.runtime_model_route_source,
         "runtime_options": snapshot.runtime_options.to_mapping(include_none=True),
+        "reasoning_policy": {
+            "enabled": snapshot.reasoning_policy.enabled,
+            "retention_days": snapshot.reasoning_policy.retention_days,
+            "max_bytes": snapshot.reasoning_policy.max_bytes,
+            "redaction_version": snapshot.reasoning_policy.redaction_version,
+        },
         "model_route_snapshot": (
             snapshot.model_route_snapshot.to_snapshot_dict()
             if snapshot.model_route_snapshot is not None
@@ -1965,6 +1972,11 @@ class MySqlExecutionRepository:
             runtime_options=RuntimeOptions.from_mapping(
                 snapshot_data.get("runtime_options", {})
             ).resolve(),
+            reasoning_policy=ReasoningPolicy.from_mapping(
+                snapshot_data.get("reasoning_policy", {})
+            )
+            if isinstance(snapshot_data.get("reasoning_policy"), dict)
+            else ReasoningPolicy.default(),
             hub_resource_refs=tuple(
                 HubResourceSnapshot(
                     local_resource_type=str(item["local_resource_type"]),

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Protocol
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Protocol
 
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.identity import IdentityContext
-from agent_platform.domain.reasoning_debug import ReasoningPolicy
+from agent_platform.domain.reasoning_debug import (
+    ReasoningPayloadIndex,
+    ReasoningPayloadStatus,
+    ReasoningPolicy,
+)
 from agent_platform.ports.storage import ObjectStore
 
 
@@ -18,6 +24,70 @@ class ReasoningPolicyRepository(Protocol):
 
     def update_policy(self, identity: IdentityContext, policy: ReasoningPolicy) -> ReasoningPolicy:
         ...
+
+
+class ReasoningPayloadRepository(Protocol):
+    """调试正文索引的最小持久化端口。"""
+
+    def insert_payload(self, payload: ReasoningPayloadIndex) -> ReasoningPayloadIndex:
+        ...
+
+    def get_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
+        ...
+
+    def update_status(
+        self,
+        identity: IdentityContext,
+        run_id: str,
+        status: ReasoningPayloadStatus,
+        *,
+        deleted_at: datetime | None = None,
+    ) -> None:
+        ...
+
+
+class InMemoryReasoningDebugRepository:
+    """Fake/单元测试用的租户隔离策略和索引仓储。"""
+
+    def __init__(self) -> None:
+        self._policies: dict[tuple[str, str], ReasoningPolicy] = {}
+        self._payloads: dict[tuple[str, str, str], ReasoningPayloadIndex] = {}
+
+    def get_policy(self, identity: IdentityContext) -> ReasoningPolicy:
+        return self._policies.get((identity.platform_id, identity.tenant_id), ReasoningPolicy.default())
+
+    def update_policy(self, identity: IdentityContext, policy: ReasoningPolicy) -> ReasoningPolicy:
+        self._policies[(identity.platform_id, identity.tenant_id)] = policy
+        return policy
+
+    def insert_payload(self, payload: ReasoningPayloadIndex) -> ReasoningPayloadIndex:
+        key = (payload.platform_id, payload.tenant_id, payload.run_id)
+        existing = self._payloads.get(key)
+        if existing is not None:
+            return existing
+        self._payloads[key] = payload
+        return payload
+
+    def get_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
+        try:
+            return self._payloads[(identity.platform_id, identity.tenant_id, run_id)]
+        except KeyError as error:
+            raise DomainError("RESOURCE_NOT_FOUND", "思考链不存在") from error
+
+    def update_status(
+        self,
+        identity: IdentityContext,
+        run_id: str,
+        status: ReasoningPayloadStatus,
+        *,
+        deleted_at: datetime | None = None,
+    ) -> None:
+        payload = self.get_payload(identity, run_id)
+        self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
+            payload,
+            status=status,
+            deleted_at=deleted_at or datetime.now(UTC),
+        )
 
 
 def require_reasoning_admin(identity: IdentityContext) -> None:
