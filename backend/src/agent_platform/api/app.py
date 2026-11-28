@@ -63,6 +63,7 @@ from agent_platform.infrastructure.mysql_database import MySqlConfig, MySqlConne
 from agent_platform.infrastructure.mysql_execution import MySqlExecutionRepository
 from agent_platform.infrastructure.mysql_mcp import MySqlMcpRepository
 from agent_platform.infrastructure.mysql_orchestration import MySqlOrchestrationRepository
+from agent_platform.infrastructure.mysql_reasoning_debug import MySqlReasoningDebugRepository
 from agent_platform.infrastructure.mysql_storage import MySqlMediaAssetRepository
 from agent_platform.infrastructure.mysql_teams import MySqlTeamRepository
 from agent_platform.infrastructure.orchestration_repository import InMemoryOrchestrationRepository
@@ -98,6 +99,7 @@ def create_app(
     model_secret_provider: SecretProvider | None = None,
     mode: str | None = None,
     lifecycle_resources: Sequence[object] = (),
+    reasoning_debug_repository=None,
 ) -> FastAPI:
     """建立应用依赖图；无仓储时只构造 Fake 测试/演示模式。"""
 
@@ -203,6 +205,7 @@ def create_app(
         model_authorization_provider=resolved_model_authorization,
         runtime_defaults=app.state.runtime_defaults_service,
         engine_providers=resolved_engine_providers,
+        reasoning_payload_repository=reasoning_debug_repository,
     )
     app.state.conversation_turn_service = ConversationTurnService(
         app.state.conversation_service,
@@ -251,6 +254,8 @@ def create_app(
             "RESOURCE_NOT_FOUND": 404,
             "RESOURCE_CONFLICT": 409,
             "AUTHORIZATION_DENIED": 403,
+            "FORBIDDEN": 403,
+            "OBJECT_ENCRYPTION_REQUIRED": 409,
             "DEPENDENCY_VALIDATION_ERROR": 409,
             "ENGINE_MODEL_INCOMPATIBLE": 409,
             "ENGINE_PROVIDER_UNAVAILABLE": 409,
@@ -378,6 +383,7 @@ def create_app_from_environment() -> FastAPI:
             mode="mysql",
             catalog_repository=MySqlCatalogRepository(pool.connection),
             execution_repository=MySqlExecutionRepository(pool.connection),
+            reasoning_debug_repository=MySqlReasoningDebugRepository(pool.connection),
             conversation_repository=MySqlConversationRepository(pool.connection),
             team_repository=MySqlTeamRepository(pool.connection),
             orchestration_repository=MySqlOrchestrationRepository(pool.connection),

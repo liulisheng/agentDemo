@@ -2167,6 +2167,52 @@ class ControlPlaneService:
             runtime_reference=run.runtime_reference,
         )
 
+    def get_reasoning_policy(self, identity: IdentityContext) -> ReasoningPolicy:
+        """返回当前租户策略摘要；正文策略不包含任何对象内容。"""
+
+        return self.reasoning_policy_service.get(identity)
+
+    def update_reasoning_policy(
+        self, identity: IdentityContext, policy: ReasoningPolicy
+    ) -> ReasoningPolicy:
+        return self.reasoning_policy_service.update(identity, policy)
+
+    def get_reasoning_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
+        """读取租户范围的思考链索引，不自动把正文混入 Trace。"""
+
+        return self.reasoning_payload_repository.get_payload(identity, run_id)
+
+    def read_reasoning_document(
+        self, identity: IdentityContext, run_id: str
+    ) -> tuple[ReasoningPayloadIndex, dict[str, object] | None]:
+        payload = self.get_reasoning_payload(identity, run_id)
+        if payload.object_ref is None or payload.status in {
+            ReasoningPayloadStatus.DISABLED,
+            ReasoningPayloadStatus.UNAVAILABLE,
+            ReasoningPayloadStatus.EXPIRED,
+            ReasoningPayloadStatus.DELETED,
+        }:
+            return payload, None
+        if self.reasoning_raw_store is None:
+            return replace(payload, status=ReasoningPayloadStatus.UNAVAILABLE), None
+        try:
+            body = self.reasoning_raw_store.read(identity, payload.object_ref)
+            value = json.loads(body.decode("utf-8"))
+        except (DomainError, UnicodeDecodeError, json.JSONDecodeError):
+            return replace(payload, status=ReasoningPayloadStatus.UNAVAILABLE), None
+        return payload, value if isinstance(value, dict) else None
+
+    def delete_reasoning_payload(self, identity: IdentityContext, run_id: str) -> None:
+        payload = self.get_reasoning_payload(identity, run_id)
+        if payload.object_ref is not None and self.reasoning_raw_store is not None:
+            self.reasoning_raw_store.delete(identity, payload.object_ref)
+        self.reasoning_payload_repository.update_status(
+            identity,
+            run_id,
+            ReasoningPayloadStatus.DELETED,
+            deleted_at=datetime.now(UTC),
+        )
+
     def get_session_trace(self, identity: IdentityContext, session_id: str) -> tuple[TraceSpan, ...]:
         try:
             session = self._get_session(identity, session_id)

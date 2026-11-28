@@ -91,6 +91,13 @@ class RunCreateRequest(TenantAwareRequest):
     prompt: str
     idempotency_key: str | None = None
 
+
+class ReasoningPolicyUpdateRequest(TenantAwareRequest):
+    enabled: bool = False
+    retention_days: int = Field(default=7, ge=1, le=30)
+    max_bytes: int = Field(default=2 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024)
+    redaction_version: str = Field(default="USER_SAFE_V1", min_length=1, max_length=64)
+
 class ModelRouteCreateRequest(TenantAwareRequest):
     alias: str = Field(min_length=1, max_length=128)
     model_name: str | None = Field(default=None, min_length=1, max_length=255)
