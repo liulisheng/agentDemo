@@ -1,0 +1,203 @@
+"""思考链策略和加密正文索引的 MySQL 租户仓储。"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from typing import Any
+
+from agent_platform.domain.common import DomainError
+from agent_platform.domain.identity import IdentityContext
+from agent_platform.domain.reasoning_debug import (
+    ReasoningPayloadIndex,
+    ReasoningPayloadStatus,
+    ReasoningPolicy,
+)
+
+
+class MySqlReasoningDebugRepository:
+    """所有查询都绑定 platform_id + tenant_id，避免裸 run_id 越权。"""
+
+    def __init__(self, connection_factory: Callable[[], Any]) -> None:
+        self._connection_factory = connection_factory
+
+    @contextmanager
+    def _transaction(self) -> Iterator[tuple[Any, Any]]:
+        connection = self._connection_factory()
+        cursor = connection.cursor()
+        try:
+            connection.start_transaction()
+            yield connection, cursor
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            cursor.close()
+            connection.close()
+
+    @contextmanager
+    def _reader(self) -> Iterator[tuple[Any, Any]]:
+        connection = self._connection_factory()
+        cursor = connection.cursor()
+        try:
+            yield connection, cursor
+        finally:
+            cursor.close()
+            connection.close()
+
+    @staticmethod
+    def _db_datetime(value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
+
+    @staticmethod
+    def _utc_datetime(value: datetime | None) -> datetime | None:
+        return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+    @staticmethod
+    def _policy(row: tuple[Any, ...]) -> ReasoningPolicy:
+        return ReasoningPolicy(
+            enabled=bool(row[0]),
+            retention_days=int(row[1]),
+            max_bytes=int(row[2]),
+            redaction_version=str(row[3]),
+        )
+
+    @classmethod
+    def _payload(cls, row: tuple[Any, ...]) -> ReasoningPayloadIndex:
+        return ReasoningPayloadIndex(
+            platform_id=str(row[0]),
+            tenant_id=str(row[1]),
+            payload_id=str(row[2]),
+            run_id=str(row[3]),
+            orchestration_id=str(row[4]) if row[4] is not None else None,
+            task_id=str(row[5]) if row[5] is not None else None,
+            object_ref=str(row[6]) if row[6] is not None else None,
+            content_sha256=str(row[7]) if row[7] is not None else None,
+            size_bytes=int(row[8]),
+            encryption_key_version=str(row[9]) if row[9] is not None else None,
+            redaction_version=str(row[10]),
+            status=ReasoningPayloadStatus(str(row[11])),
+            retention_expires_at=cls._utc_datetime(row[12]),
+            created_at=cls._utc_datetime(row[13]),
+            deleted_at=cls._utc_datetime(row[14]),
+        )
+
+    def get_policy(self, identity: IdentityContext) -> ReasoningPolicy:
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT enabled, retention_days, max_bytes, redaction_version "
+                "FROM debug_reasoning_policies WHERE platform_id=%s AND tenant_id=%s",
+                (identity.platform_id, identity.tenant_id),
+            )
+            row = cursor.fetchone()
+        return ReasoningPolicy.default() if row is None else self._policy(row)
+
+    def update_policy(self, identity: IdentityContext, policy: ReasoningPolicy) -> ReasoningPolicy:
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "INSERT INTO debug_reasoning_policies "
+                "(platform_id, tenant_id, enabled, retention_days, max_bytes, redaction_version, updated_by) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s) "
+                "ON DUPLICATE KEY UPDATE enabled=%s, retention_days=%s, max_bytes=%s, "
+                "redaction_version=%s, updated_by=%s",
+                (
+                    identity.platform_id,
+                    identity.tenant_id,
+                    policy.enabled,
+                    policy.retention_days,
+                    policy.max_bytes,
+                    policy.redaction_version,
+                    identity.user_id,
+                    policy.enabled,
+                    policy.retention_days,
+                    policy.max_bytes,
+                    policy.redaction_version,
+                    identity.user_id,
+                ),
+            )
+        return policy
+
+    def insert_payload(self, payload: ReasoningPayloadIndex) -> ReasoningPayloadIndex:
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "INSERT INTO run_debug_reasoning_payloads "
+                "(platform_id, tenant_id, payload_id, run_id, orchestration_id, task_id, payload_kind, "
+                "object_ref, content_sha256, size_bytes, encryption_key_version, redaction_version, status, "
+                "retention_expires_at, created_at, deleted_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,'REASONING',%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "ON DUPLICATE KEY UPDATE payload_id=payload_id",
+                (
+                    payload.platform_id,
+                    payload.tenant_id,
+                    payload.payload_id,
+                    payload.run_id,
+                    payload.orchestration_id,
+                    payload.task_id,
+                    payload.object_ref,
+                    payload.content_sha256,
+                    payload.size_bytes,
+                    payload.encryption_key_version,
+                    payload.redaction_version,
+                    payload.status.value,
+                    self._db_datetime(payload.retention_expires_at),
+                    self._db_datetime(payload.created_at),
+                    self._db_datetime(payload.deleted_at),
+                ),
+            )
+        return payload
+
+    def get_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT platform_id, tenant_id, payload_id, run_id, orchestration_id, task_id, object_ref, "
+                "content_sha256, size_bytes, encryption_key_version, redaction_version, status, "
+                "retention_expires_at, created_at, deleted_at "
+                "FROM run_debug_reasoning_payloads "
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s AND payload_kind='REASONING'",
+                (identity.platform_id, identity.tenant_id, run_id),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            raise DomainError("RESOURCE_NOT_FOUND", "思考链不存在")
+        return self._payload(row)
+
+    def update_status(
+        self,
+        identity: IdentityContext,
+        run_id: str,
+        status: ReasoningPayloadStatus,
+        *,
+        deleted_at: datetime | None = None,
+    ) -> None:
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "UPDATE run_debug_reasoning_payloads SET status=%s, deleted_at=%s "
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s AND payload_kind='REASONING'",
+                (
+                    status.value,
+                    self._db_datetime(deleted_at),
+                    identity.platform_id,
+                    identity.tenant_id,
+                    run_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise DomainError("RESOURCE_NOT_FOUND", "思考链不存在")
+
+    def list_expired(self, *, now: datetime) -> tuple[ReasoningPayloadIndex, ...]:
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT platform_id, tenant_id, payload_id, run_id, orchestration_id, task_id, object_ref, "
+                "content_sha256, size_bytes, encryption_key_version, redaction_version, status, "
+                "retention_expires_at, created_at, deleted_at "
+                "FROM run_debug_reasoning_payloads "
+                "WHERE status IN ('AVAILABLE','TRUNCATED') AND retention_expires_at IS NOT NULL "
+                "AND retention_expires_at <= %s",
+                (self._db_datetime(now),),
+            )
+            rows = cursor.fetchall()
+        return tuple(self._payload(row) for row in rows)
