@@ -259,6 +259,51 @@ test('shows an assigned task in member activity while its Run waits in the Worke
   expect(await screen.findByRole('dialog', { name: /任务详情/ })).toHaveTextContent('排队中的 Worker 任务')
 })
 
+test('shows persisted phase, attempt and trace details in member activity', async () => {
+  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
+  api.getTeam.mockResolvedValue(memberTeam)
+  api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
+    orchestration_id: 'orchestration-1', status: 'RUNNING', plan_revision: 1,
+    tasks: [{ task_id: 'task-1', client_key: 'analyze', title: '带执行详情的任务', status: 'RUNNING', assigned_member_id: 'router-member', assignment_source: 'ROUTER', attempt: 1, engine_name: 'fake', worker_pool: 'fake-pool', required_capabilities: ['reasoning'], depends_on: [], phase: '工具阶段 · 查询数据库', latest_attempt: { attempt_no: 1, status: 'RUNNING', worker_id: 'worker-test', fencing_token: 7, run_id: 'run-1', trace_id: 'trace-1', error_code: null, worker_pool: 'fake-pool', current_phase: '工具阶段 · 查询数据库' } }],
+    recent_events: [],
+  }] })
+  api.listOrchestrationTasks.mockResolvedValue({ items: [{ task_id: 'task-1', client_key: 'analyze', title: '带执行详情的任务', status: 'RUNNING', assigned_member_id: 'router-member', assignment_source: 'ROUTER', attempt: 1, error_code: null, required_capabilities: ['reasoning'], engine_name: 'fake', worker_pool: 'fake-pool', output_ref: null, started_at: '2026-11-25T02:00:00Z', finished_at: null, depends_on: [], phase: '工具阶段 · 查询数据库', latest_attempt: { attempt_no: 1, status: 'RUNNING', worker_id: 'worker-test', fencing_token: 7, run_id: 'run-1', trace_id: 'trace-1', error_code: null, worker_pool: 'fake-pool', current_phase: '工具阶段 · 查询数据库' } }], next_cursor: null })
+  renderWorkbench()
+
+  expect(await screen.findByText('工具阶段 · 查询数据库')).toBeInTheDocument()
+  expect(await screen.findByText('Attempt 1 · Trace trace-1')).toBeInTheDocument()
+})
+
+test('allows an operator to retry failed tasks and cancel an orchestration', async () => {
+  const user = userEvent.setup()
+  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: false, can_operate: true }, items: [memberTeam] })
+  api.getTeam.mockResolvedValue(memberTeam)
+  api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
+    orchestration_id: 'orchestration-1', status: 'RUNNING', plan_revision: 1,
+    tasks: [{ task_id: 'task-1', client_key: 'analyze', title: '失败任务', status: 'FAILED', assigned_member_id: 'router-member', assignment_source: 'ROUTER', attempt: 1, engine_name: 'fake', worker_pool: 'fake-pool', required_capabilities: ['reasoning'], depends_on: [], latest_attempt: { attempt_no: 1, status: 'FAILED', worker_id: 'worker-test', fencing_token: 7, run_id: 'run-1', trace_id: 'trace-1', error_code: 'RUN_FAILED', worker_pool: 'fake-pool' } }],
+    recent_events: [],
+  }] })
+  api.listOrchestrationTasks.mockResolvedValue({ items: [{ task_id: 'task-1', client_key: 'analyze', title: '失败任务', status: 'FAILED', assigned_member_id: 'router-member', assignment_source: 'ROUTER', attempt: 1, error_code: 'RUN_FAILED', required_capabilities: ['reasoning'], engine_name: 'fake', worker_pool: 'fake-pool', output_ref: null, started_at: null, finished_at: '2026-11-25T02:00:00Z', depends_on: [], latest_attempt: { attempt_no: 1, status: 'FAILED', worker_id: 'worker-test', fencing_token: 7, run_id: 'run-1', trace_id: 'trace-1', error_code: 'RUN_FAILED', worker_pool: 'fake-pool' } }], next_cursor: null })
+  api.retryTeamTask.mockResolvedValue({ task_id: 'task-1', status: 'READY', attempt: 2 })
+  api.cancelTeamOrchestration.mockResolvedValue({ orchestration_id: 'orchestration-1', status: 'CANCELLED' })
+  renderWorkbench()
+
+  await user.click(await screen.findByRole('button', { name: /analyze · 失败任务/ }))
+  const taskDialog = await screen.findByRole('dialog', { name: /任务详情/ })
+  expect(within(taskDialog).getByRole('button', { name: '重试任务' })).toBeInTheDocument()
+  await user.click(within(taskDialog).getByRole('button', { name: '重试任务' }))
+  expect(api.retryTeamTask).toHaveBeenCalledWith('task-1', 'admin-local')
+  await user.click(within(taskDialog).getByRole('button', { name: '关闭' }))
+
+  await user.click(await screen.findByRole('button', { name: '查看计划' }))
+  const planDialog = await screen.findByRole('dialog', { name: '任务计划' })
+  expect(within(planDialog).getByRole('button', { name: '取消编排' })).toBeInTheDocument()
+  await user.click(within(planDialog).getByRole('button', { name: '取消编排' }))
+  expect(api.cancelTeamOrchestration).toHaveBeenCalledWith('orchestration-1', 'admin-local')
+})
+
 test('replan action submits a new Router request without replacing the current plan', async () => {
   const user = userEvent.setup()
   const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [

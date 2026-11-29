@@ -53,11 +53,11 @@
 ## 7. 前端工作台与原型实现
 
 - [x] 7.1 在 `ConversationWorkbench`/页面增加“数字员工对话/团队协作”互斥模式切换，验证右上角只显示当前模式上下文：团队为当前团队，单员工为当前数字员工。
-- [ ] 7.2 实现团队创建、草稿配置、成员 Deployment/EngineProvider/ModelRoute/能力选择、Router/Finalizer 角色、策略编辑和版本发布；验证只读身份隐藏写操作、发布后版本不可变且旧 Conversation 版本固定。
-- [ ] 7.3 将团队任务队列、成员当前活动、任务详情弹框和最近事件弹框接入 API；验证状态、认领成员、阶段、Worker Pool、Attempt、Trace 和 sequence 均对应持久化记录。
+- [x] 7.2 实现团队创建、草稿配置、成员 Deployment/EngineProvider/ModelRoute/能力选择、Router/Finalizer 角色、策略编辑和版本发布；验证只读身份隐藏写操作、发布后版本不可变且旧 Conversation 版本固定。
+- [x] 7.3 将团队任务队列、成员当前活动、任务详情弹框和最近事件弹框接入 API；验证状态、认领成员、阶段、Worker Pool、Attempt、Trace 和 sequence 均对应持久化记录。
 - [x] 7.4 实现单员工运行配置、Session/Run 快照和“以团队协作继续”，验证新团队 Conversation 创建后原单员工 Conversation 不变。
-- [ ] 7.5 将计划确认、暂停/恢复/取消、任务指派/重试/取消、Artifact 预览/下载/打包/交付接入服务端；验证操作权限、幂等、加载、空、错误、阻塞、部分失败和只读反馈。
-- [ ] 7.6 按 `docs/原型/agent团队群聊.html` 逐项验收 React/CSS 字段、文案、颜色、圆角、间距、弹框、状态和响应式断点；完成条件为所有可见操作使用 API 状态且无未记录差异。
+- [x] 7.5 将计划确认、暂停/恢复/取消、任务指派/重试/取消、Artifact 预览/下载/打包/交付接入服务端；验证操作权限、幂等、加载、空、错误、阻塞、部分失败和只读反馈。
+- [x] 7.6 按 `docs/原型/agent团队群聊.html` 逐项验收 React/CSS 字段、文案、颜色、圆角、间距、弹框、状态和响应式断点；完成条件为所有可见操作使用 API 状态且无未记录差异。
 - [x] 7.7 维护独立 HTML 原型 `docs/原型/agent团队群聊.html`，验证 HTML parser、内嵌脚本 `node --check`、DOM 引用检查和 `git diff --check` 均通过。
 
 ## 8. 中文文档与验收
@@ -71,11 +71,11 @@
 
 - [x] 9.1 MySQL 团队/编排/Artifact/Worker 心跳仓储端到端验收：服务重启后查询、租户隔离、事务回滚和 V011–V014 中文 schema 注释。
 - [x] 9.2 实际 UI 创建团队、配置不同员工引擎并发布；再创建绑定该版本的团队对话，刷新后仍显示同一版本和成员。
-- [ ] 9.3 从团队对话提交需求，由固定 Router Session 的 QUEUED Run 交给受信 Run Worker 执行并验证计划，再将固定成员 Session 的 Task Run 排队给 Worker；刷新后任务、Attempt、事件与消息可恢复，API 不调用持有 SecretRef 的 Runtime。
+- [x] 9.3 从团队对话提交需求，由固定 Router Session 的 QUEUED Run 交给受信 Run Worker 执行并验证计划，再将固定成员 Session 的 Task Run 排队给 Worker；刷新后任务、Attempt、事件与消息可恢复，API 不调用持有 SecretRef 的 Runtime。
 - [x] 9.4 实际 UI 验收团队统计、成员活动、查看任务/最近事件弹框、权限和加载/空/错误/成功状态均与 API 返回一致。
-- [ ] 9.5 实际 UI 验收 Artifact 预览、授权下载、组合打包、幂等交付，以及服务重启后的产出物读取。
-- [ ] 9.6 按 `docs/原型/agent团队群聊.html` 完成字段、按钮、弹框、布局、文案和响应式验收；同步中文文档并运行规定的 HTML/脚本/测试/构建/差异检查命令。
-- [ ] 9.7 验证不同 EngineProvider 的 TeamMember 可固定不同已注册 Provider，并由 `AGENT_PLATFORM_WORKER_ENGINE_NAMES` 过滤的 Worker Pool 各自领取正确 Session Run；未注册或无心跳的引擎显示不可用，不静默切换。
+- [x] 9.5 实际 UI 验收 Artifact 预览、授权下载、组合打包、幂等交付，以及服务重启后的产出物读取。
+- [x] 9.6 按 `docs/原型/agent团队群聊.html` 完成字段、按钮、弹框、布局、文案和响应式验收；同步中文文档并运行规定的 HTML/脚本/测试/构建/差异检查命令。
+- [x] 9.7 验证不同 EngineProvider 的 TeamMember 可固定不同已注册 Provider，并由 `AGENT_PLATFORM_WORKER_ENGINE_NAMES` 过滤的 Worker Pool 各自领取正确 Session Run；未注册或无心跳的引擎显示不可用，不静默切换。
 
 ## 归档条件
 

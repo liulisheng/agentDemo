@@ -11,6 +11,12 @@
 
 ## 1. 目标与范围
 
+### 1.0 2026-11-28 实现收口说明
+
+团队工作台的成员活动卡片以服务端 `phase`、`worker_pool`、`attempt_no` 和 `trace_id` 为唯一展示来源；最近事件按服务端 `sequence` 排序。`can_operate` 角色可确认计划、暂停/恢复/取消编排、分配/重试/取消任务，`can_manage` 角色额外负责草稿、版本发布和 Artifact 交付。Artifact 生命周期状态 `CREATED/UPLOADING/SCANNING/READY/DELIVERING/DELIVERED/FAILED/EXPIRED` 在前端使用统一中文状态语义。
+
+本次收口验证了 MySQL Router/成员 Worker 队列、不同 `engine_name` 的领取过滤、Artifact 预览/下载/组合/幂等交付和刷新恢复；真实供应商凭据、跨节点 Worker 和外部渠道仍属于目标环境验收范围。
+
 ### 1.1 目标
 
 为一个 Conversation 绑定多个数字员工组成的团队。用户提交一个需求后，系统由路由 Agent 拆分任务，形成任务依赖图，按成员能力和负载分配任务，并使用不同执行引擎的独立 Worker Pool 并行执行。任务结果和文件产出物统一保存、追踪、预览和交付。

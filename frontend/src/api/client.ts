@@ -246,6 +246,7 @@ export interface OrchestrationTaskSummary {
   output_ref?: string | null
   started_at?: string | null
   finished_at?: string | null
+  phase?: string | null
   depends_on?: string[]
   latest_attempt?: {
     attempt_no: number
@@ -257,6 +258,7 @@ export interface OrchestrationTaskSummary {
     error_code: string | null
     worker_pool?: string | null
     trace_id?: string | null
+    current_phase?: string | null
   } | null
 }
 
