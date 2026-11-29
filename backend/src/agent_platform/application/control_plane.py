@@ -182,6 +182,7 @@ class ControlPlaneService:
             )
             return self.reasoning_payload_repository.insert_payload(payload)
 
+        # 每个 Run 只有通过 fencing/idempotency 完成提交的执行者可捕获；状态预检阻止撤销后的重复上传。
         try:
             capture_index = self.reasoning_payload_repository.get_payload(identity, run.run_id)
         except DomainError as error:
@@ -315,6 +316,7 @@ class ControlPlaneService:
                 ReasoningPayloadStatus.DELETED,
             }
         ):
+            # 不同引用说明有重复写入者；该新对象从未被索引，先尝试删除。失败时其 MediaAsset 保留期限仍由全局 GC 扫描。
             try:
                 if self.reasoning_raw_store is None:
                     raise DomainError("OBJECT_STORE_UNAVAILABLE", "思考链对象存储不可用")

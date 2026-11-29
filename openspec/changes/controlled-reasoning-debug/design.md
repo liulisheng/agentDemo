@@ -161,6 +161,7 @@ AVAILABLE -> DELETED
 - 若管理员在 Capture Index 创建前删除 queued Run，API 插入 `DELETED` 墓碑；后续 `CAPTURING` 插入不得覆盖墓碑。
 - 终态 Run 的 `CAPTURING` 索引超过 5 分钟后通过 CAS 收敛为 `UNAVAILABLE`；与捕获完成并发时不会覆盖 `AVAILABLE`。
 - 迟到上传只会给 `UNAVAILABLE/EXPIRED/DELETED` 索引登记待清理引用，并立即请求 ObjectStore 删除；失败时 `UNAVAILABLE + object_ref` 进入同一 Worker 队列。
+- 每个 Run 的捕获只由通过幂等/fencing 提交的执行者写入；若检测到额外的不同对象引用，会立即请求删除。LocalObjectStore 同时保留 MediaAsset 到固化策略 TTL，直接删除未能排队时由全局 GC 的过期扫描兜底回收。
 - 权限拒绝、跨租户和不存在统一返回稳定 `RESOURCE_NOT_FOUND`，不泄露资源存在性。
 
 ## Observability
