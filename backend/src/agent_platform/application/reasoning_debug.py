@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from threading import RLock
 from typing import Protocol
 
 from agent_platform.domain.common import DomainError
@@ -68,45 +69,50 @@ class InMemoryReasoningDebugRepository:
     def __init__(self) -> None:
         self._policies: dict[tuple[str, str], ReasoningPolicy] = {}
         self._payloads: dict[tuple[str, str, str], ReasoningPayloadIndex] = {}
+        self._lock = RLock()
 
     def get_policy(self, identity: IdentityContext) -> ReasoningPolicy:
-        return self._policies.get((identity.platform_id, identity.tenant_id), ReasoningPolicy.default())
+        with self._lock:
+            return self._policies.get((identity.platform_id, identity.tenant_id), ReasoningPolicy.default())
 
     def update_policy(self, identity: IdentityContext, policy: ReasoningPolicy) -> ReasoningPolicy:
-        self._policies[(identity.platform_id, identity.tenant_id)] = policy
-        return policy
+        with self._lock:
+            self._policies[(identity.platform_id, identity.tenant_id)] = policy
+            return policy
 
     def insert_payload(self, payload: ReasoningPayloadIndex) -> ReasoningPayloadIndex:
-        key = (payload.platform_id, payload.tenant_id, payload.run_id)
-        existing = self._payloads.get(key)
-        if existing is not None and existing.status is not ReasoningPayloadStatus.CAPTURING:
-            if (
-                existing.status in {
-                    ReasoningPayloadStatus.UNAVAILABLE,
-                    ReasoningPayloadStatus.EXPIRED,
-                    ReasoningPayloadStatus.DELETED,
-                }
-                and existing.object_ref is None
-                and payload.object_ref is not None
-            ):
-                existing = replace(
-                    existing,
-                    object_ref=payload.object_ref,
-                    content_sha256=payload.content_sha256,
-                    size_bytes=payload.size_bytes,
-                    encryption_key_version=payload.encryption_key_version,
-                    retention_expires_at=payload.retention_expires_at,
-                )
-                self._payloads[key] = existing
-            return existing
-        self._payloads[key] = payload
-        return payload
+        with self._lock:
+            key = (payload.platform_id, payload.tenant_id, payload.run_id)
+            existing = self._payloads.get(key)
+            if existing is not None and existing.status is not ReasoningPayloadStatus.CAPTURING:
+                if (
+                    existing.status in {
+                        ReasoningPayloadStatus.UNAVAILABLE,
+                        ReasoningPayloadStatus.EXPIRED,
+                        ReasoningPayloadStatus.DELETED,
+                    }
+                    and existing.object_ref is None
+                    and payload.object_ref is not None
+                ):
+                    existing = replace(
+                        existing,
+                        object_ref=payload.object_ref,
+                        content_sha256=payload.content_sha256,
+                        size_bytes=payload.size_bytes,
+                        encryption_key_version=payload.encryption_key_version,
+                        retention_expires_at=payload.retention_expires_at,
+                    )
+                    self._payloads[key] = existing
+                return existing
+            self._payloads[key] = payload
+            return payload
 
     def get_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
-        try:
-            return self._payloads[(identity.platform_id, identity.tenant_id, run_id)]
-        except KeyError as error:
-            raise DomainError("RESOURCE_NOT_FOUND", "思考链不存在") from error
+        with self._lock:
+            try:
+                return self._payloads[(identity.platform_id, identity.tenant_id, run_id)]
+            except KeyError as error:
+                raise DomainError("RESOURCE_NOT_FOUND", "思考链不存在") from error
 
     def update_status(
         self,
@@ -117,57 +123,60 @@ class InMemoryReasoningDebugRepository:
         deleted_at: datetime | None = None,
         expected_status: ReasoningPayloadStatus | None = None,
     ) -> bool:
-        payload = self.get_payload(identity, run_id)
-        if expected_status is not None and payload.status is not expected_status:
-            return False
-        self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
-            payload,
-            status=status,
-            deleted_at=(deleted_at or datetime.now(UTC))
-            if status in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}
-            else None,
-        )
-        return True
+        with self._lock:
+            payload = self.get_payload(identity, run_id)
+            if expected_status is not None and payload.status is not expected_status:
+                return False
+            self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
+                payload,
+                status=status,
+                deleted_at=(deleted_at or datetime.now(UTC))
+                if status in {ReasoningPayloadStatus.EXPIRED, ReasoningPayloadStatus.DELETED}
+                else None,
+            )
+            return True
 
     def clear_object_ref(self, identity: IdentityContext, run_id: str) -> None:
-        payload = self.get_payload(identity, run_id)
-        if payload.status not in {
-            ReasoningPayloadStatus.UNAVAILABLE,
-            ReasoningPayloadStatus.EXPIRED,
-            ReasoningPayloadStatus.DELETED,
-        }:
-            raise DomainError("INVALID_STATE", "只能清除已撤销思考链的对象引用")
-        self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
-            payload,
-            object_ref=None,
-        )
+        with self._lock:
+            payload = self.get_payload(identity, run_id)
+            if payload.status not in {
+                ReasoningPayloadStatus.UNAVAILABLE,
+                ReasoningPayloadStatus.EXPIRED,
+                ReasoningPayloadStatus.DELETED,
+            }:
+                raise DomainError("INVALID_STATE", "只能清除已撤销思考链的对象引用")
+            self._payloads[(identity.platform_id, identity.tenant_id, run_id)] = replace(
+                payload,
+                object_ref=None,
+            )
 
     def list_expired(
         self, *, platform_id: str, now: datetime, limit: int = 100
     ) -> tuple[ReasoningPayloadIndex, ...]:
         if not 1 <= limit <= 500:
             raise ValueError("reasoning cleanup limit must be between 1 and 500")
-        rows = tuple(
-            payload
-            for payload in self._payloads.values()
-            if payload.platform_id == platform_id
-            and (
-                (
-                    payload.status in {ReasoningPayloadStatus.AVAILABLE, ReasoningPayloadStatus.TRUNCATED}
-                    and payload.retention_expires_at is not None
-                    and payload.retention_expires_at <= now
-                )
-                or (
-                    payload.status in {
-                        ReasoningPayloadStatus.UNAVAILABLE,
-                        ReasoningPayloadStatus.EXPIRED,
-                        ReasoningPayloadStatus.DELETED,
-                    }
-                    and payload.object_ref is not None
+        with self._lock:
+            rows = tuple(
+                payload
+                for payload in self._payloads.values()
+                if payload.platform_id == platform_id
+                and (
+                    (
+                        payload.status in {ReasoningPayloadStatus.AVAILABLE, ReasoningPayloadStatus.TRUNCATED}
+                        and payload.retention_expires_at is not None
+                        and payload.retention_expires_at <= now
+                    )
+                    or (
+                        payload.status in {
+                            ReasoningPayloadStatus.UNAVAILABLE,
+                            ReasoningPayloadStatus.EXPIRED,
+                            ReasoningPayloadStatus.DELETED,
+                        }
+                        and payload.object_ref is not None
+                    )
                 )
             )
-        )
-        return tuple(sorted(rows, key=lambda payload: payload.retention_expires_at or now)[:limit])
+            return tuple(sorted(rows, key=lambda payload: payload.retention_expires_at or now)[:limit])
 
     def list_stale_captures(
         self, *, platform_id: str, before: datetime, limit: int = 100

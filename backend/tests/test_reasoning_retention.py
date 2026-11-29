@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from threading import Event
 
 from agent_platform.application.reasoning_debug import InMemoryReasoningDebugRepository
 from agent_platform.domain.identity import IdentityContext
@@ -273,3 +275,74 @@ def test_stale_capture_cleanup_does_not_override_a_concurrent_completion() -> No
     current = repository.get_payload(identity, payload.run_id)
     assert current.status is ReasoningPayloadStatus.AVAILABLE
     assert current.object_ref == "object:platform-a:tenant-a:completed"
+
+
+def test_in_memory_capture_cas_is_atomic_with_a_late_upload() -> None:
+    identity = IdentityContext("platform-a", "tenant-a", "worker-1", frozenset(), auth_source="worker")
+    status_read = Event()
+    allow_status_update = Event()
+    upload_started = Event()
+    upload_finished = Event()
+
+    class _RacingRepository(InMemoryReasoningDebugRepository):
+        def get_payload(self, current_identity, run_id):
+            payload = super().get_payload(current_identity, run_id)
+            if run_id == "run-atomic" and not status_read.is_set():
+                status_read.set()
+                assert allow_status_update.wait(timeout=3)
+            return payload
+
+        def insert_payload(self, payload):
+            if payload.run_id == "run-atomic" and payload.status is ReasoningPayloadStatus.AVAILABLE:
+                upload_started.set()
+            result = super().insert_payload(payload)
+            if payload.run_id == "run-atomic" and payload.status is ReasoningPayloadStatus.AVAILABLE:
+                upload_finished.set()
+            return result
+
+    repository = _RacingRepository()
+    capturing = ReasoningPayloadIndex(
+        platform_id="platform-a",
+        tenant_id="tenant-a",
+        payload_id="payload-atomic",
+        run_id="run-atomic",
+        object_ref=None,
+        content_sha256=None,
+        size_bytes=0,
+        encryption_key_version=None,
+        redaction_version="USER_SAFE_V1",
+        status=ReasoningPayloadStatus.CAPTURING,
+        retention_expires_at=datetime(2026, 12, 5, tzinfo=UTC),
+        created_at=datetime(2026, 11, 28, tzinfo=UTC),
+    )
+    repository.insert_payload(capturing)
+    late_payload = replace(
+        capturing,
+        payload_id="payload-atomic-upload",
+        object_ref="object:platform-a:tenant-a:atomic",
+        content_sha256="e" * 64,
+        size_bytes=12,
+        encryption_key_version="v1",
+        status=ReasoningPayloadStatus.AVAILABLE,
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        revoke = executor.submit(
+            repository.update_status,
+            identity,
+            capturing.run_id,
+            ReasoningPayloadStatus.UNAVAILABLE,
+            expected_status=ReasoningPayloadStatus.CAPTURING,
+        )
+        assert status_read.wait(timeout=3)
+        upload = executor.submit(repository.insert_payload, late_payload)
+        assert upload_started.wait(timeout=3)
+        upload_completed_before_revoke = upload_finished.wait(timeout=0.1)
+        allow_status_update.set()
+        assert revoke.result(timeout=3) is True
+        upload.result(timeout=3)
+
+    current = repository.get_payload(identity, capturing.run_id)
+    assert upload_completed_before_revoke is False
+    assert current.status is ReasoningPayloadStatus.UNAVAILABLE
+    assert current.object_ref == late_payload.object_ref

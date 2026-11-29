@@ -206,6 +206,68 @@ def test_late_reasoning_upload_is_deleted_if_admin_revokes_capturing_run(tmp_pat
     assert len(object_store.deleted_refs) == 1
 
 
+def test_preexisting_delete_tombstone_skips_reasoning_object_upload(tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from agent_platform.domain.usage import RawPayloadRef
+
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    catalog = CatalogService(InMemoryCatalogRepository())
+    skill = catalog.create_skill(identity, "分析技能", SkillType.INSTRUCTION, "分析用户问题", [])
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "分析助手", "分析", "定位运行问题")
+    version = catalog.create_employee_version(identity, employee.employee_id, "你是分析助手", [skill.skill_id], [])
+    catalog.publish_employee_version(identity, employee.employee_id, version.version)
+    deployment = configure_in_memory_deployment(catalog, identity, catalog.deploy(identity, employee.employee_id, version.version))
+
+    class _AlreadyDeletedRepository(InMemoryReasoningDebugRepository):
+        def insert_payload(self, payload):
+            if payload.status is ReasoningPayloadStatus.CAPTURING:
+                payload = replace(payload, status=ReasoningPayloadStatus.DELETED, deleted_at=datetime.now(UTC))
+            return super().insert_payload(payload)
+
+    class _TrackingRawStore:
+        def __init__(self):
+            self.saved = 0
+
+        def save(self, identity, payload, policy):
+            self.saved += 1
+            return RawPayloadRef("late-reasoning-object", "f" * 64, len(payload), "7d", True, "v1")
+
+        def delete(self, identity, object_ref):
+            return None
+
+    key = bytes(range(32))
+    object_store = LocalObjectStore(
+        tmp_path / "deleted-before-upload",
+        require_encryption=True,
+        encryption_secret_ref=SecretRef("secret/deleted-before-upload"),
+        encryption_key_version="v1",
+        key_provider=FakeSecretProvider({
+            "secret/deleted-before-upload@v1": {"key_base64": base64.b64encode(key).decode("ascii")}
+        }),
+    )
+    repository = _AlreadyDeletedRepository()
+    policy_service = ReasoningPolicyService(repository, object_store)
+    policy_service.update(identity, ReasoningPolicy(enabled=True))
+    control = ControlPlaneService(
+        catalog,
+        FakeRuntimeAdapter(),
+        object_store=object_store,
+        reasoning_policy_service=policy_service,
+        reasoning_payload_repository=repository,
+    )
+    raw_store = _TrackingRawStore()
+    control.reasoning_raw_store = raw_store
+    session = control.create_session(identity, deployment.deployment_id)
+
+    run = control.create_run(identity, session.session_id, "已撤销任务", "predeleted-reasoning")
+
+    assert run.status.value == "succeeded"
+    assert repository.get_payload(identity, run.run_id).status is ReasoningPayloadStatus.DELETED
+    assert raw_store.saved == 0
+
+
 def test_run_exposes_capturing_state_while_runtime_is_active() -> None:
     identity = FakeIdentityProvider().resolve_identity("admin-local")
     catalog = CatalogService(InMemoryCatalogRepository())

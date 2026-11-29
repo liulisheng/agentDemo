@@ -61,6 +61,11 @@ GET /api/v1/orchestrations/{orchestration_id}/reasoning
 - **WHEN** owner/admin 在思考链仍为 `CAPTURING` 时删除，且 Runtime 随后完成对象上传
 - **THEN** 索引保持 `DELETED`，迟到对象进入幂等删除或后台重试流程，不恢复正文读取
 
+#### Scenario: Delete before a capture index exists
+
+- **WHEN** owner/admin 删除尚未创建 `CAPTURING` 索引的 queued Run
+- **THEN** API 持久化 `DELETED` 墓碑；之后的 Worker 不得重新启用该 Run 的思考链捕获
+
 ### Requirement: API does not expose storage bypass
 
 系统 SHALL 不向浏览器返回可绕过授权的长期 ObjectStore URL、密钥引用或正文存储路径，并为正文响应设置 `Cache-Control: no-store`。

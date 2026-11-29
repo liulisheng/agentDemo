@@ -119,6 +119,15 @@ def test_redactor_removes_json_credentials_and_secret_ref_aliases() -> None:
         assert "vault/team/database-password" not in text
 
 
+def test_redactor_removes_credential_values_with_json_escaped_quotes() -> None:
+    from agent_platform.domain.reasoning_debug import ReasoningRedactor
+
+    segment = ReasoningSegment(1, "reasoning/message", r'{"api_key": "alpha\" beta-gamma"}')
+    filtered = ReasoningRedactor.redact(ReasoningView.ADMIN_DEBUG, (segment,))[0].text
+
+    assert "beta-gamma" not in filtered
+
+
 def test_capture_truncates_on_utf8_boundary() -> None:
     capture = ReasoningCapture(ReasoningPolicy(enabled=True, max_bytes=1024))
     capture.append(ReasoningSegment(1, "reasoning/delta", "中文思考内容" * 200))

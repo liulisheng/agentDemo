@@ -212,8 +212,7 @@ def delete_run_reasoning(run_id: str, identity: Identity, service: ControlPlane)
 
     if not _is_admin(identity):
         raise DomainError("FORBIDDEN", "需要租户管理员权限")
-    payload = service.get_reasoning_payload(identity, run_id)
-    service.delete_reasoning_payload(identity, run_id)
+    payload = service.delete_reasoning_payload(identity, run_id)
     _record_reasoning_audit(
         identity,
         service,

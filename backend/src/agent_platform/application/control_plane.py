@@ -182,6 +182,24 @@ class ControlPlaneService:
             )
             return self.reasoning_payload_repository.insert_payload(payload)
 
+        try:
+            capture_index = self.reasoning_payload_repository.get_payload(identity, run.run_id)
+        except DomainError as error:
+            if error.code != "RESOURCE_NOT_FOUND":
+                raise
+            # 没有可写的 CAPTURING 索引时不上传正文，避免策略/删除墓碑竞态产生无主对象。
+            return ReasoningPayloadIndex.unavailable(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                run_id=run.run_id,
+                redaction_version=policy.redaction_version,
+                status=ReasoningPayloadStatus.UNAVAILABLE,
+                now=datetime.now(UTC),
+            )
+        if capture_index.status is not ReasoningPayloadStatus.CAPTURING or capture_index.object_ref is not None:
+            # Run 完成受 fencing 和 run_id 唯一索引约束；撤销或已完成的索引不启动第二次上传。
+            return capture_index
+
         capture = ReasoningCapture(policy)
         capture_sequence = 0
         for event in events:
@@ -2426,19 +2444,50 @@ class ControlPlaneService:
             return replace(payload, status=ReasoningPayloadStatus.UNAVAILABLE), None
         return payload, value if isinstance(value, dict) else None
 
-    def delete_reasoning_payload(self, identity: IdentityContext, run_id: str) -> None:
-        payload = self.get_reasoning_payload(identity, run_id)
-        self.reasoning_payload_repository.update_status(
-            identity,
-            run_id,
-            ReasoningPayloadStatus.DELETED,
-            deleted_at=datetime.now(UTC),
-        )
+    def delete_reasoning_payload(self, identity: IdentityContext, run_id: str) -> ReasoningPayloadIndex:
+        now = datetime.now(UTC)
+        try:
+            self.reasoning_payload_repository.get_payload(identity, run_id)
+        except DomainError as error:
+            if error.code != "RESOURCE_NOT_FOUND":
+                raise
+            # 队列 Run 可能尚未创建 CAPTURING 索引；持久化墓碑避免后续 Worker 重新生成正文。
+            synthetic = self.get_reasoning_payload(identity, run_id)
+            tombstone = replace(
+                synthetic,
+                object_ref=None,
+                content_sha256=None,
+                size_bytes=0,
+                encryption_key_version=None,
+                status=ReasoningPayloadStatus.DELETED,
+                deleted_at=now,
+            )
+            payload = self.reasoning_payload_repository.insert_payload(tombstone)
+            if payload.status is not ReasoningPayloadStatus.DELETED:
+                if not self.reasoning_payload_repository.update_status(
+                    identity,
+                    run_id,
+                    ReasoningPayloadStatus.DELETED,
+                    deleted_at=now,
+                ):
+                    raise DomainError("INVALID_STATE", "思考链删除状态未能持久化")
+                payload = self.reasoning_payload_repository.get_payload(identity, run_id)
+        else:
+            if not self.reasoning_payload_repository.update_status(
+                identity,
+                run_id,
+                ReasoningPayloadStatus.DELETED,
+                deleted_at=now,
+            ):
+                raise DomainError("INVALID_STATE", "思考链删除状态未能持久化")
+            payload = self.reasoning_payload_repository.get_payload(identity, run_id)
         if payload.object_ref is not None:
             if self.reasoning_raw_store is None:
                 raise DomainError("OBJECT_STORE_UNAVAILABLE", "思考链对象存储不可用，删除任务已保留等待重试")
             self.reasoning_raw_store.delete(identity, payload.object_ref)
             self.reasoning_payload_repository.clear_object_ref(identity, run_id)
+            payload = self.reasoning_payload_repository.get_payload(identity, run_id)
+        return payload
 
     def get_session_trace(self, identity: IdentityContext, session_id: str) -> tuple[TraceSpan, ...]:
         try:

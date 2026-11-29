@@ -18,7 +18,7 @@
 ## 3. API、权限和审计
 
 - [x] 3.1 增加策略 GET/PUT API，验证 owner/admin 可以更新、普通成员只读、非法保留范围和未加密 ObjectStore 被拒绝。
-- [x] 3.2 增加 Run reasoning GET/DELETE API，验证 Conversation participant 返回 `USER_SAFE`，owner/admin 返回 `ADMIN_DEBUG`，无权和跨租户返回 `RESOURCE_NOT_FOUND`。
+- [x] 3.2 增加 Run reasoning GET/DELETE API，验证 Conversation participant 返回 `USER_SAFE`，owner/admin 返回 `ADMIN_DEBUG`；覆盖无索引 queued Run 的 `DELETED` 墓碑、无权和跨租户 `RESOURCE_NOT_FOUND`。
 - [x] 3.3 增加 Orchestration reasoning 聚合 API，验证 Router、成员、Finalizer 子 Run 按角色和 Task 分离，正文读取仍逐 Run 授权。
 - [x] 3.4 增加思考链读取、策略变更、删除和过期清理的元数据审计；验证审计不包含正文、Prompt、凭据和工具 payload。
 - [x] 3.5 验证响应设置 `Cache-Control: no-store`，不返回长期 ObjectStore URL、SecretRef 或密钥版本以外的密钥内容。

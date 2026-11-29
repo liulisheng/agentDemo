@@ -158,6 +158,7 @@ AVAILABLE -> DELETED
 - 单 Run 超限时按 UTF-8 字节边界截断，状态为 `TRUNCATED`，不影响答复。
 - 相同 Run 的重复完成、Worker 重试和旧 fencing token 使用唯一约束和 compare-and-set 防重。
 - 删除和过期清理先更新状态，再删除对象；失败时分别保留 `DELETED + object_ref`、`EXPIRED + object_ref` 或迟到上传的 `UNAVAILABLE + object_ref`，Worker 下轮重试并以幂等方式清空引用。
+- 若管理员在 Capture Index 创建前删除 queued Run，API 插入 `DELETED` 墓碑；后续 `CAPTURING` 插入不得覆盖墓碑。
 - 终态 Run 的 `CAPTURING` 索引超过 5 分钟后通过 CAS 收敛为 `UNAVAILABLE`；与捕获完成并发时不会覆盖 `AVAILABLE`。
 - 迟到上传只会给 `UNAVAILABLE/EXPIRED/DELETED` 索引登记待清理引用，并立即请求 ObjectStore 删除；失败时 `UNAVAILABLE + object_ref` 进入同一 Worker 队列。
 - 权限拒绝、跨租户和不存在统一返回稳定 `RESOURCE_NOT_FOUND`，不泄露资源存在性。
@@ -191,7 +192,7 @@ AVAILABLE -> DELETED
 - Bearer/带引号与 JSON 键凭据、`secret_ref`、大小写变化的短隐藏指令和完整工具参数/返回过滤已有回归测试，且两种视图共用服务端脱敏。
 - 过期/管理员删除先撤销读取权限，保留 object_ref 作为可重试队列；对象删除已排队后清空引用。对象存储失败重试、迟到上传撤销竞态和 MySQL pending cleanup 查询已测试。
 - MySQL Worker 对终态 Run 遗留的旧 CAPTURING 使用 compare-and-set 收敛到 UNAVAILABLE；并发完成时保留 AVAILABLE，迟到上传保持撤销状态并进入待清理引用队列。
-- 前端全量 18 个测试文件、110 项通过；生产构建通过。Backend 全量为 481 passed、86 skipped；MySQL migration runner 与执行仓储集成合计 30 passed。
+- 前端全量 18 个测试文件、110 项通过；生产构建通过。Backend 全量为 485 passed、86 skipped；MySQL migration runner 与执行仓储集成合计 30 passed。
 - OpenSpec `controlled-reasoning-debug --strict`、HTML parser、内联脚本语法、Ruff、compileall 和 `git diff --check` 通过。
 
 ### 未验证
