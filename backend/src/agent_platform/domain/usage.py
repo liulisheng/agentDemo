@@ -80,6 +80,7 @@ class RawPayloadRef:
     size_bytes: int
     retention_until: str | None
     encrypted: bool = True
+    encryption_key_version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -52,7 +52,7 @@ flowchart TD
 
 - `ReasoningPolicyService`：读取、更新并校验租户策略；策略只影响新 Run。
 - `ReasoningCapture`：只接收 Runtime 明确标记的 reasoning 事件，按 Run 聚合，限制大小并提交加密对象。
-- `ReasoningRedactor`：从正文和事件元数据中移除隐藏 Prompt、SecretRef、凭据、完整工具参数/返回和不属于当前租户的内容，生成展示级别。
+- `ReasoningRedactor`：从正文和事件元数据中移除隐藏 Prompt（含短指令）、SecretRef、凭据、同次 Run 的完整工具参数/返回和不属于当前租户的内容，生成展示级别。
 - `ReasoningPayloadRepository`：按 platform/tenant/run 查询索引，负责幂等写入、状态变更和过期清理。
 - `ReasoningAccessService`：执行 Conversation participant、团队参与者、owner/admin 和跨租户授权判断；不把 object_ref 直接交给浏览器。
 - `ConversationWorkbench`：展示结构化阶段和 `USER_SAFE` 思考链入口。
@@ -99,7 +99,9 @@ flowchart TD
 5. 正文通过加密 ObjectStore 写入，随后在同一租户范围写入索引；对象成功而索引失败时交给 GC 清理孤儿对象。
 6. 普通 Trace 只保存阶段、状态、时间、引擎和稳定摘要；Run 失败不因可选调试对象失败而改变终态。
 7. 参与者 API 返回 `USER_SAFE`；管理员 API 返回 `ADMIN_DEBUG`。API 读取时再次校验 Conversation/Team/Run 授权。
-8. 过期 Worker 按 `retention_expires_at` 删除对象并把索引转为 `EXPIRED`；管理员删除转为 `DELETED`。
+8. 过期 Worker 按 `retention_expires_at` 先撤销读取并把索引转为 `EXPIRED`；管理员删除转为 `DELETED`；两者失败都保留 `object_ref` 供后台重试，成功排入 ObjectStore GC 后清空引用。
+9. Run 已终态且超过 5 分钟仍为 `CAPTURING` 时，过期 Worker 通过 compare-and-set 收敛为 `UNAVAILABLE`；活动 Run 和等待审批 Run 不在该查询中。
+10. 若撤销与慢速对象上传竞争，上传完成后仓储只把引用附加到 `UNAVAILABLE/EXPIRED/DELETED` 清理索引，不恢复状态；控制面立即删除，失败时由 Worker 重试。
 
 ## API and State
 
@@ -135,6 +137,7 @@ AVAILABLE -> DELETED
 - 团队主时间线：Router、成员、Finalizer 各自显示阶段和“查看思考链”，正文按子 Run 分离。
 - 管理员策略面板：开关、保留天数、单 Run 上限、加密状态和二次确认。
 - 管理员调试面板：Run/成员/引擎/状态/脱敏版本/保留期限/正文、删除按钮。
+- 普通员工工作台只在用户点击“查看思考链”后读取正文；收起后停止 `CAPTURING` 轮询。
 - 普通用户不渲染管理员策略入口和 `ADMIN_DEBUG` 标识。
 - 原型必须覆盖成员、管理员、加载、空、失败、过期、截断、引擎不支持和只读状态；键盘操作使用原生按钮、选择框、`dialog` 和可展开区域。
 
@@ -154,7 +157,11 @@ AVAILABLE -> DELETED
 - 识别 provider 不支持 reasoning 时不重试捕获，保留结构化阶段和不可用原因。
 - 单 Run 超限时按 UTF-8 字节边界截断，状态为 `TRUNCATED`，不影响答复。
 - 相同 Run 的重复完成、Worker 重试和旧 fencing token 使用唯一约束和 compare-and-set 防重。
-- 删除和过期清理先更新状态，再删除对象；删除失败保留可重试任务。
+- 删除和过期清理先更新状态，再删除对象；失败时分别保留 `DELETED + object_ref`、`EXPIRED + object_ref` 或迟到上传的 `UNAVAILABLE + object_ref`，Worker 下轮重试并以幂等方式清空引用。
+- 若管理员在 Capture Index 创建前删除 queued Run，API 插入 `DELETED` 墓碑；后续 `CAPTURING` 插入不得覆盖墓碑。
+- 终态 Run 的 `CAPTURING` 索引超过 5 分钟后通过 CAS 收敛为 `UNAVAILABLE`；与捕获完成并发时不会覆盖 `AVAILABLE`。
+- 迟到上传只会给 `UNAVAILABLE/EXPIRED/DELETED` 索引登记待清理引用，并立即请求 ObjectStore 删除；失败时 `UNAVAILABLE + object_ref` 进入同一 Worker 队列。
+- 每个 Run 的捕获只由通过幂等/fencing 提交的执行者写入；若检测到额外的不同对象引用，会立即请求删除。LocalObjectStore 同时保留 MediaAsset 到固化策略 TTL，直接删除未能排队时由全局 GC 的过期扫描兜底回收。
 - 权限拒绝、跨租户和不存在统一返回稳定 `RESOURCE_NOT_FOUND`，不泄露资源存在性。
 
 ## Observability
@@ -176,35 +183,51 @@ AVAILABLE -> DELETED
 
 ### 已验证
 
-- 既有 `LocalRawPayloadStore` 支持加密、租户隔离、保留期限和删除。
-- 既有 `RawPayloadPolicy` 默认关闭且 MySQL 只保存对象元数据。
-- 员工工作台和团队工作台已有阶段、任务、事件和权限样式基线。
-- 现有 Fake Runtime 已生成 reasoning 起止事件，Trace 映射已有思考阶段摘要。
+- `ReasoningPolicy` 默认关闭，RunSnapshot 固化 `enabled`、保留天数、字节上限和脱敏版本；策略只影响新 Run。
+- allowlist 捕获器只接受显式 reasoning 事件，员工/Skill 指令和团队内部任务 Prompt 在 ADMIN_DEBUG 保存前过滤；USER_SAFE 读取额外脱敏邮箱和本地内部路径。
+- 加密 ObjectStore、MySQL 索引、Run 冪等、CAPTURING 状态、捕获故障隔离、过期/删除状态和审计元数据有单元及集成测试覆盖。
+- V015 正向迁移、down、`information_schema.TABLES/COLUMNS` 中文 COMMENT、幂等唯一索引、MediaAsset 外键与 GC 对象保护通过一次性 MySQL 8.4 集成测试。
+- API 验证普通 Conversation participant 的 USER_SAFE、owner/admin 的 ADMIN_DEBUG、非参与者/跨租户 404、普通成员不能管理/删除、Cache-Control no-store 和无加密时拒绝开启。
+- 员工和团队工作台已显示结构化阶段；Router、成员、Finalizer 子 Run 独立展示，管理员策略和删除需确认；浏览器截图已覆盖 1440px 桌面和 390px 窄屏。
+- 员工工作台等用户点击后才读取思考正文，收起面板停止轮询；工作台组件测试验证显式读取时机。
+- Bearer/带引号与 JSON 键凭据、`secret_ref`、大小写变化的短隐藏指令和完整工具参数/返回过滤已有回归测试，且两种视图共用服务端脱敏。
+- 过期/管理员删除先撤销读取权限，保留 object_ref 作为可重试队列；对象删除已排队后清空引用。对象存储失败重试、迟到上传撤销竞态和 MySQL pending cleanup 查询已测试。
+- MySQL Worker 对终态 Run 遗留的旧 CAPTURING 使用 compare-and-set 收敛到 UNAVAILABLE；并发完成时保留 AVAILABLE，迟到上传保持撤销状态并进入待清理引用队列。
+- 前端全量 18 个测试文件、110 项通过；生产构建通过。Backend 全量为 485 passed、86 skipped；MySQL migration runner 与执行仓储集成合计 30 passed。
+- OpenSpec `controlled-reasoning-debug --strict`、HTML parser、内联脚本语法、Ruff、compileall 和 `git diff --check` 通过。
 
 ### 未验证
 
-- 真实 DeepSeek/Codex Provider 的 reasoning 正文事件字段和脱敏边界。
-- 新增 MySQL 表与 `information_schema` 中文 COMMENT 验证。
-- 普通用户参与者权限和团队子 Run 聚合 API。
-- 加密思考链在真实 Run Worker 重启、重试、过期清理和对象存储故障中的行为。
-- HTML 原型与真实 React 实现的逐项视觉差异，需要实施后复核。
+- 真实 DeepSeek/Codex Provider 实际是否输出显式 reasoning 事件及其供应商字段；不输出正文时按 UNAVAILABLE 显示，不伪造思考链。
+- 真实身份中心、云 KMS/S3 类对象存储和多节点 Run Worker 的生产故障/重启演练。
+- 外部审计系统和备份介质中的保留、删除运行手册。
 
 ## Verification Commands
 
 ```bash
+(cd backend && python -m pytest tests -q)
+(cd backend && python -m ruff check src tests && python -m compileall -q src)
+(cd frontend && npm test -- --run --maxWorkers=1 --minWorkers=1 && npm run build)
+openspec validate controlled-reasoning-debug --strict --no-interactive
 python - <<'PY'
 from html.parser import HTMLParser
 from pathlib import Path
-HTMLParser().feed(Path('docs/原型/思考链与管理员调试.html').read_text())
+import re
+html = Path('docs/原型/思考链与管理员调试.html').read_text()
+HTMLParser().feed(html)
+Path('/tmp/controlled-reasoning-debug-prototype.js').write_text(
+    re.search(r'<script(?:\s[^>]*)?>(.*?)</script>', html, re.S|re.I).group(1)
+)
 print('HTML parser: OK')
 PY
 node --check /tmp/controlled-reasoning-debug-prototype.js
 git diff --check
 ```
 
-实施阶段还需补充：
+MySQL 集成命令需要本机 disposable MySQL 8.4；密码只通过进程环境传入：
 
 ```bash
-cd frontend && npm test -- --run src/features/platform/ConversationWorkbench.test.tsx src/features/platform/TeamWorkbench.test.tsx
-cd backend && python -m pytest tests/test_raw_payload_policy.py tests/test_reasoning_debug_api.py tests/integration/test_mysql_reasoning_debug.py -q
+cd backend
+AGENT_PLATFORM_MYSQL_TEST_ALLOW_CREATE_DATABASE=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3309 MYSQL_USER=root MYSQL_PASSWORD='<一次性数据库密码>' \
+python -m pytest tests/integration/test_mysql_migration_runner.py tests/integration/test_mysql_execution_repository.py -q
 ```

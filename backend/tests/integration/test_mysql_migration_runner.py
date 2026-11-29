@@ -72,7 +72,7 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
 
     assert first.action is PreflightAction.APPLY_MIGRATIONS
     assert first.applied_migrations == (
-        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014"
+        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015"
     )
     assert second.action is PreflightAction.UP_TO_DATE
     assert second.applied_migrations == ()
@@ -80,9 +80,304 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
         cursor.execute("SELECT version FROM schema_migration_history ORDER BY version")
-        assert [row[0] for row in cursor.fetchall()] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        assert [row[0] for row in cursor.fetchall()] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def test_v015_reasoning_tables_have_chinese_comments_and_tenant_indexes(disposable_mysql_database) -> None:
+    from agent_platform.infrastructure.migrations import MigrationRunner
+
+    database, config = disposable_mysql_database
+    runner = MigrationRunner(
+        lambda: mysql.connect(**config, database=database),
+        Path(__file__).parents[3] / "docs" / "migrations",
+    )
+    runner.apply()
+    connection = mysql.connect(**config, database=database)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT table_name, table_comment FROM information_schema.tables "
+            "WHERE table_schema=DATABASE() AND table_name IN "
+            "('debug_reasoning_policies','run_debug_reasoning_payloads')"
+        )
+        tables = dict(cursor.fetchall())
+        assert set(tables) == {"debug_reasoning_policies", "run_debug_reasoning_payloads"}
+        assert all(_has_chinese(comment) for comment in tables.values())
+        for table in tables:
+            cursor.execute(
+                "SELECT column_name, column_comment FROM information_schema.columns "
+                "WHERE table_schema=DATABASE() AND table_name=%s",
+                (table,),
+            )
+            columns = dict(cursor.fetchall())
+            assert all(_has_chinese(comment) for comment in columns.values())
+            assert {"platform_id", "tenant_id"} <= set(columns)
+        cursor.execute(
+            "SELECT index_name FROM information_schema.statistics "
+            "WHERE table_schema=DATABASE() AND table_name='run_debug_reasoning_payloads' "
+            "AND index_name='uk_reasoning_payload_run_kind'"
+        )
+        assert cursor.fetchall()
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def test_mysql_reasoning_repository_is_idempotent_and_tenant_scoped(disposable_mysql_database) -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    from agent_platform.domain.catalog import AuditEventRecord
+    from agent_platform.domain.common import DomainError
+    from agent_platform.domain.identity import IdentityContext
+    from agent_platform.domain.reasoning_debug import (
+        ReasoningPayloadIndex,
+        ReasoningPayloadStatus,
+        ReasoningPolicy,
+    )
+    from agent_platform.infrastructure.migrations import MigrationRunner
+    from agent_platform.infrastructure.mysql_catalog import MySqlCatalogRepository
+    from agent_platform.infrastructure.mysql_reasoning_debug import MySqlReasoningDebugRepository
+    from agent_platform.infrastructure.mysql_storage import MySqlMediaAssetRepository
+
+    database, config = disposable_mysql_database
+    pool = lambda: mysql.connect(**config, database=database)
+    runner = MigrationRunner(pool, Path(__file__).parents[3] / "docs" / "migrations")
+    runner.apply()
+    platform_id, tenant_id, user_id = "p" * 26, "t" * 26, "u" * 26
+    session_id, run_id = "s" * 26, "r" * 26
+    connection = pool()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO platforms (platform_id,code,name,status) VALUES (%s,%s,%s,'ACTIVE')",
+            (platform_id, "reasoning-test", "思考链测试平台"),
+        )
+        cursor.execute(
+            "INSERT INTO tenants (platform_id,tenant_id,code,name,status) VALUES (%s,%s,%s,%s,'ACTIVE')",
+            (platform_id, tenant_id, "reasoning-tenant", "思考链租户"),
+        )
+        cursor.execute(
+            "INSERT INTO users (platform_id,tenant_id,user_id,external_subject,username,display_name,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,'ACTIVE')",
+            (platform_id, tenant_id, user_id, "reasoning-user", "reasoning-user", "思考链用户"),
+        )
+        cursor.execute(
+            "INSERT INTO sessions (platform_id,tenant_id,session_id,user_id,engine_name,engine_session_id,status) "
+            "VALUES (%s,%s,%s,%s,'fake',%s,'ACTIVE')",
+            (platform_id, tenant_id, session_id, user_id, "reasoning-engine-session"),
+        )
+        cursor.execute(
+            "INSERT INTO runs (platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state) "
+            "VALUES (%s,%s,%s,%s,'reasoning-run','d', 'SUCCEEDED')",
+            (platform_id, tenant_id, run_id, session_id),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+
+    repository = MySqlReasoningDebugRepository(pool)
+    identity = IdentityContext(platform_id, tenant_id, user_id, frozenset({"admin"}))
+    other = IdentityContext(platform_id, "o" * 26, "v" * 26, frozenset({"admin"}))
+    policy = ReasoningPolicy(enabled=True, retention_days=3, max_bytes=4096)
+    assert repository.update_policy(identity, policy) == policy
+    assert repository.get_policy(identity) == policy
+    audit_event = AuditEventRecord(
+        event_id="e" * 26,
+        platform_id=platform_id,
+        tenant_id=tenant_id,
+        actor_type="USER",
+        actor_user_id=user_id,
+        event_type="REASONING_POLICY_UPDATED",
+        resource_type="reasoning_policy",
+        resource_id=tenant_id,
+        payload={"enabled": True, "retention_days": 3, "max_bytes": 4096, "outcome": "SUCCESS"},
+        created_at=datetime.now(UTC),
+    )
+    MySqlCatalogRepository(pool).record_audit_event(identity, audit_event)
+    audit_connection = pool()
+    audit_cursor = audit_connection.cursor()
+    try:
+        audit_cursor.execute(
+            "SELECT payload_json FROM audit_events WHERE platform_id=%s AND tenant_id=%s AND event_id=%s",
+            (platform_id, tenant_id, audit_event.event_id),
+        )
+        stored_audit = audit_cursor.fetchone()[0]
+        assert "max_bytes" in str(stored_audit)
+        assert "reasoning body" not in str(stored_audit)
+    finally:
+        audit_cursor.close()
+        audit_connection.close()
+    now = datetime.now(UTC)
+    object_ref = "object:reasoning-test:tenant:aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    connection = pool()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO media_assets (platform_id,tenant_id,asset_id,object_ref,filename,mime_type,"
+            "size_bytes,content_sha256,retention_policy,status,encryption_key_version) "
+            "VALUES (%s,%s,%s,%s,'reasoning.bin','application/octet-stream',42,%s,'ephemeral','UPLOADED','v1')",
+            (platform_id, tenant_id, "m" * 26, object_ref, "a" * 64),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    payload = ReasoningPayloadIndex(
+        platform_id=platform_id,
+        tenant_id=tenant_id,
+        payload_id="x" * 26,
+        run_id=run_id,
+        object_ref=object_ref,
+        content_sha256="a" * 64,
+        size_bytes=42,
+        encryption_key_version="v1",
+        redaction_version="USER_SAFE_V1",
+        status=ReasoningPayloadStatus.AVAILABLE,
+        retention_expires_at=now + timedelta(days=3),
+        created_at=now,
+    )
+    capturing = replace(
+        payload,
+        object_ref=None,
+        content_sha256=None,
+        size_bytes=0,
+        encryption_key_version=None,
+        status=ReasoningPayloadStatus.CAPTURING,
+    )
+    assert repository.insert_payload(capturing).status is ReasoningPayloadStatus.CAPTURING
+    assert repository.insert_payload(payload).payload_id == payload.payload_id
+    retry = replace(payload, payload_id="y" * 26)
+    assert repository.insert_payload(retry).payload_id == payload.payload_id
+    assert repository.get_payload(identity, run_id).encryption_key_version == "v1"
+    media_repository = MySqlMediaAssetRepository(pool)
+    assert media_repository.is_object_protected(platform_id, tenant_id, object_ref) is True
+    assert len(repository.list_expired(platform_id=platform_id, now=now + timedelta(days=4))) == 1
+    repository.update_status(identity, run_id, ReasoningPayloadStatus.EXPIRED, deleted_at=now)
+    pending_cleanup = repository.list_expired(platform_id=platform_id, now=now + timedelta(days=4))
+    assert len(pending_cleanup) == 1 and pending_cleanup[0].object_ref == object_ref
+    repository.update_status(identity, run_id, ReasoningPayloadStatus.DELETED, deleted_at=now)
+    pending_delete = repository.list_expired(platform_id=platform_id, now=now + timedelta(days=4))
+    assert len(pending_delete) == 1 and pending_delete[0].status is ReasoningPayloadStatus.DELETED
+    repository.clear_object_ref(identity, run_id)
+    assert repository.list_expired(platform_id=platform_id, now=now + timedelta(days=4)) == ()
+    assert media_repository.is_object_protected(platform_id, tenant_id, object_ref) is False
+    with pytest.raises(DomainError) as cross_tenant:
+        repository.get_payload(other, run_id)
+    assert cross_tenant.value.code == "RESOURCE_NOT_FOUND"
+
+    terminal_run, running_run = "z" * 26, "w" * 26
+    connection = pool()
+    cursor = connection.cursor()
+    try:
+        for candidate, status in ((terminal_run, "UNKNOWN"), (running_run, "RUNNING")):
+            cursor.execute(
+                "INSERT INTO runs (platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                (platform_id, tenant_id, candidate, session_id, f"stale-{candidate[0]}", "b" * 64, status),
+            )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    for candidate, payload_id in ((terminal_run, "a" * 26), (running_run, "b" * 26)):
+        repository.insert_payload(
+            ReasoningPayloadIndex(
+                platform_id=platform_id,
+                tenant_id=tenant_id,
+                payload_id=payload_id,
+                run_id=candidate,
+                object_ref=None,
+                content_sha256=None,
+                size_bytes=0,
+                encryption_key_version=None,
+                redaction_version="USER_SAFE_V1",
+                status=ReasoningPayloadStatus.CAPTURING,
+                retention_expires_at=now + timedelta(days=3),
+                created_at=now - timedelta(minutes=10),
+            )
+        )
+    stale = repository.list_stale_captures(platform_id=platform_id, before=now)
+    assert [item.run_id for item in stale] == [terminal_run]
+    assert repository.update_status(
+        identity,
+        terminal_run,
+        ReasoningPayloadStatus.UNAVAILABLE,
+        expected_status=ReasoningPayloadStatus.CAPTURING,
+    ) is True
+    assert repository.update_status(
+        identity,
+        terminal_run,
+        ReasoningPayloadStatus.DELETED,
+        expected_status=ReasoningPayloadStatus.CAPTURING,
+    ) is False
+
+    # 迟到的加密上传不能让已撤销索引恢复可读，但必须把对象留在删除队列。
+    repository.update_status(identity, running_run, ReasoningPayloadStatus.UNAVAILABLE)
+    late_ref = "object:reasoning-test:tenant:late-upload"
+    connection = pool()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO media_assets (platform_id,tenant_id,asset_id,object_ref,filename,mime_type,"
+            "size_bytes,content_sha256,retention_policy,status,encryption_key_version) "
+            "VALUES (%s,%s,%s,%s,'late.bin','application/octet-stream',8,%s,'ephemeral','UPLOADED','v1')",
+            (platform_id, tenant_id, "l" * 26, late_ref, "d" * 64),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    revoked = repository.get_payload(identity, running_run)
+    late = replace(
+        revoked,
+        payload_id="n" * 26,
+        object_ref=late_ref,
+        content_sha256="d" * 64,
+        size_bytes=8,
+        encryption_key_version="v1",
+        status=ReasoningPayloadStatus.AVAILABLE,
+    )
+    persisted_late = repository.insert_payload(late)
+    assert persisted_late.status is ReasoningPayloadStatus.UNAVAILABLE
+    assert persisted_late.object_ref == late_ref
+    assert any(item.run_id == running_run for item in repository.list_expired(platform_id=platform_id, now=now))
+    repository.clear_object_ref(identity, running_run)
+
+
+def test_v015_down_restores_v014_without_deleting_media_assets(tmp_path: Path, disposable_mysql_database) -> None:
+    from agent_platform.infrastructure.migrations import MigrationRunner, split_sql_statements
+
+    database, config = disposable_mysql_database
+    migration_directory = Path(__file__).parents[3] / "docs" / "migrations"
+    v015_migrations = tmp_path / "migrations-v015"
+    v015_migrations.mkdir()
+    for version in range(1, 16):
+        migration = next(path for path in migration_directory.glob(f"V{version:03d}__*.sql") if ".down." not in path.name)
+        shutil.copyfile(migration, v015_migrations / migration.name)
+    MigrationRunner(lambda: mysql.connect(**config, database=database), v015_migrations).apply()
+    connection = mysql.connect(**config, database=database)
+    cursor = connection.cursor()
+    try:
+        rollback = migration_directory.joinpath("V015__controlled_reasoning_debug.down.sql").read_text(encoding="utf-8")
+        for statement in split_sql_statements(rollback):
+            cursor.execute(statement)
+        connection.commit()
+        cursor.execute("SELECT MAX(version) FROM schema_version")
+        assert cursor.fetchone()[0] == 14
+        cursor.execute("SELECT MAX(version) FROM schema_migration_history")
+        assert cursor.fetchone()[0] == 14
+        cursor.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() "
+            "AND table_name IN ('debug_reasoning_policies','run_debug_reasoning_payloads','media_assets')"
+        )
+        assert {row[0] for row in cursor.fetchall()} == {"media_assets"}
     finally:
         cursor.close()
         connection.close()
@@ -115,7 +410,7 @@ def test_runner_blocks_checksum_mismatch_before_any_write(disposable_mysql_datab
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
     finally:
         cursor.close()
         connection.close()
@@ -499,7 +794,7 @@ def test_v007_schema_has_tenant_keys_and_chinese_comments(disposable_mysql_datab
             ("fk_session_runtime_lease_run", "session_runtime_leases", "run_id", "runs"),
         } <= references
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
     finally:
         cursor.close()
         connection.close()
@@ -694,7 +989,7 @@ def test_v008_model_management_schema_has_tenant_keys_and_chinese_comments(
         assert ("model_test_records", "connection_id", "model_connections", "connection_id") in foreign_keys
 
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
     finally:
         cursor.close()
         connection.close()
@@ -772,7 +1067,7 @@ def test_v008_backfills_multiple_legacy_routes_to_one_tenant_connection(
         )
         assert [row[0] for row in cursor.fetchall()] == ["chat-model", "reasoning-model"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
     finally:
         cursor.close()
         connection.close()
@@ -883,7 +1178,7 @@ def test_v009_runtime_configuration_schema_has_tenant_keys_and_chinese_comments(
         assert "INHERIT" in checks["ck_runtime_config_mode"]
         assert "OVERRIDE" in checks["ck_runtime_config_mode"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
     finally:
         cursor.close()
         connection.close()
@@ -1075,7 +1370,7 @@ def test_v009_backfills_independent_route_defaults_and_active_deployments(
         )
         assert cursor.fetchone()[0] == "legacy-gpt-local"
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
     finally:
         cursor.close()
         connection.close()
@@ -1116,7 +1411,7 @@ def test_v009_down_restores_the_v008_schema_boundary(disposable_mysql_database) 
             cursor.execute(statement)
         connection.commit()
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 14
+        assert cursor.fetchone()[0] == 15
         cursor.execute(
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
             "AND table_name IN ('model_route_bindings','deployment_runtime_config_versions')"

@@ -12,6 +12,7 @@ const { api } = vi.hoisted(() => ({
     addTeamMember: vi.fn(), removeTeamMember: vi.fn(), updateTeamPolicy: vi.fn(), updateTeamRoles: vi.fn(), forkTeamRevision: vi.fn(), publishTeam: vi.fn(),
     createTeamConversation: vi.fn(), listTeamConversations: vi.fn(), createTeamOrchestration: vi.fn(), submitTeamTurn: vi.fn(), getTeamActivity: vi.fn(),
     getConversationMessages: vi.fn(), listOrchestrationTasks: vi.fn(), listOrchestrationEvents: vi.fn(), listOrchestrationArtifacts: vi.fn(),
+    getOrchestrationReasoning: vi.fn(), getRunReasoning: vi.fn(), deleteRunReasoning: vi.fn(), getReasoningPolicy: vi.fn(), updateReasoningPolicy: vi.fn(),
     previewArtifact: vi.fn(), downloadArtifact: vi.fn(), bundleTeamArtifacts: vi.fn(), approveTeamPlan: vi.fn(), replanTeamOrchestration: vi.fn(), pauseTeamOrchestration: vi.fn(),
     resumeTeamOrchestration: vi.fn(), cancelTeamOrchestration: vi.fn(), deliverTeamArtifacts: vi.fn(),
     listDigitalEmployees: vi.fn(), listDeployments: vi.fn(), getDeploymentRuntimeConfig: vi.fn(),
@@ -35,6 +36,14 @@ function renderWorkbench() {
 
 beforeEach(() => {
   Object.values(api).forEach((mock) => mock.mockReset())
+  api.getReasoningPolicy.mockResolvedValue({ enabled: true, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
+  api.getOrchestrationReasoning.mockResolvedValue({ orchestration_id: 'orchestration-1', conversation_id: 'conversation-1', items: [
+    { run_id: 'router-run-1', task_id: null, role: 'ROUTER', member_id: 'router-member', member_name: 'employee-1', reasoning_status: 'AVAILABLE' },
+    { run_id: 'run-1', task_id: 'task-1', role: 'MEMBER', member_id: 'router-member', member_name: 'employee-1', task_title: '来自 API 的真实任务', reasoning_status: 'AVAILABLE' },
+  ] })
+  api.getRunReasoning.mockImplementation(async (runId: string) => ({ run_id: runId, payload_id: 'payload-1', status: 'AVAILABLE', view: 'ADMIN_DEBUG', engine_name: 'fake', redaction_version: 'USER_SAFE_V1', size_bytes: 18, truncated: false, content: [{ sequence: 1, event_type: 'reasoning/message', text: `成员思考正文 ${runId}` }] }))
+  api.deleteRunReasoning.mockResolvedValue({ run_id: 'router-run-1', status: 'DELETED' })
+  api.updateReasoningPolicy.mockResolvedValue({ enabled: true, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [draftTeam] })
   api.getTeam.mockResolvedValue(draftTeam)
   api.listTeamWorkerPools.mockResolvedValue({ team_id: 'team-1', items: [{ engine_name: 'fake', healthy: true, queue_depth: 0, active_workers: 0, max_concurrency: 4 }] })
@@ -84,6 +93,25 @@ test('workbench renders messages and task activity from APIs, not prototype fixt
   expect(await screen.findByText('来自真实消息记录的任务需求')).toBeInTheDocument()
   expect(screen.queryByText('季度销售下降分析')).not.toBeInTheDocument()
   expect(screen.getAllByText('1').length).toBeGreaterThan(0)
+})
+
+test('team timeline separates Router and member reasoning chains and exposes policy to admins', async () => {
+  const user = userEvent.setup()
+  const { container } = renderWorkbench()
+
+  await user.click(await screen.findByRole('button', { name: '查看 Router 思考链' }))
+  const dialog = await screen.findByRole('dialog', { name: '团队成员思考链' })
+  expect(await within(dialog).findByText('成员思考正文 router-run-1')).toBeInTheDocument()
+  expect(api.getRunReasoning).toHaveBeenCalledWith('router-run-1', 'admin-local')
+  await user.click(within(dialog).getByRole('button', { name: '删除思考链' }))
+  expect(within(dialog).getByRole('alert')).toHaveTextContent('消息和 Trace 会保留')
+  await user.click(within(dialog).getByRole('button', { name: '确认删除思考链' }))
+  await waitFor(() => expect(api.deleteRunReasoning).toHaveBeenCalledWith('router-run-1', 'admin-local'))
+  await user.click(within(dialog).getByRole('button', { name: '关闭' }))
+
+  await user.click(screen.getByRole('button', { name: '思考链策略' }))
+  expect(screen.getByRole('dialog', { name: '原始思考策略' })).toBeInTheDocument()
+  expect(container).toBeInTheDocument()
 })
 
 test('admin can configure a team member and publish the draft', async () => {

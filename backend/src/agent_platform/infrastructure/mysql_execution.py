@@ -26,6 +26,7 @@ from agent_platform.domain.observability import (
     SpanType,
     TraceSpan,
 )
+from agent_platform.domain.reasoning_debug import ReasoningPolicy
 from agent_platform.domain.usage import (
     ModelCallRecord,
     ToolInvocationRecord,
@@ -71,6 +72,13 @@ def _snapshot_data(snapshot: RunSnapshot) -> dict[str, object]:
         "runtime_profile_source": snapshot.runtime_profile_source,
         "runtime_model_route_source": snapshot.runtime_model_route_source,
         "runtime_options": snapshot.runtime_options.to_mapping(include_none=True),
+        "reasoning_policy": {
+            "enabled": snapshot.reasoning_policy.enabled,
+            "retention_days": snapshot.reasoning_policy.retention_days,
+            "max_bytes": snapshot.reasoning_policy.max_bytes,
+            "redaction_version": snapshot.reasoning_policy.redaction_version,
+        },
+        "reasoning_prompt_private": snapshot.reasoning_prompt_private,
         "model_route_snapshot": (
             snapshot.model_route_snapshot.to_snapshot_dict()
             if snapshot.model_route_snapshot is not None
@@ -166,11 +174,14 @@ class MySqlExecutionRepository:
             self._failure_injector(stage)
 
     @contextmanager
-    def _transaction(self) -> Iterator[tuple[Any, Any]]:
+    def _transaction(self, *, isolation_level: str | None = None) -> Iterator[tuple[Any, Any]]:
         connection = self._connection_factory()
         cursor = connection.cursor()
         try:
-            connection.start_transaction()
+            if isolation_level is None:
+                connection.start_transaction()
+            else:
+                connection.start_transaction(isolation_level=isolation_level)
             yield connection, cursor
             connection.commit()
         except Exception:
@@ -1051,7 +1062,9 @@ class MySqlExecutionRepository:
         if engine_filter:
             engine_clause = " AND LOWER(REPLACE(s.engine_name,'-','_')) IN (" + ",".join("%s" for _ in engine_filter) + ")"
             engine_parameters = engine_filter
-        with self._transaction() as (_, cursor):
+        # 队列扫描先检查过期 Run，再领取 QUEUED Run；在默认 RR 下，空范围的 next-key 锁
+        # 会让并发 Worker 同时跳过本可领取的行。READ COMMITTED 仍保留显式行锁和 Session 租约约束。
+        with self._transaction(isolation_level="READ COMMITTED") as (_, cursor):
             cursor.execute(
                 "SELECT r.tenant_id,r.run_id,r.session_id,r.fencing_token FROM runs r "
                 "JOIN sessions s ON s.platform_id=r.platform_id AND s.tenant_id=r.tenant_id "
@@ -1965,6 +1978,12 @@ class MySqlExecutionRepository:
             runtime_options=RuntimeOptions.from_mapping(
                 snapshot_data.get("runtime_options", {})
             ).resolve(),
+            reasoning_policy=ReasoningPolicy.from_mapping(
+                snapshot_data.get("reasoning_policy", {})
+            )
+            if isinstance(snapshot_data.get("reasoning_policy"), dict)
+            else ReasoningPolicy.default(),
+            reasoning_prompt_private=bool(snapshot_data.get("reasoning_prompt_private", False)),
             hub_resource_refs=tuple(
                 HubResourceSnapshot(
                     local_resource_type=str(item["local_resource_type"]),

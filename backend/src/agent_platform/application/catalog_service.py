@@ -107,6 +107,12 @@ class InMemoryCatalogRepository:
         except KeyError as error:
             raise DomainError("RESOURCE_NOT_FOUND", "资源不存在", {"resource": resource}) from error
 
+    def record_audit_event(self, identity: IdentityContext, event: AuditEventRecord) -> None:
+        if event.platform_id != identity.platform_id or event.tenant_id != identity.tenant_id:
+            raise DomainError("RESOURCE_NOT_FOUND", "资源不存在")
+        with self._employee_version_lock:
+            self.audit_events.append(event)
+
     def get_tool(self, identity: IdentityContext, tool_id: str) -> ToolVersion:
         return self._get(self.tools, _key(identity, tool_id), "tool")
 
@@ -2320,6 +2326,54 @@ class CatalogService:
                 }
             )
         return AuditEventPage(page_items, next_cursor)
+
+    def record_reasoning_debug_event(
+        self,
+        identity: IdentityContext,
+        event_type: str,
+        *,
+        resource_type: str,
+        resource_id: str,
+        payload: Mapping[str, object],
+        actor_type: str = "USER",
+    ) -> AuditEventRecord:
+        """只记录思考链策略和正文访问元数据，不接收正文或原始事件载荷。"""
+
+        allowed_events = {
+            "REASONING_POLICY_UPDATED",
+            "REASONING_PAYLOAD_READ",
+            "REASONING_PAYLOAD_DELETED",
+            "REASONING_PAYLOAD_EXPIRED",
+            "REASONING_PAYLOAD_CLEANED",
+            "REASONING_CAPTURE_ABANDONED",
+        }
+        allowed_fields = {
+            "run_id", "payload_id", "view", "outcome", "reasoning_status",
+            "redaction_version", "size_bytes", "retention_expires_at", "enabled",
+            "retention_days", "max_bytes", "orchestration_id", "payload_count",
+        }
+        if event_type not in allowed_events or set(payload).difference(allowed_fields):
+            raise DomainError("INVALID_ARGUMENT", "思考链审计字段不在安全白名单中")
+        if actor_type not in {"USER", "SYSTEM"}:
+            raise DomainError("INVALID_ARGUMENT", "思考链审计 actor_type 非法")
+        event = AuditEventRecord(
+            event_id=generate_database_id(),
+            platform_id=identity.platform_id,
+            tenant_id=identity.tenant_id,
+            actor_type=actor_type,
+            actor_user_id=identity.user_id if actor_type == "USER" else None,
+            event_type=event_type,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            payload=dict(payload),
+            created_at=datetime.now(UTC),
+        )
+        recorder = getattr(self.repository, "record_audit_event", None)
+        if callable(recorder):
+            recorder(identity, event)
+        else:
+            self.repository.audit_events.append(event)
+        return event
 
     @staticmethod
     def _latest_version(getter: Callable, identity: IdentityContext, resource_id: str, *, default: int) -> int:

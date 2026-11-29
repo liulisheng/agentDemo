@@ -126,6 +126,7 @@ class TeamTurnService:
             router_run = self.control_plane.create_run(
                 identity, agent_binding.session_id, router_prompt,
                 idempotency_key=f"team-router:{conversation_id}:{idempotency_key}"[-255:],
+                reasoning_prompt_private=True,
             )
             if router_run.status.value != "succeeded":
                 raise DomainError("PLAN_GENERATION_FAILED", "Router Agent 未能生成有效任务计划")
@@ -254,7 +255,11 @@ class TeamTurnService:
             run = self.control_plane.prepare_conversation_turn(
                 identity, agent_binding.session_id, conversation_id, router_prompt
             )
-            run = replace(run, orchestration_id=orchestration.orchestration_id)
+            run = replace(
+                run,
+                orchestration_id=orchestration.orchestration_id,
+                snapshot=replace(run.snapshot, reasoning_prompt_private=True),
+            )
             input_message = Message(
                 self._stable_message_id(identity.platform_id, identity.tenant_id, conversation_id, f"{idempotency_key}:router-input"),
                 conversation_id, identity.platform_id, identity.tenant_id, identity.user_id,

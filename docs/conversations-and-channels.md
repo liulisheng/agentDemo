@@ -1,7 +1,7 @@
 # 会话、渠道与路由
 
-更新时间：2026-11-25
-状态：单员工/团队 Conversation、异步 Router/成员 Run Worker 队列、MySQL 团队/编排/产物及 Worker 心跳、Web 交付已接入；外部 IM 未接入，跨节点负载与故障规模未做生产验证
+更新时间：2026-11-29
+状态：单员工/团队 Conversation、异步 Router/成员 Run Worker 队列、MySQL 团队/编排/产物/Worker 心跳、Web 交付与受控思考链已接入；外部 IM 和真实 Provider reasoning 正文未验证
 
 ## 架构图
 
@@ -93,3 +93,22 @@ MySQL Run Worker 集成（需 disposable MySQL）：
 cd backend
 AGENT_PLATFORM_MYSQL_TEST_ALLOW_CREATE_DATABASE=1 python -m pytest tests/integration/test_mysql_team_orchestration_repository.py -q
 ~~~
+
+## 思考阶段与思考链
+
+员工和团队工作台主时间线直接显示“思考中”“上下文准备”“任务拆解”“工具调用”“结果汇总”和“答复”等结构化阶段。思考正文由独立调试 API 按 Conversation participant 和租户管理员权限读取：
+
+- 普通用户只读取自己发起或参与 Conversation 的 `USER_SAFE` 脱敏思考链。
+- owner/admin 可以读取当前租户有权 Run 的 `ADMIN_DEBUG`，并删除调试正文。
+- Router、成员、Finalizer 的思考链绑定各自子 Run，按 Task/角色独立展示。
+- 策略关闭、引擎未提供 reasoning、正文截断、过期或删除时，结构化阶段和 Conversation 历史继续可恢复。
+
+新增 API：
+
+- `GET/PUT /api/v1/runtime-debug/reasoning-policy`
+- `GET/DELETE /api/v1/runs/{run_id}/reasoning`
+- `GET /api/v1/orchestrations/{orchestration_id}/reasoning`
+
+普通消息 API 不返回思考正文；系统输入、隐藏 Prompt、SecretRef、凭据、完整工具参数和完整工具返回继续保持内部边界。
+
+原型和实现基线：[`docs/原型/思考链与管理员调试.html`](原型/思考链与管理员调试.html)。

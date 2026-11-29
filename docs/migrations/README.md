@@ -20,6 +20,8 @@ V012 为 `orchestration_task_attempts` 增加 `worker_id` 与 `fencing_token`，
 
 V013 调整 `agent_bindings` 的唯一性：SINGLE_AGENT 仍按 Conversation+员工唯一，TEAM 改为按 Conversation+TeamMember 唯一，允许同一员工的两个部署在同一团队内使用不同 Session/EngineProvider。生成列 `single_agent_employee_id` 和两个唯一索引由 MySQL 集成测试验证；若生产已有 TEAM 重复成员绑定，回滚到旧员工唯一索引前必须先解决重复记录。
 
+V015 新增租户级 `debug_reasoning_policies` 与 `run_debug_reasoning_payloads`。Run 的思考链正文只写入租户加密 ObjectStore；MySQL 只登记 opaque 对象引用、摘要、大小、密钥/脱敏版本、生命周期和到期时间。调试索引分别关联 Run、TEAM Orchestration、Task 和 MediaAsset；GC 在索引保持 `AVAILABLE`/`TRUNCATED` 时保护对象，过期 Worker 先撤销索引读取状态并请求对象回收。普通成员与 owner/admin 的 `USER_SAFE`/`ADMIN_DEBUG` 权限由 API 校验。V015 所有表/字段注释、幂等唯一键、对象保护、过期清理和 down 边界都通过 disposable MySQL 集成测试验证；生产回滚保留已产生的审计事件，down 只在 disposable database 移除索引和策略表。
+
 升级到 V007 前先停止新 Run claim 并排空 Worker；迁移会把既有 STARTING/RUNNING/CANCELLING Run 的 lease 写入新表。如果同一 Session 仍有多个活动 Run，Session 主键冲突会使迁移停止，必须先人工核对这些 Run，不能由迁移任意选一个继续。
 
 ## 显式预检和迁移
@@ -52,7 +54,7 @@ python -m pytest tests/integration/test_production_control_plane_migration.py \
   tests/integration/test_mysql_migration_runner.py -q
 ```
 
-测试覆盖 V003 正向/回滚、V004 资源中心、V005 Skill 文件包、V006 MCP/审批迁移、V007 Session lease、V008 模型连接/目录/测试迁移、V009 运行配置及历史回填、V011–V014 Agent 团队与 Worker Pool、外键与租户联合键、中文表/字段注释、重复迁移、checksum 变化和失败停止。V006/V007/V008/V009/V011–V014 down 脚本只在 disposable database 验证；生产回滚保留增量 schema。运行版本和最终 checksum 记录在 [`../验证记录.md`](../验证记录.md)。
+测试覆盖 V003 正向/回滚、V004 资源中心、V005 Skill 文件包、V006 MCP/审批迁移、V007 Session lease、V008 模型连接/目录/测试迁移、V009 运行配置及历史回填、V011–V015 Agent 团队、Worker Pool 与受控思考链、外键与租户联合键、中文表/字段注释、重复迁移、checksum 变化和失败停止。V006/V007/V008/V009/V011–V015 down 脚本只在 disposable database 验证；生产回滚保留增量 schema。运行版本和最终 checksum 记录在 [`../验证记录.md`](../验证记录.md)。
 
 ## 备份与回滚
 

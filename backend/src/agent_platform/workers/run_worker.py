@@ -86,9 +86,24 @@ class RunWorker:
         self.worker_heartbeat_interval_seconds = worker_heartbeat_interval_seconds
         self._last_worker_heartbeat = 0.0
         self._prefer_model_test = False
+        self._last_reasoning_retention = 0.0
+        reasoning_repository = getattr(control_plane, "reasoning_payload_repository", None)
+        self._reasoning_retention = None
+        if reasoning_repository is not None and callable(getattr(reasoning_repository, "list_expired", None)):
+            from agent_platform.infrastructure.reasoning_retention import ReasoningRetentionWorker
+
+            self._reasoning_retention = ReasoningRetentionWorker(
+                platform_id,
+                f"{worker_id}-reasoning-retention",
+                reasoning_repository,
+                object_store,
+                audit_recorder=getattr(getattr(control_plane, "catalog", None), "record_reasoning_debug_event", None),
+            )
 
     async def run_once(self) -> bool:
         """在 Run 与模型测试之间轮换领取，避免持续 Run 队列饿死测试任务。"""
+
+        await self._run_reasoning_retention_if_due()
 
         if self._prefer_model_test:
             self._prefer_model_test = False
@@ -186,6 +201,19 @@ class RunWorker:
             except asyncio.CancelledError:
                 pass
         return True
+
+    async def _run_reasoning_retention_if_due(self) -> None:
+        """复用 Run Worker 周期执行过期清理，不新增无主常驻进程。"""
+
+        worker = self._reasoning_retention
+        now = time.monotonic()
+        if worker is None or now - self._last_reasoning_retention < 60:
+            return
+        self._last_reasoning_retention = now
+        try:
+            await asyncio.to_thread(worker.run_once)
+        except Exception as error:  # noqa: BLE001 — 清理失败不影响 Run 领取。
+            logger.warning("思考链到期清理暂不可用 error_type=%s", type(error).__name__)
 
     async def _run_next_model_test(self) -> bool:
         repository = self.model_test_repository

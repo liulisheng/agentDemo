@@ -61,12 +61,13 @@ class _Connection:
     def __init__(self, cursor: _Cursor) -> None:
         self.query = cursor
         self.committed = False
+        self.isolation_levels: list[str | None] = []
 
     def cursor(self) -> _Cursor:
         return self.query
 
-    def start_transaction(self) -> None:
-        pass
+    def start_transaction(self, isolation_level: str | None = None) -> None:
+        self.isolation_levels.append(isolation_level)
 
     def commit(self) -> None:
         self.committed = True
@@ -97,6 +98,7 @@ def test_claim_selects_one_platform_run_with_skip_locked_and_fences_it() -> None
     )
     assert claim.worker_id == "run-worker-1"
     assert claim.fencing_token == 7
+    assert connection.isolation_levels == ["READ COMMITTED"]
     select = next(
         statement for statement, _ in cursor.statements
         if statement.lstrip().startswith("SELECT") and "state='QUEUED'" in statement
@@ -292,6 +294,7 @@ def test_claim_recovers_expired_starting_or_running_run_to_unknown_without_reque
     claim = repository.claim_next_queued_run("platform-1", "run-worker-2")
 
     assert claim is None
+    assert connection.isolation_levels == ["READ COMMITTED"]
     select = next(
         statement for statement, _ in cursor.statements
         if statement.lstrip().startswith("SELECT")

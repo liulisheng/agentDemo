@@ -8,6 +8,7 @@ from .route_modules import (
     deployments,
     engine_providers,
     model_management,
+    reasoning_debug,
     resource_center,
     runtime_defaults,
     skill_files,
@@ -27,5 +28,6 @@ for route_group in (
     conversations.router,
     teams.router,
     tool_approvals.router,
+    reasoning_debug.router,
 ):
     router.include_router(route_group)

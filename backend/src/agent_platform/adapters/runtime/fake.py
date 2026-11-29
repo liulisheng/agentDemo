@@ -68,6 +68,13 @@ class FakeRuntimeAdapter:
                 )
             )
             events.append(RuntimeEvent("reasoning_completed", "RUNTIME", {}))
+            events.append(
+                RuntimeEvent(
+                    "reasoning/message",
+                    "RUNTIME",
+                    {"text": f"正在分析任务：{request.prompt}"},
+                )
+            )
         status = RuntimeStatus.SUCCEEDED
         text = f"fake: {request.prompt}"
         if request.prompt.startswith("echo:") and "echo" not in request.allowed_tools:

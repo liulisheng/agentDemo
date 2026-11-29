@@ -253,6 +253,7 @@ export interface OrchestrationTaskSummary {
     worker_id: string | null
     fencing_token: number
     run_id: string | null
+    member_id?: string | null
     error_code: string | null
     worker_pool?: string | null
     trace_id?: string | null
@@ -1445,6 +1446,84 @@ export interface RunTrace {
 
 export async function getRunTrace(runId: string, fakeUser = DEFAULT_FAKE_USER): Promise<RunTrace> {
   return request(`/api/v1/runs/${encodeURIComponent(runId)}/trace`, fakeUser)
+}
+
+export type ReasoningPayloadStatus =
+  | 'DISABLED'
+  | 'CAPTURING'
+  | 'AVAILABLE'
+  | 'TRUNCATED'
+  | 'UNAVAILABLE'
+  | 'EXPIRED'
+  | 'DELETED'
+
+export interface ReasoningPolicy {
+  enabled: boolean
+  retention_days: number
+  max_bytes: number
+  redaction_version: string
+  encryption_enabled: boolean
+  can_view_reasoning: boolean
+  can_manage_reasoning: boolean
+}
+
+export interface ReasoningSegment {
+  sequence: number
+  event_type: string
+  text: string
+  created_at?: string | null
+}
+
+export interface ReasoningPayload {
+  run_id: string
+  payload_id: string
+  status: ReasoningPayloadStatus
+  view: 'USER_SAFE' | 'ADMIN_DEBUG'
+  engine_name?: string | null
+  redaction_version: string
+  size_bytes: number
+  truncated: boolean
+  retention_expires_at?: string | null
+  content: ReasoningSegment[]
+}
+
+export interface OrchestrationReasoningItem {
+  run_id: string
+  task_id?: string | null
+  role: string
+  member_id?: string | null
+  member_name: string
+  task_title?: string | null
+  reasoning_status: ReasoningPayloadStatus
+}
+
+export async function getReasoningPolicy(fakeUser = DEFAULT_FAKE_USER): Promise<ReasoningPolicy> {
+  return request('/api/v1/runtime-debug/reasoning-policy', fakeUser)
+}
+
+export async function updateReasoningPolicy(
+  input: Pick<ReasoningPolicy, 'enabled' | 'retention_days' | 'max_bytes' | 'redaction_version'>,
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<ReasoningPolicy> {
+  return request('/api/v1/runtime-debug/reasoning-policy', fakeUser, {
+    method: 'PUT',
+    body: jsonBody(input),
+  })
+}
+
+export async function getRunReasoning(runId: string, fakeUser = DEFAULT_FAKE_USER): Promise<ReasoningPayload> {
+  return request(`/api/v1/runs/${encodeURIComponent(runId)}/reasoning`, fakeUser)
+}
+
+export async function deleteRunReasoning(runId: string, fakeUser = DEFAULT_FAKE_USER): Promise<{ run_id: string; status: string }> {
+  return request(`/api/v1/runs/${encodeURIComponent(runId)}/reasoning`, fakeUser, { method: 'DELETE' })
+}
+
+export async function getOrchestrationReasoning(
+  orchestrationId: string,
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<{ orchestration_id: string; conversation_id: string; items: OrchestrationReasoningItem[] }> {
+  return request(`/api/v1/orchestrations/${encodeURIComponent(orchestrationId)}/reasoning`, fakeUser)
 }
 
 export interface ConversationApiSummary {

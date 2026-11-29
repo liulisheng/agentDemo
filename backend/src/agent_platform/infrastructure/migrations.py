@@ -130,6 +130,9 @@ V011_RUN_COLUMNS = frozenset({"orchestration_id", "task_id", "parent_run_id", "a
 V011_AGENT_BINDING_COLUMNS = frozenset({"team_member_id", "team_member_role", "capabilities_snapshot_json"})
 V014_SENTINEL_OBJECTS = frozenset({"runtime_worker_heartbeats"})
 V014_WORKER_HEARTBEAT_COLUMNS = frozenset({"worker_id", "engine_name", "status", "heartbeat_at"})
+V015_SENTINEL_OBJECTS = frozenset({"debug_reasoning_policies", "run_debug_reasoning_payloads"})
+V015_POLICY_COLUMNS = frozenset({"enabled", "retention_days", "max_bytes", "redaction_version"})
+V015_PAYLOAD_COLUMNS = frozenset({"run_id", "object_ref", "content_sha256", "status", "retention_expires_at"})
 V001_SENTINEL_OBJECTS = frozenset(
     {"schema_version", "platforms", "tenants", "users", "sessions", "runs", "audit_events"}
 )
@@ -429,6 +432,9 @@ class MigrationPreflight:
                     | V007_SENTINEL_OBJECTS
                     | V008_SENTINEL_OBJECTS
                     | V009_SENTINEL_OBJECTS
+                    | V011_SENTINEL_OBJECTS
+                    | V014_SENTINEL_OBJECTS
+                    | V015_SENTINEL_OBJECTS
                 )
                 or baseline.schema_columns.get("skill_versions", frozenset()).intersection(
                     V005_SKILL_COLUMNS
@@ -829,6 +835,55 @@ class MigrationPreflight:
                 current,
                 warnings=tuple(warnings),
                 errors=("partial_v014_schema:" + ",".join(missing),),
+            )
+
+        found_v015_objects = baseline.schema_objects.intersection(V015_SENTINEL_OBJECTS)
+        policy_columns = baseline.schema_columns.get("debug_reasoning_policies", frozenset())
+        payload_columns = baseline.schema_columns.get("run_debug_reasoning_payloads", frozenset())
+        found_v015_policy_columns = policy_columns.intersection(V015_POLICY_COLUMNS)
+        found_v015_payload_columns = payload_columns.intersection(V015_PAYLOAD_COLUMNS)
+        found_any_v015 = bool(found_v015_objects or found_v015_policy_columns or found_v015_payload_columns)
+        complete_v015 = (
+            found_v015_objects == V015_SENTINEL_OBJECTS
+            and found_v015_policy_columns == V015_POLICY_COLUMNS
+            and found_v015_payload_columns == V015_PAYLOAD_COLUMNS
+        )
+        if found_any_v015 and not complete_v015:
+            missing = sorted(V015_SENTINEL_OBJECTS.difference(found_v015_objects))
+            missing.extend(
+                "debug_reasoning_policies." + column
+                for column in sorted(V015_POLICY_COLUMNS.difference(found_v015_policy_columns))
+            )
+            missing.extend(
+                "run_debug_reasoning_payloads." + column
+                for column in sorted(V015_PAYLOAD_COLUMNS.difference(found_v015_payload_columns))
+            )
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                current,
+                errors=("partial_v015_schema:" + ",".join(missing),),
+            )
+        if complete_v015 and (current is None or current < 15):
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                current,
+                errors=("v015_objects_present_without_schema_version",),
+            )
+        if current is not None and current >= 15 and not complete_v015:
+            missing = sorted(V015_SENTINEL_OBJECTS.difference(found_v015_objects))
+            missing.extend(
+                "debug_reasoning_policies." + column
+                for column in sorted(V015_POLICY_COLUMNS.difference(found_v015_policy_columns))
+            )
+            missing.extend(
+                "run_debug_reasoning_payloads." + column
+                for column in sorted(V015_PAYLOAD_COLUMNS.difference(found_v015_payload_columns))
+            )
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                current,
+                warnings=tuple(warnings),
+                errors=("partial_v015_schema:" + ",".join(missing),),
             )
         if complete_v014 and (current is None or current < 14):
             return MigrationPreflightResult(

@@ -393,6 +393,23 @@ class ConversationService:
     def get_conversation(self, identity: IdentityContext, conversation_id: str) -> Conversation:
         return self._get_conversation(identity, conversation_id)
 
+    def get_conversation_id_for_run(self, identity: IdentityContext, run_id: str) -> str:
+        """从持久化仓储或 Fake 摘要恢复 Run 对话归属，随后仍须校验参与者。"""
+
+        if self.repository is not None:
+            return self.repository.get_conversation_id_for_run(identity, run_id)
+        for (platform_id, tenant_id, message_id), message in self._messages.items():
+            if (
+                platform_id == identity.platform_id
+                and tenant_id == identity.tenant_id
+                and message_id == run_id
+            ):
+                return message.conversation_id
+        for (platform_id, tenant_id, conversation_id, _employee_id), value in self._run_summaries.items():
+            if platform_id == identity.platform_id and tenant_id == identity.tenant_id and value[0] == run_id:
+                return conversation_id
+        raise DomainError("RESOURCE_NOT_FOUND", "Run 对话不存在", {"resource": "run_conversation"})
+
     def _get_message(self, identity: IdentityContext, message_id: str) -> Message:
         try:
             message = self._messages[(identity.platform_id, identity.tenant_id, message_id)]

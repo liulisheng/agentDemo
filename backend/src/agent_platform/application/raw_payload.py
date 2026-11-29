@@ -84,6 +84,7 @@ class LocalRawPayloadStore:
             if asset.retention_expires_at is not None
             else None,
             encrypted=asset.encryption_key_version is not None,
+            encryption_key_version=asset.encryption_key_version,
         )
 
     def read(self, identity: IdentityContext, object_ref: str) -> bytes:

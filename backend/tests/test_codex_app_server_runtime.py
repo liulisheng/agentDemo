@@ -15,8 +15,15 @@ from agent_platform.domain.common import DomainError
 from agent_platform.domain.deployment_runtime import RuntimeOptions
 from agent_platform.domain.execution import RuntimeStatus
 from agent_platform.domain.model_routes import ModelRouteSnapshot, SecretRef
+from agent_platform.domain.reasoning_debug import (
+    ReasoningCapture,
+    ReasoningPayloadStatus,
+    ReasoningPolicy,
+    ReasoningSegment,
+)
 from agent_platform.ports.runtime import (
     RuntimeEmployeeContext,
+    RuntimeEvent,
     RuntimeRequest,
     RuntimeToolDefinition,
 )
@@ -27,6 +34,7 @@ class _FakeAppServerConnection:
         self.requests: list[tuple[str, dict[str, object]]] = []
         self.notifications: list[tuple[str, dict[str, object]]] = []
         self.closed = False
+        self.events: tuple[RuntimeEvent, ...] = ()
 
     def request(
         self,
@@ -49,7 +57,7 @@ class _FakeAppServerConnection:
     def wait_for_turn(self, thread_id: str, turn_id: str, timeout_seconds: float):
         assert (thread_id, turn_id) == ("codex-thread-1", "codex-turn-1")
         assert timeout_seconds > 0
-        return "completed", "Codex answer", ()
+        return "completed", "Codex answer", self.events
 
     def close(self) -> None:
         self.closed = True
@@ -91,6 +99,26 @@ def _request(*, session_ref: str | None = None, tools=()) -> RuntimeRequest:
         model_route_snapshot=_route(),
         tool_definitions=tool_definitions,
     )
+
+
+def test_codex_final_answer_delta_is_not_misclassified_as_reasoning(tmp_path: Path) -> None:
+    connection = _FakeAppServerConnection()
+    connection.events = (RuntimeEvent("agent_message_delta", "RUNTIME", {"text": "Codex answer"}),)
+    adapter = CodexAppServerRuntimeAdapter(
+        command=("codex", "app-server", "--stdio"),
+        state_root=tmp_path,
+        secret_resolver=lambda reference: f"resolved:{reference.secret_id}",
+        connection_factory=lambda *_args: connection,
+    )
+
+    result = adapter.run(_request())
+    capture = ReasoningCapture(ReasoningPolicy(enabled=True))
+    for sequence, event in enumerate(result.events, start=1):
+        capture.append(ReasoningSegment(sequence, event.event_type, str(event.payload.get("text", ""))))
+
+    assert result.status is RuntimeStatus.SUCCEEDED
+    assert capture.finish().status is ReasoningPayloadStatus.UNAVAILABLE
+    adapter.close()
 
 
 def test_codex_app_server_pins_route_and_resumes_the_same_thread(tmp_path: Path) -> None:

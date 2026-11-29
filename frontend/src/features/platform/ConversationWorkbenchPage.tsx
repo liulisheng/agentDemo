@@ -9,6 +9,8 @@ import {
   createSession,
   getDigitalEmployee,
   getRun,
+  getRunReasoning,
+  getReasoningPolicy,
   getRunTrace,
   getToolApproval,
   listConversationMessages,
@@ -17,22 +19,27 @@ import {
   listDeployments,
   rejectToolApproval,
   submitConversationTurn,
+  deleteRunReasoning,
+  updateReasoningPolicy,
 } from '../../api/client'
 import type {
   ConversationApiSummary,
   ConversationMessage,
   RunDetails,
   RunTrace,
+  ReasoningPayload,
   ToolApprovalPreview,
 } from '../../api/client'
 import { useTenantContext } from '../management/TenantContext'
 import { DeploymentRuntimeConfigurationDialog } from './DeploymentRuntimeConfigurationDialog'
+import { ReasoningPolicyDialog } from './ReasoningPolicyDialog'
 import {
   ConversationWorkbench,
   type WorkbenchConversation,
   type WorkbenchRunStatus,
   type WorkbenchSnapshot,
   type WorkbenchTimelineEvent,
+  type WorkbenchReasoningPolicy,
 } from './ConversationWorkbench'
 import { TeamWorkbench } from './TeamWorkbench'
 
@@ -170,8 +177,8 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
     const status = traceStatusLabel(span.status)
     const createdAt = attributeText(span.attributes, 'created_at')
     const phaseExplanation: Record<string, { label: string; text: string; status: string }> = {
-      reasoning_started: { label: '思考中', text: '员工正在整理任务约束和执行计划。原始思考链不会展示。', status: '进行中' },
-      'reasoning/start': { label: '思考中', text: '员工正在整理任务约束和执行计划。原始思考链不会展示。', status: '进行中' },
+      reasoning_started: { label: '思考中', text: '员工正在整理任务约束和执行计划。可按权限查看脱敏思考链。', status: '进行中' },
+      'reasoning/start': { label: '思考中', text: '员工正在整理任务约束和执行计划。可按权限查看脱敏思考链。', status: '进行中' },
       reasoning_completed: { label: '思考完成', text: '推理阶段已完成，准备生成答复或调用工具。', status: '已完成' },
       'reasoning/end': { label: '思考完成', text: '推理阶段已完成，准备生成答复或调用工具。', status: '已完成' },
     }
@@ -183,6 +190,24 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
         label: phase.label,
         status: phase.status,
         text: phase.text,
+        detail: eventType,
+        createdAt,
+      }
+    }
+    const visibleSpanPhase: Record<string, { label: string; text: string }> = {
+      context: { label: '上下文准备', text: '已整理本次 Run 固定的员工指令、Skill 和可用工具权限摘要。' },
+      model: { label: '模型处理', text: '员工正在分析任务或生成答复。' },
+      approval: { label: '等待审批', text: '当前步骤需要授权确认后继续。' },
+      result: { label: '结果汇总', text: '本轮运行结果已整理并固定。' },
+    }
+    const visiblePhase = visibleSpanPhase[span.span_type]
+    if (visiblePhase) {
+      return {
+        id: `span-${span.id}`,
+        role: 'run',
+        label: visiblePhase.label,
+        status,
+        text: visiblePhase.text,
         detail: eventType,
         createdAt,
       }
@@ -336,10 +361,12 @@ export function ConversationWorkbenchPage() {
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [runIdOverrides, setRunIdOverrides] = useState<Record<string, string>>({})
+  const [reasoningRequestedRunId, setReasoningRequestedRunId] = useState<string | null>(null)
   const [cachedRunResults, setCachedRunResults] = useState<Record<string, CachedRunResult>>({})
   const [optimisticConversation, setOptimisticConversation] = useState<WorkbenchConversationContext | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [runtimeConfigOpen, setRuntimeConfigOpen] = useState(false)
+  const [reasoningPolicyOpen, setReasoningPolicyOpen] = useState(false)
   const [runtimeConfigNotice, setRuntimeConfigNotice] = useState<string | null>(null)
   const [workspaceMode, setWorkspaceMode] = useState<'single' | 'team'>('single')
   const previousFakeUser = useRef(fakeUser)
@@ -349,6 +376,10 @@ export function ConversationWorkbenchPage() {
   const employeesQuery = useQuery({
     queryKey: ['workbench-employees', fakeUser],
     queryFn: () => loadEmployeeOptions(fakeUser),
+  })
+  const reasoningPolicyQuery = useQuery({
+    queryKey: ['workbench-reasoning-policy', fakeUser],
+    queryFn: () => getReasoningPolicy(fakeUser),
   })
   const employeeOptions = employeesQuery.data ?? []
   const activeEmployeeId = selectedEmployeeId ?? employeeOptions[0]?.id ?? null
@@ -387,6 +418,10 @@ export function ConversationWorkbenchPage() {
     ? runIdOverrides[selectedConversation.id] ?? selectedConversation.runId
     : null
 
+  useEffect(() => {
+    setReasoningRequestedRunId(null)
+  }, [runId])
+
   const messagesQuery = useQuery({
     queryKey: ['workbench-messages', fakeUser, selectedConversation?.id],
     queryFn: () => listConversationMessages(selectedConversation?.id ?? '', fakeUser),
@@ -408,6 +443,17 @@ export function ConversationWorkbenchPage() {
     refetchInterval: (query) => {
       const status = query.state.data?.run.status.toUpperCase()
       return status && terminalRunStates.has(status) ? false : 3000
+    },
+  })
+  const reasoningQuery = useQuery<ReasoningPayload>({
+    queryKey: ['workbench-reasoning', fakeUser, runId],
+    queryFn: () => getRunReasoning(runId ?? '', fakeUser),
+    enabled: Boolean(runId) && reasoningRequestedRunId === runId,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      return status && ['AVAILABLE', 'TRUNCATED', 'EXPIRED', 'DELETED', 'UNAVAILABLE', 'DISABLED'].includes(status)
+        ? false
+        : 3000
     },
   })
   const approvalId = getApprovalId(traceQuery.data)
@@ -537,6 +583,23 @@ export function ConversationWorkbenchPage() {
     onError: (error) => setActionError(errorMessage(error) ?? '审批提交失败'),
   })
 
+  const deleteReasoningMutation = useMutation({
+    mutationFn: () => deleteRunReasoning(runId ?? '', fakeUser),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['workbench-reasoning', fakeUser, runId] })
+    },
+    onError: (error) => setActionError(errorMessage(error) ?? '删除思考链失败'),
+  })
+
+  const reasoningPolicyMutation = useMutation({
+    mutationFn: (input: Pick<WorkbenchReasoningPolicy, 'enabled' | 'retention_days' | 'max_bytes' | 'redaction_version'>) => updateReasoningPolicy(input, fakeUser),
+    onSuccess: async () => {
+      setReasoningPolicyOpen(false)
+      await queryClient.invalidateQueries({ queryKey: ['workbench-reasoning-policy', fakeUser] })
+    },
+    onError: (error) => setActionError(errorMessage(error) ?? '保存思考链策略失败'),
+  })
+
   const runStatus = normalizedStatus(runQuery.data?.status ?? selectedConversation?.runStatus)
   const workbenchConversations: WorkbenchConversation[] = conversationContexts.map((item) => ({
     id: item.id,
@@ -649,6 +712,20 @@ export function ConversationWorkbenchPage() {
       conversations={workbenchConversations}
       selectedConversationId={selectedConversationId}
       timeline={timeline}
+      reasoning={reasoningQuery.data ?? null}
+      reasoningLoading={reasoningQuery.isLoading || reasoningQuery.isFetching}
+      reasoningError={errorMessage(reasoningQuery.error)}
+      onOpenReasoning={() => { if (runId) setReasoningRequestedRunId(runId) }}
+      onCloseReasoning={() => setReasoningRequestedRunId(null)}
+      onRetryReasoning={() => {
+        if (runId) setReasoningRequestedRunId(runId)
+        void reasoningQuery.refetch()
+      }}
+      canManageReasoning={reasoningPolicyQuery.data?.can_manage_reasoning ?? false}
+      reasoningBusy={deleteReasoningMutation.isPending}
+      onDeleteReasoning={runId ? () => deleteReasoningMutation.mutateAsync() : undefined}
+      reasoningPolicy={reasoningPolicyQuery.data ?? null}
+      onOpenReasoningPolicy={reasoningPolicyQuery.data?.can_manage_reasoning ? () => setReasoningPolicyOpen(true) : undefined}
       snapshot={snapshot}
       approval={authorizedApproval && runStatus === 'AWAITING_APPROVAL' ? {
         toolName: approvalToolName ?? authorizedApproval.tool_id,
@@ -685,6 +762,13 @@ export function ConversationWorkbenchPage() {
         approvalMutation.mutate({ kind: 'approve', approvalId, previewSha256 })
       } : undefined}
       onReject={canApprove && approvalId ? () => approvalMutation.mutate({ kind: 'reject', approvalId }) : undefined}
+    />
+    <ReasoningPolicyDialog
+      open={reasoningPolicyOpen}
+      policy={reasoningPolicyQuery.data ?? null}
+      busy={reasoningPolicyMutation.isPending}
+      onClose={() => setReasoningPolicyOpen(false)}
+      onSave={(input) => reasoningPolicyMutation.mutateAsync(input)}
     />
     <DeploymentRuntimeConfigurationDialog
       open={runtimeConfigOpen}

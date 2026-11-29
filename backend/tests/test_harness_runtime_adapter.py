@@ -445,6 +445,35 @@ def test_harness_adapter_forwards_tool_call_events_with_a_tool_span_type() -> No
     assert result.events[0].payload["data"]["callId"] == "call-e2e"
 
 
+def test_harness_adapter_preserves_explicit_reasoning_event_type_for_capture() -> None:
+    class ReasoningHarness(FakeHarness):
+        def run(self, request, on_event=None):
+            if on_event is not None:
+                on_event(
+                    engine_core.HarnessEvent(
+                        event_type="reasoning/message",
+                        session_id="session-reasoning",
+                        run_id=request.run_id,
+                        payload={"data": {"text": "正在分析请求。", "secret_ref": "must-not-be-copied"}},
+                    )
+                )
+                on_event(
+                    engine_core.HarnessEvent(
+                        event_type="assistant/message",
+                        session_id="session-reasoning",
+                        run_id=request.run_id,
+                        payload={"data": {"text": "用户可见答复。"}},
+                    )
+                )
+            return type("Result", (), {"text": "用户可见答复。", "result_ref": "result"})()
+
+    adapter = HarnessRuntimeAdapter(lambda _engine_request, _runtime_request: ReasoningHarness(), engine_name="deepseek")
+    result = adapter.run(RuntimeRequest("run-reasoning", "session-reasoning", "分析请求", (), ()))
+
+    assert [event.event_type for event in result.events] == ["reasoning/message", "assistant/message"]
+    assert result.events[0].payload["data"]["text"] == "正在分析请求。"
+
+
 def test_harness_adapter_exposes_its_engine_name_for_runtime_reference() -> None:
     adapter = HarnessRuntimeAdapter(
         lambda _engine_request, _runtime_request: object(), engine_name="deepseek"
