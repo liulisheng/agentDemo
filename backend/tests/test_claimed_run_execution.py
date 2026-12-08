@@ -17,6 +17,7 @@ from agent_platform.domain.catalog import SkillType
 from agent_platform.domain.execution import RuntimeStatus, UsageRecord
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import ModelCatalogItem, ModelConnection, SecretRef
+from agent_platform.domain.reasoning_debug import ReasoningPolicy
 from agent_platform.ports.runtime import RuntimeEvent, RuntimeFailure, RuntimeResult
 from tests._runtime_config_helpers import configure_in_memory_deployment
 
@@ -61,6 +62,49 @@ def test_resolve_snapshot_uses_the_employee_version_fixed_when_run_was_queued() 
 
     assert resolved.system_prompt == "Run 入队时的系统指令"
     assert resolved.snapshot.employee_version == version_one.version
+    assert resolved.snapshot == queued_snapshot
+
+
+def test_resolve_snapshot_keeps_pinned_reasoning_policy_and_private_prompt() -> None:
+    """Team Router 的私有提示和思考链策略必须随快照恢复，不能因重建上下文被重置。"""
+
+    identity = IdentityContext("platform-1", "tenant-1", "admin-1", frozenset({"admin"}))
+    catalog = CatalogService(InMemoryCatalogRepository())
+    profile = catalog.create_profile(identity, "deepseek_harness")
+    skill = catalog.create_skill(
+        identity, "固定 Skill", SkillType.INSTRUCTION, "使用固定字段定义", []
+    )
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "数仓员工", "开发", "测试员工")
+    version = catalog.create_employee_version(
+        identity,
+        employee.employee_id,
+        "Router 系统指令",
+        [skill.skill_id],
+        [],
+        execution_profile_id=profile.profile_id,
+    )
+    published = catalog.publish_employee_version(
+        identity, employee.employee_id, version.version
+    )
+    deployment = catalog.deploy(identity, employee.employee_id, published.version)
+    deployment = configure_in_memory_deployment(catalog, identity, deployment)
+    resolver = AgentResolver(catalog)
+    queued_snapshot = replace(
+        resolver.resolve(identity, deployment).snapshot,
+        reasoning_policy=ReasoningPolicy(
+            enabled=True,
+            retention_days=10,
+            max_bytes=65536,
+            redaction_version="USER_SAFE_V1",
+        ),
+        reasoning_prompt_private=True,
+    )
+
+    resolved = resolver.resolve_snapshot(identity, queued_snapshot)
+
+    assert resolved.snapshot.reasoning_policy == queued_snapshot.reasoning_policy
+    assert resolved.snapshot.reasoning_prompt_private is True
     assert resolved.snapshot == queued_snapshot
 
 

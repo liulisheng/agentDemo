@@ -10,6 +10,7 @@ Router Run 的模型请求遇到 HTTP 503 时，工作台只显示 ROUTER_RUN_FA
 - 将安全诊断字段穿过 Harness Engine、RuntimeResult、Run Trace 和 Run.error_category；429/503 归类为 MODEL_PROVIDER_OVERLOADED。
 - 团队聊天给出中文过载原因及重试/更换模型建议；router_run_failed 事件只附安全类别、状态码和 provider code；无法分类的失败显示稳定通用错误。
 - 团队时间线的 Router 状态卡依据编排状态和任务数展示失败、规划中、等待确认或已生成计划。
+- Worker 按 RunSnapshot 重建 Router 上下文时保留已固定的思考链策略和私有提示标记，避免在模型请求前误判资源漂移。
 - 提供静态运维原型 docs/原型/模型服务错误诊断.html。
 
 ## Scope and Non-goals
@@ -42,6 +43,7 @@ Router Run 的模型请求遇到 HTTP 503 时，工作台只显示 ROUTER_RUN_FA
 
 - Harness Engine HTTP 透传捕获器和 DeepSeek Engine 结果。
 - 后端 RuntimeResult、ControlPlane Trace/Run 错误类别和 TeamTurn 失败摘要。
+- RunSnapshot 重建与思考链策略/私有提示固定边界。
 - 前端 TeamWorkbench Router 状态卡及对应组件测试。
 - 中文设计文档和独立 HTML 原型。
 - 无表结构变化；沿用 runs.error_category 和 platform_trace_spans.attributes。
@@ -53,4 +55,5 @@ Router Run 的模型请求遇到 HTTP 503 时，工作台只显示 ROUTER_RUN_FA
 - SDK 未提供 HTTP 状态、用户取消或其他未分类失败时不猜测 503，使用稳定通用运行时失败提示。
 - 原始响应正文、请求头、凭据和端点 URL 不进入聊天、Trace、日志和持久化字段。
 - Router Run 失败且无任务时，状态卡明确显示计划未生成；PLANNING、等待确认和已生成计划状态使用一致文案。
+- 启用思考链诊断的 Router Run 可从持久化 RunSnapshot 原样恢复推理策略与私有提示标记，并继续执行模型请求。
 - 原型与 React 使用同一字段文案、状态语义和视觉令牌。

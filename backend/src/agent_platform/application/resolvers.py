@@ -33,6 +33,7 @@ from agent_platform.domain.observability import (
     SkillFilePackageSnapshot,
     SkillFileSnapshotEntry,
 )
+from agent_platform.domain.reasoning_debug import ReasoningPolicy
 from agent_platform.domain.resource_center import (
     HubImportMode,
     HubResourceType,
@@ -442,6 +443,8 @@ class AgentResolver:
         runtime_options: RuntimeOptions | object = _CURRENT_RUNTIME_OPTIONS,
         model_route_snapshot_override: ModelRouteSnapshot | None | object = _CURRENT_MODEL_ROUTE,
         model_authorization_identity: IdentityContext | None = None,
+        reasoning_policy: ReasoningPolicy | None = None,
+        reasoning_prompt_private: bool = False,
     ) -> ResolvedAgent:
         version = deployment.employee_version
         deployment_config = None
@@ -975,6 +978,8 @@ class AgentResolver:
             runtime_profile_source=runtime_profile_source,
             runtime_model_route_source=runtime_model_route_source,
             runtime_options=runtime_options,
+            reasoning_policy=reasoning_policy or ReasoningPolicy.default(),
+            reasoning_prompt_private=reasoning_prompt_private,
             hub_resource_refs=tuple(unique_refs.values()),
             skill_file_packages=tuple(skill_file_packages),
         )
@@ -1026,6 +1031,8 @@ class AgentResolver:
             runtime_options=snapshot.runtime_options,
             model_route_snapshot_override=snapshot.model_route_snapshot,
             model_authorization_identity=authorization_identity,
+            reasoning_policy=snapshot.reasoning_policy,
+            reasoning_prompt_private=snapshot.reasoning_prompt_private,
         )
         if resolved.snapshot != snapshot:
             raise DomainError(

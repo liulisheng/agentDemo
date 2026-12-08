@@ -47,6 +47,7 @@ sequenceDiagram
 - harness-engine/src/harness_engine/model_error_proxy.py：固定目标的本机 HTTP/HTTPS 透传代理；拒绝任意目标、非授权路径和无效响应；响应结束后仅保留安全摘要。
 - harness-engine/src/harness_engine/core.py 与 engines/deepseek.py：EngineResult 增加 ProviderFailure；只在失败 Run 上附加代理捕获的诊断；关闭 Engine 时关闭代理。
 - backend/src/agent_platform/ports/runtime.py 与 adapters/runtime/harness.py：定义 RuntimeFailure，并把供应商状态映射成稳定类别。
+- backend/src/agent_platform/application/resolvers.py：按 RunSnapshot 重建 Router 上下文时原样传递固定思考链策略和私有提示标记；两项属于不可漂移的运行快照，不重新读取租户当前策略。
 - backend/src/agent_platform/application/control_plane.py：为 FAILED Run 设置稳定类别并把安全诊断写入 MODEL Trace 属性。
 - backend/src/agent_platform/application/team_turns.py：按 Run Trace 生成 Router 用户可见错误摘要。
 - frontend/src/features/platform/TeamWorkbench.tsx：按编排状态和任务数显示 Router 失败或计划状态。
@@ -95,6 +96,7 @@ sequenceDiagram
 - 对 429/503 不自动重试，避免无意重复模型调用或隐藏供应商限流。
 - 成功响应清除此前代理错误摘要，避免把先前失败误归因于后续 Run 失败。
 - 代理、SDK 或 Trace 诊断失败不得把原本成功的 Runtime Run 改为失败；没有诊断时使用 RUNTIME_EXECUTION_FAILED。
+- Team Router 在入队时固定 reasoning_policy 和 reasoning_prompt_private；Worker 重建快照时必须传入相同值。否则 Run 会在供应商请求前被误报 DEPENDENCY_VALIDATION_ERROR，无法进入本变更的模型错误诊断链路。
 - 请求/响应体过大、上游超时、无效 JSON、无效 error code 均只影响可显示诊断字段，不记录原始正文。
 
 ## 可观测性
@@ -119,7 +121,8 @@ Run 的 MODEL Trace span 包含 platform error_category、上游 HTTP 状态、p
 - 故障期间的直接诊断请求观察到 HTTP 503/server_is_overloaded；Harness SDK 原始结果只给 finish_reason=error，不能恢复 HTTP 状态。
 - 本地 provider 测试覆盖 503、429、其他 HTTP 错误、无效/敏感 code、chunked 请求、SSE、上游连接失败、跨主机重定向和代理关闭。
 - Engine、Runtime、ControlPlane、TeamTurn 的安全错误类别、Trace、事件和消息映射通过后端回归测试。
-- Harness 全量 190 passed/6 skipped；Backend 全量 494 passed/86 skipped；Frontend 全量 115 passed；TeamWorkbench 定向 19 passed；前端生产构建通过。
+- 后端回归测试覆盖启用思考链策略和私有提示标记的 RunSnapshot 原样恢复；修复后本机 Docker Router 可越过快照漂移校验。
+- Harness 全量 190 passed/6 skipped；Backend 全量 495 passed/86 skipped；Frontend 全量 115 passed；TeamWorkbench 定向 19 passed；前端生产构建通过。
 - Ruff、OpenSpec strict、HTML parser 和 git diff --check 通过；无数据库迁移。
 
 ### 未验证
@@ -134,6 +137,7 @@ Run 的 MODEL Trace span 包含 platform error_category、上游 HTTP 状态、p
 ```bash
 (cd harness-engine && python -m pytest tests/test_model_error_proxy.py tests/test_deepseek_engine.py -q)
 (cd backend && python -m pytest tests/test_harness_runtime_adapter.py tests/test_run_worker.py tests/test_team_turns.py -q)
+(cd backend && python -m pytest tests/test_claimed_run_execution.py -q)
 (cd frontend && npm test -- --run src/features/platform/TeamWorkbench.test.tsx)
 openspec validate provider-error-diagnostics --strict --no-interactive
 python -c 'from html.parser import HTMLParser; from pathlib import Path; HTMLParser().feed(Path("docs/原型/模型服务错误诊断.html").read_text()); print("HTML parser: OK")'

@@ -63,3 +63,13 @@
 
 - **WHEN** 编排为 PLANNING、AWAITING_PLAN_APPROVAL 或已进入执行状态
 - **THEN** 状态卡分别显示“正在生成计划”、“计划已生成，等待确认”或“计划已生成”
+
+### Requirement: 运行快照完整恢复
+
+Worker SHALL 按已持久化的 RunSnapshot 恢复 Agent 执行上下文，并保留入队时固定的思考链策略和私有提示标记；不得用租户当前策略或默认值替换快照值。
+
+#### Scenario: Router 启用思考链诊断
+
+- **WHEN** 团队 Router Run 入队时 reasoning_policy.enabled=true 且 reasoning_prompt_private=true
+- **THEN** Worker 重建快照后两项值保持不变，资源一致性校验通过并可以发起模型请求
+- **AND** Run 不得在供应商调用前误报 DEPENDENCY_VALIDATION_ERROR

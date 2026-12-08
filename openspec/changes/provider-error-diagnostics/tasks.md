@@ -21,6 +21,7 @@
 - [x] 3.2 在 RuntimeResult 加入校验过的 RuntimeFailure；ControlPlane 将类别写入现有 runs.error_category，把 HTTP 状态、provider code 和 request id 写入 MODEL Trace attributes，不新增 SQL 字段。
 - [x] 3.3 为 ControlPlane 编写内存仓储合同测试，确认错误类别/安全 Trace 字段可恢复，失败 SDK text 不保存；沿用现有 MySQL schema，无 migration。本次未单独启动 MySQL 做新字段校验，因为没有 schema 变化。
 - [x] 3.4 为 TeamTurnService 编写过载、其他 HTTP 错误和通用失败消息测试；router_run_failed 事件只保存安全类别、HTTP 状态和 provider code。
+- [x] 3.5 先编写启用思考链策略和私有提示标记的 RunSnapshot 重建回归测试；Worker 必须保留快照字段并避免误报 DEPENDENCY_VALIDATION_ERROR。
 
 ## 4. 团队工作台
 
@@ -30,6 +31,7 @@
 
 ## 5. 验证与交付
 
-- [x] 5.1 Harness 全量 190 passed/6 skipped；Backend 全量 494 passed/86 skipped；Frontend 全量 115 passed；TeamWorkbench 定向 19 passed；前端生产构建通过。
+- [x] 5.1 Harness 全量 190 passed/6 skipped；Backend 全量 495 passed/86 skipped；Frontend 全量 115 passed；TeamWorkbench 定向 19 passed；前端生产构建通过。
 - [x] 5.2 Harness/Backend Ruff、OpenSpec strict validation、HTML parser 和 git diff --check 均通过；原型无脚本，无需脚本语法检查。
 - [x] 5.3 最终 diff 确认无 migration、无错误正文/凭据持久化、无自动重试、无对外代理端口；完整前端构建有现有 chunk-size 提示。
+- [ ] 5.4 重建 API、Run Worker 和 Web 镜像后重新运行原始 28−9+6 团队任务，确认不再在模型请求前失败，并记录 503 诊断是否覆盖真实过载响应。
