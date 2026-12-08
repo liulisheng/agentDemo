@@ -221,3 +221,121 @@ def test_async_router_unknown_member_plan_becomes_failed_state_instead_of_api_er
     assert failed.status.value == "FAILED"
     assert repository.list_tasks(identity, planning.orchestration_id).items == ()
     assert repository.list_events(identity, planning.orchestration_id)[-1].event_type == "router_plan_failed"
+
+
+@pytest.mark.parametrize(
+    ("error_category", "trace_attributes", "expected_message"),
+    [
+        (
+            "MODEL_PROVIDER_OVERLOADED",
+            {
+                "error_category": "MODEL_PROVIDER_OVERLOADED",
+                "http_status": 503,
+                "provider_error_code": "server_is_overloaded",
+                "provider_request_id": "req-safe-123",
+                "response_body": "Authorization: Bearer must-not-display",
+            },
+            "Router Agent 执行失败：模型服务暂时繁忙（HTTP 503，server_is_overloaded）。请稍后重试或更换模型。",
+        ),
+        (
+            "MODEL_PROVIDER_ERROR",
+            {
+                "error_category": "MODEL_PROVIDER_ERROR",
+                "http_status": 500,
+                "provider_error_code": "upstream_internal_error",
+            },
+            "Router Agent 执行失败：模型服务请求失败（HTTP 500，upstream_internal_error）。请查看 Trace 后重试。",
+        ),
+        (
+            "RUNTIME_EXECUTION_FAILED",
+            {},
+            "Router Agent 执行失败（RUNTIME_EXECUTION_FAILED）。未收到可识别的模型服务状态，请查看 Trace 后重试。",
+        ),
+    ],
+)
+def test_router_run_failure_message_uses_safe_provider_diagnostics(
+    error_category: str,
+    trace_attributes: dict[str, object],
+    expected_message: str,
+) -> None:
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    teams = TeamService()
+    draft = teams.create_draft(identity, "错误诊断团队")
+    teams.add_member(
+        identity,
+        draft.team_id,
+        1,
+        TeamMember("router", "employee-router", 1, "deployment-router", TeamMemberRole.ROUTER, "deepseek_harness", capabilities=("reasoning",)),
+    )
+    teams.add_member(
+        identity,
+        draft.team_id,
+        1,
+        TeamMember("finalizer", "employee-finalizer", 1, "deployment-finalizer", TeamMemberRole.FINALIZER, "deepseek_harness", capabilities=("reasoning",)),
+    )
+    teams.publish(identity, draft.team_id, 1)
+    conversations = ConversationService()
+    created = TeamConversationService(conversations, teams).create_team_conversation(
+        identity, "库存计算", draft.team_id, 1, lambda _, member: f"session-{member.member_id}"
+    )
+    repository = InMemoryOrchestrationRepository()
+    orchestrations = OrchestrationService(repository, teams)
+    planning = orchestrations.create_planning(
+        identity, created.conversation.conversation_id, draft.team_id, 1, "failed-router-turn"
+    )
+    repository.append_event(
+        identity,
+        TaskEvent.new(
+            planning.orchestration_id,
+            "router_run_submitted",
+            payload={"router_run_id": "router-run-failed"},
+        ),
+    )
+    run_snapshot = RunSnapshot(
+        "employee-router", 1, (), (), "profile-1", engine_name="deepseek_harness"
+    )
+
+    class FailedControlPlane:
+        persistence = object()
+
+        def get_run(self, _identity, _run_id):
+            return RunRecord(
+                "router-run-failed",
+                "session-router",
+                identity.platform_id,
+                identity.tenant_id,
+                "trace-router",
+                "a" * 64,
+                run_snapshot,
+                RuntimeStatus.FAILED,
+                error_category=error_category,
+                worker_id="run-worker-1",
+            )
+
+        def get_trace(self, _identity, _run_id):
+            return SimpleNamespace(
+                spans=(SimpleNamespace(span_type="model", attributes=trace_attributes),)
+            )
+
+    service = TeamTurnService(
+        conversations,
+        teams,
+        orchestrations,
+        FailedControlPlane(),
+        SimpleNamespace(start_ready=lambda *_: ()),
+    )
+
+    service.reconcile_pending(identity, created.conversation.conversation_id)
+
+    failure_message = conversations.list_messages(
+        identity, created.conversation.conversation_id
+    )[-1]
+    assert failure_message.text == expected_message
+    assert "Bearer must-not-display" not in failure_message.text
+    assert "req-safe-123" not in failure_message.text
+    failure_event = repository.list_events(identity, planning.orchestration_id)[-1]
+    assert failure_event.event_type == "router_run_failed"
+    assert failure_event.payload.get("http_status") == trace_attributes.get("http_status")
+    assert failure_event.payload.get("provider_error_code") == trace_attributes.get("provider_error_code")
+    assert "response_body" not in failure_event.payload
+    assert "provider_request_id" not in failure_event.payload

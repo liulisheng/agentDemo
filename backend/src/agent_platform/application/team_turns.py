@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from threading import Lock
@@ -372,17 +373,28 @@ class TeamTurnService:
                 continue
             if run.status.value != "succeeded":
                 error_code = run.error_category or f"ROUTER_RUN_{run.status.value.upper()}"
+                diagnostics = self._router_failure_diagnostics(identity, run_id, error_code)
                 failed = self.orchestrations.fail_planning(identity, orchestration.orchestration_id, error_code)
                 self.conversations.ingest(
                     identity, conversation_id, router.employee_id,
-                    f"Router Agent 执行失败（{error_code}）。请检查成员运行配置后重试。",
+                    self._router_failure_message(error_code, diagnostics),
                     source=MessageSource.AGENT.value, session_id=binding.session_id,
                     message_id=self._stable_message_id(identity.platform_id, identity.tenant_id, conversation_id, f"router-failed:{run_id}"),
                     sender_name=binding.employee_name, team_member_id=router.member_id,
                 )
                 self.orchestrations.repository.append_event(
                     identity,
-                    TaskEvent.new(failed.orchestration_id, "router_run_failed", actor_type="WORKER", payload={"run_id": run_id, "worker_id": run.worker_id, "error_code": error_code}),
+                    TaskEvent.new(
+                        failed.orchestration_id,
+                        "router_run_failed",
+                        actor_type="WORKER",
+                        payload={
+                            "run_id": run_id,
+                            "worker_id": run.worker_id,
+                            "error_code": error_code,
+                            **diagnostics,
+                        },
+                    ),
                 )
                 continue
             try:
@@ -435,6 +447,53 @@ class TeamTurnService:
             )
             if completed.status.value == "READY":
                 self.task_executor.start_ready(identity, completed.orchestration_id)
+
+    def _router_failure_message(
+        self, error_code: str, diagnostics: Mapping[str, object]
+    ) -> str:
+        """只向团队消息展示稳定错误类别和 Trace 白名单中的供应商摘要。"""
+
+        detail_parts: list[str] = []
+        http_status = diagnostics.get("http_status")
+        if isinstance(http_status, int) and not isinstance(http_status, bool):
+            detail_parts.append(f"HTTP {http_status}")
+        provider_code = diagnostics.get("provider_error_code")
+        if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", provider_code):
+            detail_parts.append(provider_code)
+        detail = f"（{'，'.join(detail_parts)}）" if detail_parts else ""
+        if error_code == "MODEL_PROVIDER_OVERLOADED":
+            return f"Router Agent 执行失败：模型服务暂时繁忙{detail}。请稍后重试或更换模型。"
+        if error_code == "MODEL_PROVIDER_ERROR":
+            return f"Router Agent 执行失败：模型服务请求失败{detail}。请查看 Trace 后重试。"
+        if error_code == "RUNTIME_EXECUTION_FAILED":
+            return "Router Agent 执行失败（RUNTIME_EXECUTION_FAILED）。未收到可识别的模型服务状态，请查看 Trace 后重试。"
+        return f"Router Agent 执行失败（{error_code}）。请检查成员运行配置后重试。"
+
+    def _router_failure_diagnostics(
+        self, identity: IdentityContext, run_id: str, error_code: str
+    ) -> dict[str, object]:
+        """读取当前租户已授权 Run Trace 中与稳定错误类别匹配的安全字段。"""
+
+        get_trace = getattr(self.control_plane, "get_trace", None)
+        if not callable(get_trace):
+            return {}
+        try:
+            timeline = get_trace(identity, run_id)
+        except Exception:  # noqa: BLE001 - optional Trace lookup must not fail Router reconciliation
+            return {}
+        for span in reversed(tuple(getattr(timeline, "spans", ()) or ())):
+            attributes = getattr(span, "attributes", {})
+            if not isinstance(attributes, Mapping) or attributes.get("error_category") != error_code:
+                continue
+            diagnostics: dict[str, object] = {}
+            status = attributes.get("http_status")
+            if isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
+                diagnostics["http_status"] = status
+            provider_code = attributes.get("provider_error_code")
+            if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", provider_code):
+                diagnostics["provider_error_code"] = provider_code
+            return diagnostics
+        return {}
 
     @staticmethod
     def _router_prompt(text: str, members: Sequence[Mapping[str, object]], history: Sequence[object] = ()) -> str:

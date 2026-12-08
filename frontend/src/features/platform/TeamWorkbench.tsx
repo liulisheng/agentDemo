@@ -80,6 +80,20 @@ function statusLabel(status: string): string {
   return labels[status] ?? status
 }
 
+function routerStatusSummary(status: string | null | undefined, taskCount: number): string {
+  if (status === 'PLANNING') return 'Router 正在生成团队计划。'
+  if (status === 'FAILED') {
+    return taskCount === 0
+      ? 'Router 执行失败，任务计划未生成。'
+      : 'Router 计划已生成，但当前编排执行失败。'
+  }
+  if (status === 'AWAITING_PLAN_APPROVAL') return 'Router 已生成计划，等待确认。'
+  if (status && ['READY', 'RUNNING', 'PAUSED', 'SUCCEEDED', 'PARTIAL_FAILED'].includes(status)) {
+    return 'Router 已生成团队计划。'
+  }
+  return 'Router 状态暂不可用。'
+}
+
 function formatTime(value?: string | null): string {
   if (!value) return '—'
   const date = new Date(value)
@@ -108,6 +122,7 @@ function eventFields(event: OrchestrationEventSummary): Array<{ label: string; v
   const labels: Record<string, string> = {
     status: '状态', run_id: 'Run', member_id: '成员', worker_id: 'Worker',
     engine_name: '引擎', worker_pool: 'Worker Pool', error_code: '错误',
+    http_status: 'HTTP 状态', provider_error_code: '服务错误码',
     task_count: '任务数', plan_revision: '计划版本', source: '来源',
   }
   return Object.entries(payload)
@@ -759,9 +774,10 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
             {messageItems.map((message) => {
               const routerMessage = message.source === 'agent' && members.some((member) => member.role === 'ROUTER' && (member.member_id === message.team_member_id || member.employee_id === message.sender_id))
               const senderName = message.source === 'user' ? '你' : employees.find((employee) => employee.id === message.sender_id)?.name ?? members.find((member) => member.member_id === message.team_member_id)?.employee_id ?? message.sender_name ?? '团队成员'
-              return <article key={message.id} className={`event ${message.source === 'user' ? 'user' : routerMessage ? 'router' : 'task'}`}><span className="marker" aria-hidden="true" /><div><div className="event-meta"><span className="event-label">{senderName}</span><time>{messageTime(message)}</time></div><p>{message.text}</p>{routerMessage && orchestrationId && <div className="event-actions"><button type="button" onClick={() => setDialog('plan')}>查看任务计划</button>{canOperate && <button type="button" disabled={status === 'PLANNING'} onClick={() => void replanCurrentOrchestration()}>重新规划</button>}</div>}</div></article>
+              const routerFailure = routerMessage && /^(Router Agent 执行失败|Router 计划校验失败)/.test(message.text)
+              return <article key={message.id} className={`event ${message.source === 'user' ? 'user' : routerMessage ? 'router' : 'task'}`}><span className="marker" aria-hidden="true" /><div><div className="event-meta"><span className="event-label">{senderName}</span><time>{messageTime(message)}</time></div>{routerFailure ? <div className="team-prototype-state error" role="alert">{message.text}</div> : <p>{message.text}</p>}{routerMessage && orchestrationId && <div className="event-actions"><button type="button" onClick={() => setDialog('plan')}>查看任务计划</button>{canOperate && <button type="button" disabled={status === 'PLANNING'} onClick={() => void replanCurrentOrchestration()}>重新规划</button>}</div>}</div></article>
             })}
-            {routerReasoning && <article className="event router"><span className="marker" aria-hidden="true" /><div><div className="event-meta"><span className="event-label">Router Agent · 任务拆解</span><time>{formatTime(activeOrchestration?.created_at as string | undefined)}</time></div><p>Router 已生成或正在生成当前团队计划。</p><span className="event-status">{statusLabel(routerReasoning.reasoning_status)}</span><div className="event-actions"><button type="button" onClick={() => { setSelectedReasoningRunId(routerReasoning.run_id); setConfirmingReasoningDelete(false); setDialog('reasoning') }}>查看 Router 思考链</button></div></div></article>}
+            {routerReasoning && <article className="event router"><span className="marker" aria-hidden="true" /><div><div className="event-meta"><span className="event-label">Router Agent · 任务拆解</span><time>{formatTime(activeOrchestration?.created_at as string | undefined)}</time></div><p>{routerStatusSummary(status, orchestrationTasks.length)}</p><span className="event-status">{statusLabel(routerReasoning.reasoning_status)}</span><div className="event-actions"><button type="button" onClick={() => { setSelectedReasoningRunId(routerReasoning.run_id); setConfirmingReasoningDelete(false); setDialog('reasoning') }}>查看 Router 思考链</button></div></div></article>}
             {orchestrationTasks.map((task) => {
               const assignedMember = members.find((member) => member.member_id === task.latest_attempt?.member_id || member.member_id === task.assigned_member_id)
               const memberEmployee = employees.find((employee) => employee.id === assignedMember?.employee_id)

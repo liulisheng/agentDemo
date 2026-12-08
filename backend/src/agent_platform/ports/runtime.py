@@ -227,6 +227,30 @@ class RuntimeEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class RuntimeFailure:
+    """Run 失败的稳定类别和可安全展示的模型 HTTP 摘要。"""
+
+    category: str
+    http_status: int | None = None
+    provider_error_code: str | None = None
+    provider_request_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", self.category) is None:
+            raise ValueError("runtime failure category must be a stable uppercase code")
+        if self.http_status is not None and not 400 <= self.http_status <= 599:
+            raise ValueError("runtime failure HTTP status must be between 400 and 599")
+        if self.provider_error_code is not None and re.fullmatch(
+            r"[A-Za-z0-9_.-]{1,64}", self.provider_error_code
+        ) is None:
+            raise ValueError("provider error code contains unsupported characters")
+        if self.provider_request_id is not None and re.fullmatch(
+            r"[A-Za-z0-9_.:-]{1,128}", self.provider_request_id
+        ) is None:
+            raise ValueError("provider request id contains unsupported characters")
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeResult:
     """与引擎无关的执行结果和 opaque 引用。"""
 
@@ -239,6 +263,7 @@ class RuntimeResult:
     capabilities: RuntimeCapabilities = field(default_factory=RuntimeCapabilities)
     runtime_thread_ref: str | None = None
     runtime_workspace_ref: str | None = None
+    failure: RuntimeFailure | None = None
 
 
 class RuntimeAdapter(Protocol):

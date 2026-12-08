@@ -1841,9 +1841,14 @@ class ControlPlaneService:
             raise
         session.runtime_session_ref = result.runtime_session_ref
         run.status = result.status
-        run.result_text = result.text
-        if self.object_store is not None and result.text:
-            result_bytes = result.text.encode("utf-8")
+        # 失败 Runtime 的 text 可能是供应商诊断正文；错误只走稳定类别和 Trace 白名单。
+        run.result_text = (
+            ""
+            if result.status in {RuntimeStatus.FAILED, RuntimeStatus.UNKNOWN}
+            else result.text
+        )
+        if self.object_store is not None and run.result_text:
+            result_bytes = run.result_text.encode("utf-8")
             upload = self.object_store.create_upload_intent(
                 UploadRequest(
                     platform_id=identity.platform_id,
@@ -1862,13 +1867,18 @@ class ControlPlaneService:
             runtime_session_ref=result.runtime_session_ref,
             runtime_result_ref=result.runtime_result_ref,
         )
-        run.error_category = next(
+        tool_error_category = next(
             (
                 str(event.payload["error_category"])
                 for event in result.events
                 if event.event_type == "tool_denied" and "error_category" in event.payload
             ),
             None,
+        )
+        run.error_category = (
+            (result.failure.category if result.failure is not None else None)
+            or tool_error_category
+            or ("RUNTIME_EXECUTION_FAILED" if result.status is RuntimeStatus.FAILED else None)
         )
         for event in result.events:
             self._event_to_span(session.trace_id, run, event)
@@ -1893,6 +1903,29 @@ class ControlPlaneService:
             model_attributes["model_alias"] = snapshot.model_alias
         elif engine_name == "fake":
             model_attributes["model_alias"] = "fake-model"
+        if result.failure is not None:
+            model_attributes.update(
+                {
+                    "error_category": result.failure.category,
+                    **(
+                        {"http_status": result.failure.http_status}
+                        if result.failure.http_status is not None
+                        else {}
+                    ),
+                    **(
+                        {"provider_error_code": result.failure.provider_error_code}
+                        if result.failure.provider_error_code is not None
+                        else {}
+                    ),
+                    **(
+                        {"provider_request_id": result.failure.provider_request_id}
+                        if result.failure.provider_request_id is not None
+                        else {}
+                    ),
+                }
+            )
+        elif run.error_category is not None:
+            model_attributes["error_category"] = run.error_category
         self._append_span(
             session.trace_id,
             run_id=run.run_id,
@@ -1907,7 +1940,7 @@ class ControlPlaneService:
             span_type=SpanType.RESULT,
             status=result.status.value,
             parent_span_id=run.span_id,
-            attributes={"result_digest": hashlib.sha256(result.text.encode()).hexdigest()},
+            attributes={"result_digest": hashlib.sha256(run.result_text.encode()).hexdigest()},
         )
         self._usage[run.run_id] = result.usage
 

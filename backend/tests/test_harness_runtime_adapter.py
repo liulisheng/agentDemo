@@ -9,6 +9,7 @@ from agent_platform.domain.model_routes import ModelRouteSnapshot, SecretRef
 from agent_platform.domain.observability import SkillFilePackageSnapshot, SkillFileSnapshotEntry
 from agent_platform.ports.runtime import (
     RuntimeEmployeeContext,
+    RuntimeFailure,
     RuntimeRequest,
     RuntimeSkillFile,
     RuntimeToolDefinition,
@@ -285,6 +286,80 @@ def test_harness_adapter_normalizes_upstream_usage_and_request_id() -> None:
     assert result.usage.provider_request_id == "req-provider-123"
     assert result.usage.pricing_version == "unpriced-v1"
     assert "must-not-escape" not in repr(result.usage)
+
+
+@pytest.mark.parametrize(
+    ("http_status", "expected_category"),
+    [
+        (429, "MODEL_PROVIDER_OVERLOADED"),
+        (503, "MODEL_PROVIDER_OVERLOADED"),
+        (401, "MODEL_PROVIDER_ERROR"),
+        (500, "MODEL_PROVIDER_ERROR"),
+    ],
+)
+def test_harness_adapter_maps_provider_http_failure_to_safe_runtime_failure(
+    http_status: int, expected_category: str
+) -> None:
+    class ProviderFailedHarness(FakeHarness):
+        def run(self, request, on_event=None):
+            self.last_request = request
+            return type(
+                "FailedResult",
+                (),
+                {
+                    "text": "",
+                    "finish_reason": "error",
+                    "status": "failed",
+                    "provider_failure": engine_core.ProviderFailure(
+                        http_status,
+                        "server_is_overloaded",
+                        "req-safe-123",
+                    ),
+                },
+            )()
+
+    adapter = HarnessRuntimeAdapter(
+        lambda _engine_request, _runtime_request: ProviderFailedHarness(),
+        engine_name="deepseek",
+    )
+
+    result = adapter.run(
+        RuntimeRequest(
+            run_id="provider-overload-run",
+            session_ref=None,
+            prompt="Reply READY",
+            skill_instructions=(),
+            allowed_tools=(),
+        )
+    )
+
+    assert result.status.value == "failed"
+    assert result.failure == RuntimeFailure(
+        expected_category, http_status, "server_is_overloaded", "req-safe-123"
+    )
+
+
+def test_harness_adapter_uses_generic_category_without_provider_http_status() -> None:
+    class UnclassifiedFailedHarness(FakeHarness):
+        def run(self, request, on_event=None):
+            self.last_request = request
+            return type("FailedResult", (), {"text": "", "status": "failed"})()
+
+    adapter = HarnessRuntimeAdapter(
+        lambda _engine_request, _runtime_request: UnclassifiedFailedHarness(),
+        engine_name="deepseek",
+    )
+    result = adapter.run(
+        RuntimeRequest(
+            run_id="generic-runtime-failure-run",
+            session_ref=None,
+            prompt="Reply READY",
+            skill_instructions=(),
+            allowed_tools=(),
+        )
+    )
+
+    assert result.failure == RuntimeFailure("RUNTIME_EXECUTION_FAILED")
 
 
 def test_harness_adapter_uses_fallback_result_ref_when_sdk_omits_one() -> None:

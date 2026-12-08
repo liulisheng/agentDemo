@@ -12,11 +12,14 @@ import pytest
 from harness_engine.core import (
     EmployeeContext,
     EngineCapabilities,
+    EngineModelConfig,
     EngineNotStartedError,
     EngineRequest,
     EngineToolDefinition,
     HarnessEvent,
+    ProviderFailure,
 )
+from harness_engine.engines import deepseek as deepseek_module
 from harness_engine.engines.deepseek import DeepSeekHarnessEngine
 from harness_engine.mcp_proxy import McpProxyConfig, McpProxyLaunch
 
@@ -116,6 +119,84 @@ def test_deepseek_engine_normalizes_openai_stop_reason_to_success(monkeypatch, t
     assert result.finish_reason == "stop"
     assert result.text == "sdk: hello"
     engine.close()
+
+
+def test_deepseek_engine_returns_safe_provider_failure_metadata(monkeypatch, tmp_path):
+    class FailedHarness(FakeHarness):
+        def run(self, prompt: str, *, session_id: str | None = None):
+            return SimpleNamespace(
+                final_response="private provider diagnostic: Bearer secret",
+                finish_reason="error",
+                events=[],
+            )
+
+    class FakeCaptureProxy:
+        instances: ClassVar[list[object]] = []
+
+        def __init__(self, upstream_endpoint: str, *, timeout_seconds: float = 300) -> None:
+            self.upstream_endpoint = upstream_endpoint
+            self.timeout_seconds = timeout_seconds
+            self.endpoint = "http://127.0.0.1:49123/__model_error_capture__/token/v1"
+            self.failure = ProviderFailure(503, "server_is_overloaded", "req-safe-123")
+            self.closed = False
+            self.instances.append(self)
+
+        def reset_failure(self) -> None:
+            self.failure = ProviderFailure(503, "server_is_overloaded", "req-safe-123")
+
+        def close(self) -> None:
+            self.closed = True
+
+    FailedHarness.instances.clear()
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "deepseek_harness",
+        SimpleNamespace(DeepSeekHarness=FailedHarness),
+    )
+    monkeypatch.setattr(deepseek_module, "ModelErrorCaptureProxy", FakeCaptureProxy)
+    route = EngineModelConfig(
+        tenant_id="tenant-a",
+        route_id="route-1",
+        route_version=1,
+        connection_id="connection-1",
+        connection_version=1,
+        provider_kind="openai-compatible",
+        model_id="test-model",
+        protocol="openai-chat-completions",
+        endpoint="https://model.example/v1",
+    )
+    employee = EmployeeContext(
+        employee_id="employee-1",
+        employee_version=1,
+        system_prompt="回答用户任务。",
+    )
+    engine = DeepSeekHarnessEngine(
+        dsh_home=tmp_path / "dsh-home",
+        provider="openai-compatible",
+        model_config=route,
+        employee_context=employee,
+        env={"AGENT_PLATFORM_MODEL_API_KEY": "test-provider-secret"},
+    )
+
+    patch_path = Path(FailedHarness.instances[0].kwargs["patches"][0])
+    patch_text = patch_path.read_text(encoding="utf-8")
+    engine.start()
+    result = engine.run(
+        EngineRequest(
+            prompt="只回答 25",
+            session_id="provider-error-session",
+            employee_context=employee,
+        )
+    )
+
+    assert result.status.value == "failed"
+    assert result.text == ""
+    assert result.provider_failure == ProviderFailure(503, "server_is_overloaded", "req-safe-123")
+    assert "127.0.0.1:49123" in patch_text
+    assert "model.example" not in patch_text
+    assert "test-provider-secret" not in patch_text
+    engine.close()
+    assert FakeCaptureProxy.instances[0].closed is True
 
 
 def test_deepseek_engine_accepts_explicit_dsh_bin_from_environment(monkeypatch, tmp_path):
@@ -659,7 +740,8 @@ def test_deepseek_for_run_request_uses_pinned_provider_config_and_env_credential
     assert child_environment["AGENT_PLATFORM_MODEL_API_KEY"] == "provider-key-test"
     assert "legacy-local-config-key" not in child_environment.values()
     assert "AGENT_PLATFORM_MODEL_API_KEY" not in harness.kwargs["env"]
-    assert "host.docker.internal:63072/v1" in patch_text
+    assert "host.docker.internal:63072/v1" not in patch_text
+    assert "127.0.0.1" in patch_text
     assert "local-model-a" in patch_text
     assert "temperature" in patch_text
     assert "provider-key-test" not in patch_text

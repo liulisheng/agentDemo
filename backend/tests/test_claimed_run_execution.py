@@ -14,9 +14,10 @@ from agent_platform.application.engine_providers import (
 from agent_platform.application.model_routes import ModelRouteService
 from agent_platform.application.resolvers import AgentResolver
 from agent_platform.domain.catalog import SkillType
-from agent_platform.domain.execution import RuntimeStatus
+from agent_platform.domain.execution import RuntimeStatus, UsageRecord
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import ModelCatalogItem, ModelConnection, SecretRef
+from agent_platform.ports.runtime import RuntimeEvent, RuntimeFailure, RuntimeResult
 from tests._runtime_config_helpers import configure_in_memory_deployment
 
 
@@ -223,6 +224,82 @@ def test_control_plane_executes_preclaimed_run_with_its_frozen_snapshot() -> Non
     assert completed.status is RuntimeStatus.SUCCEEDED
     assert persistence.completed is not None
     assert persistence.completed[1] == 11
+
+
+def test_control_plane_persists_safe_provider_failure_category_and_trace() -> None:
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    catalog = CatalogService(InMemoryCatalogRepository())
+    profile = catalog.create_profile(identity, "fake", "fake-model")
+    skill = catalog.create_skill(
+        identity, "诊断 Skill", SkillType.INSTRUCTION, "回答当前用户问题。", []
+    )
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "诊断员工", "分析", "验证供应商错误摘要")
+    version = catalog.create_employee_version(
+        identity,
+        employee.employee_id,
+        "只回答当前计算问题。",
+        [skill.skill_id],
+        [],
+        execution_profile_id=profile.profile_id,
+    )
+    published = catalog.publish_employee_version(identity, employee.employee_id, version.version)
+    deployment = configure_in_memory_deployment(
+        catalog, identity, catalog.deploy(identity, employee.employee_id, published.version)
+    )
+
+    class ProviderFailedRuntime(FakeRuntimeAdapter):
+        def run(self, request):
+            return RuntimeResult(
+                text="private provider diagnostic: Bearer must-not-persist",
+                status=RuntimeStatus.FAILED,
+                runtime_session_ref=request.session_ref or "provider-session",
+                runtime_result_ref="provider-error-result",
+                usage=UsageRecord(4, 0, 4),
+                events=(RuntimeEvent("run_finished", "RESULT", {"status": "failed"}),),
+                capabilities=self.capabilities,
+                failure=RuntimeFailure(
+                    "MODEL_PROVIDER_OVERLOADED",
+                    503,
+                    "server_is_overloaded",
+                    "req-safe-123",
+                ),
+            )
+
+    persistence = _ClaimedRunPersistence()
+    runtime = ProviderFailedRuntime()
+    service = ControlPlaneService(catalog, runtime, persistence=persistence)
+    session = service.create_session(identity, deployment.deployment_id)
+    queued = service.prepare_conversation_turn(
+        identity, session.session_id, "conversation-provider-error", "只回答 25"
+    )
+    persistence.current_run = replace(queued, status=RuntimeStatus.RUNNING)
+    worker = IdentityContext(
+        identity.platform_id,
+        identity.tenant_id,
+        "run-worker-provider-error",
+        frozenset(),
+        auth_source="worker",
+    )
+
+    completed = service.execute_claimed_run(
+        worker,
+        replace(queued, status=RuntimeStatus.RUNNING),
+        session,
+        "只回答 25",
+        worker_id="run-worker-provider-error",
+        fencing_token=31,
+    )
+
+    assert completed.status is RuntimeStatus.FAILED
+    assert completed.error_category == "MODEL_PROVIDER_OVERLOADED"
+    assert completed.result_text == ""
+    assert persistence.completed is not None
+    model_span = next(span for span in persistence.completed[2] if span.span_type.value == "model")
+    assert model_span.attributes["http_status"] == 503
+    assert model_span.attributes["provider_error_code"] == "server_is_overloaded"
+    assert model_span.attributes["provider_request_id"] == "req-safe-123"
+    assert "authorization" not in repr(model_span.attributes).lower()
 
 
 def test_claimed_run_cancelled_before_runtime_call_completes_without_invoking_engine() -> None:

@@ -302,7 +302,9 @@ def test_deepseek_runtime_resolves_pinned_tenant_model_secret_inside_worker(
     assert harness.kwargs["model"] == "local-model-a"
     assert harness.child_environment["AGENT_PLATFORM_MODEL_API_KEY"] == "tenant-model-key-test"
     assert harness.patch_texts
-    assert "host.docker.internal:63072/v1" in harness.patch_texts[0]
+    assert "127.0.0.1:" in harness.patch_texts[0]
+    assert "/__model_error_capture__/" in harness.patch_texts[0]
+    assert "host.docker.internal" not in harness.patch_texts[0]
     assert "local-model-a" in harness.patch_texts[0]
     assert "tenant-model-key-test" not in harness.patch_texts[0]
     assert "tenant-model-key-test" not in repr(snapshot)

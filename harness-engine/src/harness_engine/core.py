@@ -322,6 +322,27 @@ class EngineRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderFailure:
+    """仅保留供应商失败的安全状态元数据，不包含响应正文或请求头。"""
+
+    http_status: int
+    provider_error_code: str | None = None
+    provider_request_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not 400 <= self.http_status <= 599:
+            raise ValueError("provider failure HTTP status must be between 400 and 599")
+        if self.provider_error_code is not None and re.fullmatch(
+            r"[A-Za-z0-9_.-]{1,64}", self.provider_error_code
+        ) is None:
+            raise ValueError("provider error code contains unsupported characters")
+        if self.provider_request_id is not None and re.fullmatch(
+            r"[A-Za-z0-9_.:-]{1,128}", self.provider_request_id
+        ) is None:
+            raise ValueError("provider request id contains unsupported characters")
+
+
+@dataclass(frozen=True, slots=True)
 class EngineResult:
     text: str
     finish_reason: str
@@ -333,6 +354,7 @@ class EngineResult:
     result_ref: str | None = None
     usage: Mapping[str, object] | None = None
     provider_request_id: str | None = None
+    provider_failure: ProviderFailure | None = None
 
     def __post_init__(self) -> None:
         if self.result_ref is not None and not self.result_ref.strip():

@@ -39,6 +39,7 @@ from ..core import (
 )
 from ..mcp_proxy import McpProxyLaunch, schema_sha256
 from ..mcp_server import stdio_command
+from ..model_error_proxy import ModelErrorCaptureProxy
 
 DEFAULT_MODEL = "deepseek-v4-flash"
 DEFAULT_PROFILE = "sdk-minimal"
@@ -700,7 +701,31 @@ class DeepSeekHarnessEngine(LifecycleEngine):
             harness_kwargs["shutdown_timeout_seconds"] = shutdown_timeout_seconds
 
         super().__init__()
-        self._harness = DeepSeekHarness(**harness_kwargs)
+        self._provider_error_capture_proxy: ModelErrorCaptureProxy | None = None
+        if model_config is not None and provider_patch is not None:
+            capture_proxy = ModelErrorCaptureProxy(
+                model_config.endpoint,
+                timeout_seconds=(
+                    request_timeout_seconds
+                    if request_timeout_seconds is not None
+                    else 300
+                ),
+            )
+            try:
+                settings["base_url"] = capture_proxy.endpoint
+                _write_provider_patch(
+                    run_config_root,
+                    settings,
+                    api_key_available=bool(resolved_env.get(resolved_api_key_env)),
+                )
+                self._harness = DeepSeekHarness(**harness_kwargs)
+            except BaseException:
+                capture_proxy.close()
+                self._run_config_directory.cleanup()
+                raise
+            self._provider_error_capture_proxy = capture_proxy
+        else:
+            self._harness = DeepSeekHarness(**harness_kwargs)
         self._sessions: dict[str, Any] = {}
         self._employee_context = employee_context
         self._tool_definitions = definitions
@@ -794,12 +819,30 @@ class DeepSeekHarnessEngine(LifecycleEngine):
         run_id = request.run_id or f"deepseek-run-{uuid4().hex}"
         with self._run_lock:
             self._active_runs[session_id] = run_id
+        if self._provider_error_capture_proxy is not None:
+            self._provider_error_capture_proxy.reset_failure()
         try:
             result = sdk_session.run(request.prompt)
         except Exception:
             with self._run_lock:
                 cancelled = session_id in self._cancel_requested
             if not cancelled:
+                provider_failure = (
+                    self._provider_error_capture_proxy.failure
+                    if self._provider_error_capture_proxy is not None
+                    else None
+                )
+                if provider_failure is not None:
+                    return EngineResult(
+                        text="",
+                        finish_reason="error",
+                        completed_at=datetime.now(UTC),
+                        capabilities=self.capabilities,
+                        run_id=run_id,
+                        session=SessionRef(session_id=session_id, engine_name="deepseek"),
+                        status=RunStatus.FAILED,
+                        provider_failure=provider_failure,
+                    )
                 raise
             return EngineResult(
                 text="",
@@ -834,6 +877,14 @@ class DeepSeekHarnessEngine(LifecycleEngine):
             status = RunStatus.UNKNOWN
         else:
             status = RunStatus.FAILED
+        provider_failure = (
+            self._provider_error_capture_proxy.failure
+            if status is RunStatus.FAILED and self._provider_error_capture_proxy is not None
+            else None
+        )
+        if status is not RunStatus.SUCCEEDED:
+            # SDK 的失败诊断可能含原始供应商正文；只透传结构化安全错误摘要。
+            final_response = ""
         run_id = str(
             getattr(result, "run_id", None)
             or run_id
@@ -858,6 +909,7 @@ class DeepSeekHarnessEngine(LifecycleEngine):
             status=status,
             usage=_usage_mapping(getattr(result, "usage", None)),
             provider_request_id=_provider_request_id(result),
+            provider_failure=provider_failure,
         )
 
     def cancel(self, session_id: str) -> CancelResult:
@@ -882,14 +934,18 @@ class DeepSeekHarnessEngine(LifecycleEngine):
         try:
             self._harness.close()
         finally:
-            sdk_config = getattr(self._harness, "config", None)
-            sdk_environment = getattr(sdk_config, "env", None)
-            clear_environment = getattr(sdk_environment, "clear", None)
-            if callable(clear_environment):
-                clear_environment()
-            self._sessions.clear()
-            self._closed = True
-            self._run_config_directory.cleanup()
+            try:
+                if self._provider_error_capture_proxy is not None:
+                    self._provider_error_capture_proxy.close()
+            finally:
+                sdk_config = getattr(self._harness, "config", None)
+                sdk_environment = getattr(sdk_config, "env", None)
+                clear_environment = getattr(sdk_environment, "clear", None)
+                if callable(clear_environment):
+                    clear_environment()
+                self._sessions.clear()
+                self._closed = True
+                self._run_config_directory.cleanup()
 
     def __enter__(self) -> Self:
         self.start()

@@ -221,7 +221,87 @@ test('shows Router planning as queued and blocks another team turn until the Wor
 
   expect(api.submitTeamTurn).toHaveBeenCalledWith('conversation-1', expect.objectContaining({ text: '拆分一个测试任务', idempotency_key: expect.any(String) }), 'admin-local')
   expect(await screen.findByText(/Router 计划已排队/)).toBeInTheDocument()
+  expect(await screen.findByText('Router 正在生成团队计划。')).toBeInTheDocument()
   expect(screen.getByLabelText('提交新的团队任务')).toBeDisabled()
+})
+
+test('shows plan approval state in the Router timeline summary', async () => {
+  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
+  api.getTeam.mockResolvedValue(memberTeam)
+  api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
+    orchestration_id: 'orchestration-awaiting-confirmation', status: 'AWAITING_PLAN_APPROVAL', plan_revision: 1,
+    tasks: [{ task_id: 'task-proposed', client_key: 'calculate', title: '计算剩余数量', status: 'PROPOSED' }], recent_events: [],
+  }] })
+  api.listOrchestrationTasks.mockResolvedValue({ items: [{
+    task_id: 'task-proposed', client_key: 'calculate', title: '计算剩余数量', status: 'PROPOSED',
+    assigned_member_id: null, attempt: 0, error_code: null, required_capabilities: ['reasoning'],
+    engine_name: 'fake', output_ref: null, started_at: null, finished_at: null, depends_on: [],
+  }], next_cursor: null })
+
+  renderWorkbench()
+
+  expect(await screen.findByText('Router 已生成计划，等待确认。')).toBeInTheDocument()
+})
+
+test('keeps the generated-plan summary when a task fails after Router planning', async () => {
+  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
+  api.getTeam.mockResolvedValue(memberTeam)
+  api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
+    orchestration_id: 'orchestration-task-failed', status: 'FAILED', plan_revision: 1,
+    tasks: [{ task_id: 'task-failed', client_key: 'calculate', title: '计算剩余数量', status: 'FAILED' }], recent_events: [],
+  }] })
+  api.listOrchestrationTasks.mockResolvedValue({ items: [{
+    task_id: 'task-failed', client_key: 'calculate', title: '计算剩余数量', status: 'FAILED',
+    assigned_member_id: 'router-member', assignment_source: 'ROUTER', attempt: 1, error_code: 'RUNTIME_EXECUTION_FAILED',
+    required_capabilities: ['reasoning'], engine_name: 'fake', output_ref: null, started_at: '2026-12-07T13:55:10Z',
+    finished_at: '2026-12-07T13:55:14Z', depends_on: [],
+  }], next_cursor: null })
+
+  renderWorkbench()
+
+  expect(await screen.findByText('Router 计划已生成，但当前编排执行失败。')).toBeInTheDocument()
+})
+
+test('shows Router failure instead of a generated-plan status when no tasks were created', async () => {
+  const user = userEvent.setup()
+  const publishedTeam = { ...draftTeam, status: 'PUBLISHED', router_member_id: 'router-member', members: [
+    { member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' },
+  ] }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [publishedTeam] })
+  api.getTeam.mockResolvedValue(publishedTeam)
+  api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
+    orchestration_id: 'orchestration-failed', status: 'FAILED', plan_revision: 1, tasks: [], recent_events: [],
+  }] })
+  api.listOrchestrationTasks.mockResolvedValue({ items: [], next_cursor: null })
+  api.listOrchestrationEvents.mockResolvedValue({ items: [{
+    event_id: 'router-failure-event', orchestration_id: 'orchestration-failed', task_id: null,
+    attempt_id: null, event_type: 'router_run_failed', actor_type: 'WORKER', sequence: 1,
+    created_at: '2026-12-07T13:55:14Z',
+    payload: { error_code: 'MODEL_PROVIDER_OVERLOADED', http_status: 503, provider_error_code: 'server_is_overloaded' },
+  }] })
+  api.getOrchestrationReasoning.mockResolvedValue({ orchestration_id: 'orchestration-failed', conversation_id: 'conversation-1', items: [
+    { run_id: 'router-run-failed', task_id: null, role: 'ROUTER', member_id: 'router-member', member_name: 'employee-1', reasoning_status: 'UNAVAILABLE' },
+  ] })
+  api.getConversationMessages.mockResolvedValue({ items: [
+    { id: 'user-message', conversation_id: 'conversation-1', sender_id: 'admin-local', source: 'user', text: '计算库存', routing_depth: 0 },
+    { id: 'router-failure', conversation_id: 'conversation-1', sender_id: 'employee-1', team_member_id: 'router-member', source: 'agent', text: 'Router Agent 执行失败：模型服务暂时繁忙（HTTP 503，server_is_overloaded）。请稍后重试或更换模型。', routing_depth: 0 },
+  ] })
+
+  renderWorkbench()
+
+  expect(await screen.findByText('Router 执行失败，任务计划未生成。')).toBeInTheDocument()
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('模型服务暂时繁忙（HTTP 503，server_is_overloaded）')
+  expect(screen.queryByText('Router 已生成或正在生成当前团队计划。')).not.toBeInTheDocument()
+  await waitFor(() => expect(api.listOrchestrationEvents).toHaveBeenCalledWith('orchestration-failed', 'admin-local'))
+  const executionDetails = screen.getByText(/执行详情/).closest('details')
+  expect(executionDetails).not.toBeNull()
+  await user.click(within(executionDetails as HTMLElement).getByText(/执行详情/))
+  expect(await within(executionDetails as HTMLElement).findByText('HTTP 状态')).toBeInTheDocument()
+  expect(within(executionDetails as HTMLElement).getByText('503')).toBeInTheDocument()
+  expect(within(executionDetails as HTMLElement).getByText('server_is_overloaded')).toBeInTheDocument()
 })
 
 test('member activity opens task and recent event dialogs using the selected task', async () => {

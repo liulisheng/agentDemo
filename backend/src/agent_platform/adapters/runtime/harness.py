@@ -15,6 +15,7 @@ from agent_platform.domain.model_routes import UsageStatus, normalize_usage
 from agent_platform.ports.runtime import (
     RuntimeCapabilities,
     RuntimeEvent,
+    RuntimeFailure,
     RuntimeRequest,
     RuntimeResult,
 )
@@ -122,6 +123,7 @@ class HarnessRuntimeAdapter:
                     RuntimeEvent("run_finished", "RESULT", {"status": status.value}),
                 )
             usage = self._normalized_usage(request.prompt, text, result)
+            failure = self._runtime_failure(result, status, events)
             return RuntimeResult(
                 text=text,
                 status=status,
@@ -130,6 +132,7 @@ class HarnessRuntimeAdapter:
                 usage=usage,
                 events=events,
                 capabilities=self.capabilities,
+                failure=failure,
             )
         except Exception as error:
             if not active.cancel_requested.is_set():
@@ -166,6 +169,56 @@ class HarnessRuntimeAdapter:
                 with self._lock:
                     if self._active_runs.get(session_ref) is active:
                         self._active_runs.pop(session_ref, None)
+
+    @staticmethod
+    def _runtime_failure(
+        result: object,
+        status: RuntimeStatus,
+        events: tuple[RuntimeEvent, ...],
+    ) -> RuntimeFailure | None:
+        """把引擎失败压成稳定类别，只携带经过格式校验的 HTTP 元数据。"""
+
+        if status is not RuntimeStatus.FAILED:
+            return None
+        provider_failure = getattr(result, "provider_failure", None)
+        http_status = getattr(provider_failure, "http_status", None)
+        if (
+            not isinstance(http_status, int)
+            or isinstance(http_status, bool)
+            or not 400 <= http_status <= 599
+        ):
+            event_code = next(
+                (
+                    event.payload.get("error_category")
+                    for event in events
+                    if event.event_type == "tool_denied"
+                    and isinstance(event.payload.get("error_category"), str)
+                    and re.fullmatch(
+                        r"[A-Z][A-Z0-9_]{1,63}",
+                        str(event.payload["error_category"]),
+                    )
+                ),
+                None,
+            )
+            return RuntimeFailure(event_code or "RUNTIME_EXECUTION_FAILED")
+        provider_code = getattr(provider_failure, "provider_error_code", None)
+        if (
+            not isinstance(provider_code, str)
+            or re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", provider_code) is None
+        ):
+            provider_code = None
+        request_id = getattr(provider_failure, "provider_request_id", None)
+        if (
+            not isinstance(request_id, str)
+            or re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", request_id) is None
+        ):
+            request_id = None
+        category = (
+            "MODEL_PROVIDER_OVERLOADED"
+            if http_status in {429, 503}
+            else "MODEL_PROVIDER_ERROR"
+        )
+        return RuntimeFailure(category, http_status, provider_code, request_id)
 
     def cancel(self, session_ref: str) -> bool:
         """关闭该 Run 独占的 Harness，避免 SDK 缺少 callback 时留下运行子进程。"""
