@@ -34,4 +34,4 @@
 - [x] 5.1 Harness 全量 190 passed/6 skipped；Backend 全量 495 passed/86 skipped；Frontend 全量 115 passed；TeamWorkbench 定向 19 passed；前端生产构建通过。
 - [x] 5.2 Harness/Backend Ruff、OpenSpec strict validation、HTML parser 和 git diff --check 均通过；原型无脚本，无需脚本语法检查。
 - [x] 5.3 最终 diff 确认无 migration、无错误正文/凭据持久化、无自动重试、无对外代理端口；完整前端构建有现有 chunk-size 提示。
-- [ ] 5.4 重建 API、Run Worker 和 Web 镜像后重新运行原始 28−9+6 团队任务，确认不再在模型请求前失败，并记录 503 诊断是否覆盖真实过载响应。
+- [x] 5.4 重建 API、Run Worker 和 Web 镜像后重新运行原始 28−9+6 团队任务，确认不再在模型请求前失败，并记录 503 诊断是否覆盖真实过载响应。
