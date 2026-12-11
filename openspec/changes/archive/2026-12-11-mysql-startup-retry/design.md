@@ -53,7 +53,7 @@ sequenceDiagram
 
 ## 验证与未验证
 
-已观察：Worker 与 MySQL 位于同一网络，MySQL healthy，Worker 内 `SELECT 1` 成功；历史启动错误早于 MySQL ready。已验证：连接拒绝后恢复、耗尽重抛、非临时错误快速失败、日志不含测试密码及连接池正常生命周期；完整后端测试 489 通过、86 跳过。2026-12-11 定向回归测试 10 项通过，并使用过渡覆盖层将 Backend、3 个 Run Worker 和 Approval Worker 更新到同一镜像；Backend `/api/health` 返回 200，Worker 内 MySQL `SELECT 1` 成功，实际部署模块在注入两次 2003 后第三次成功。完整镜像构建因 Harness runtime 包下载长时间无进展而停止，验证环境改用从现有 `:local` 镜像派生、仅替换连接池模块的过渡镜像。用户已确认原型浏览器视觉呈现。Docker 引擎冷启动竞争仍未执行。过渡覆盖层为 `deploy/control-plane/docker-compose.mysql-retry-override.yml`，覆盖 Backend 和 Worker 镜像，并为 Run Worker/Approval Worker 给予 10 分钟停止宽限期；后续使用原 Compose 时需同时使用该覆盖层，或在目标部署源码包含修复后重新构建。
+已观察：Worker 与 MySQL 位于同一网络，MySQL healthy，Worker 内 `SELECT 1` 成功；历史启动错误早于 MySQL ready。已验证：连接拒绝后恢复、耗尽重抛、非临时错误快速失败、日志不含测试密码及连接池正常生命周期；完整后端测试 489 通过、86 跳过。2026-12-11 定向回归测试 10 项通过，并使用过渡覆盖层将 Backend、3 个 Run Worker 和 Approval Worker 更新到同一镜像；Backend `/api/health` 返回 200，Worker 内 MySQL `SELECT 1` 成功，实际部署模块在注入两次 2003 后第三次成功。之后重启 Docker Desktop 完成真实冷启动验证：MySQL 健康、Backend/Web 健康、3 个 Run Worker 和 Approval Worker 均运行；Backend、3 个 Run Worker 和 Approval Worker 在 MySQL 就绪前各记录一次 2003，随后有限重试启动成功，相关容器 RestartCount 均为 0，`SELECT 1` 与 `/api/health` 成功。停机期间 Run Worker 出现一次心跳连接错误，冷启动完成后未重复。完整镜像构建因 Harness runtime 包下载长时间无进展而停止，验证环境改用从现有 `:local` 镜像派生、仅替换连接池模块的过渡镜像。用户已确认原型浏览器视觉呈现。过渡覆盖层为 `deploy/control-plane/docker-compose.mysql-retry-override.yml`，覆盖 Backend 和 Worker 镜像，并为 Run Worker/Approval Worker 给予 10 分钟停止宽限期；后续使用原 Compose 时需同时使用该覆盖层，或在目标部署源码包含修复后重新构建。
 
 ```bash
 cd backend && python -m pytest tests/test_mysql_database.py tests/test_worker_compose.py -q
