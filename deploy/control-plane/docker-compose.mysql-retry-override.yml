@@ -1,0 +1,10 @@
+# 本机过渡镜像覆盖层；常规部署应从已合入修复的源码重新构建。
+services:
+  backend:
+    image: agent-platform/control-plane-api:retry-0aa2488-20261203
+  worker:
+    image: agent-platform/control-plane-api:retry-0aa2488-20261203
+    stop_grace_period: 10m
+  approval-worker:
+    image: agent-platform/control-plane-api:retry-0aa2488-20261203
+    stop_grace_period: 10m

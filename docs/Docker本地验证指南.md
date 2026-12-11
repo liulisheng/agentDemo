@@ -111,3 +111,18 @@ docker compose --env-file deploy/control-plane/.env \
 - ZIP Preview staging 是后端进程内存状态；若容器重启或预览过期，重新预览 ZIP 后提交。
 - 前端生产打包当前有约 1.31 MB 主 JS chunk 的体积提示，但不影响本地验证功能。
 - 本地页面仍使用 Fake Identity，不代表真实租户身份；默认 DeepSeek Harness Run 使用租户配置的本地确定性 ModelRoute，证明 SDK/Worker/Run 链路，不代表 DeepSeek 云端模型推理。云对象存储、生产 Secret Manager、TLS、生产网络策略和多实例 staging 协调仍未验证。
+
+## MySQL 启动时的连接恢复
+
+Docker 自动重启已有容器时不会重新执行 Compose 的依赖健康等待；MySQL 还未监听时，API 或 Worker 的连接池可能收到 `2002` / `2003`。连接池启动时最多尝试 12 次，相邻尝试间隔 1 秒；其他错误立即失败，重试耗尽后仍抛出最后一次错误并交给现有重启策略处理。等待时间不包括每次建连本身的耗时，不重试业务事务。日志不输出密码或连接凭据。
+
+```bash
+docker compose --env-file deploy/control-plane/.env -f deploy/control-plane/docker-compose.yml ps
+docker compose --env-file deploy/control-plane/.env -f deploy/control-plane/docker-compose.yml logs --timestamps --tail=100 mysql approval-worker
+```
+
+2026-12-11 本地发布验证：定向回归测试 10 项通过。完整镜像构建在下载 Harness runtime 依赖时长时间无进展后停止；随后使用 `deploy/control-plane/Dockerfile.mysql-retry` 从现有 `agent-platform/control-plane-api:local` 镜像构建过渡镜像，只替换连接池模块。通过 `deploy/control-plane/docker-compose.mysql-retry-override.yml` 将 Backend、3 个 Run Worker 和 Approval Worker 更新到 `agent-platform/control-plane-api:retry-0aa2488-20261203`，五个容器镜像 ID 相同。Backend `/api/health` 返回 200，Worker 容器内 MySQL `SELECT 1` 返回 1；在 Worker 容器中对实际部署模块注入两次 2003 后恢复，验证第三次连接成功且等待为 `[1, 1]` 秒。MySQL、Web 和数据卷未重建。Docker 引擎冷启动竞争仍未验证。`docs/原型/MySQL启动连接恢复.html` 只是静态运维状态示意，不连接服务，也不代表新增实际页面。
+
+本地过渡覆盖层仅适用于已存在 `agent-platform/control-plane-api:retry-0aa2488-20261203` 镜像的环境，不替代将源码修复合入实际部署版本。重新执行 Compose 时必须同时传入原部署的 Compose 文件和该覆盖层，否则可能恢复旧镜像；带覆盖层操作时以容器标签记录的原部署文件及环境文件为准。覆盖层为 Run Worker 和 Approval Worker 设置 10 分钟停止宽限期；Backend 使用默认停止宽限期。发布或回滚 Worker 前仍应停止新任务提交并确认正在执行的任务能安全结束。正常发布应以目标版本源码包含连接池修复为前提重新构建；回滚时确认任务已排空，使用原部署 Compose 文件且不传覆盖层重建 Backend、Run Worker 和 Approval Worker。不得用 `down -v` 排查此问题。
+
+Backend 容器重建后，若容器 IP 改变，当前 Nginx 配置可能继续连接启动时解析的旧地址并返回 502。本次日志显示旧上游 `192.168.0.2:8000` 连接拒绝，Docker DNS 已解析到新 Backend `192.168.0.3:8000`；重启 `web` 容器后恢复。仅重建 Backend 后如出现同类日志，可用 `docker compose -f deploy/control-plane/docker-compose.yml -f deploy/control-plane/docker-compose.mysql-retry-override.yml restart web` 让 Nginx 重新解析服务地址，再从浏览器复测 API。

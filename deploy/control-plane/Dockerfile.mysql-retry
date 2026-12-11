@@ -1,0 +1,3 @@
+# 基于当前已部署的 :local 镜像制作过渡修复镜像，只替换启动连接重试逻辑。
+FROM agent-platform/control-plane-api:local
+COPY --chown=10001:10001 backend/src/agent_platform/infrastructure/mysql_database.py /app/backend/src/agent_platform/infrastructure/mysql_database.py

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,24 +33,39 @@ class MySqlConnectionPool:
 
     def __init__(self, config: MySqlConfig) -> None:
         try:
+            from mysql.connector.errors import Error
             from mysql.connector.pooling import MySQLConnectionPool
         except ImportError as error:
             raise RuntimeError(
                 "MySQL 模式需要安装 backend optional dependency：pip install -e '.[mysql]'"
             ) from error
-        self._pool = MySQLConnectionPool(
-            pool_name=config.pool_name,
-            pool_size=config.pool_size,
-            host=config.host,
-            port=config.port,
-            database=config.database,
-            user=config.user,
-            password=config.password,
-            autocommit=False,
-            charset="utf8mb4",
-            collation="utf8mb4_0900_ai_ci",
-            time_zone="+00:00",
-        )
+        # Docker 自启动不会重新等待依赖健康检查；只对临时建连错误有限重试，
+        # 认证、配置或 schema 错误仍立即暴露，避免掩盖真实故障。
+        for attempt in range(1, 13):
+            try:
+                self._pool = MySQLConnectionPool(
+                    pool_name=config.pool_name,
+                    pool_size=config.pool_size,
+                    host=config.host,
+                    port=config.port,
+                    database=config.database,
+                    user=config.user,
+                    password=config.password,
+                    autocommit=False,
+                    charset="utf8mb4",
+                    collation="utf8mb4_0900_ai_ci",
+                    time_zone="+00:00",
+                )
+                break
+            except Error as error:
+                if error.errno not in (2002, 2003) or attempt == 12:
+                    raise
+                logging.getLogger(__name__).warning(
+                    "MySQL 暂不可连接，1 秒后重试（%s/12，错误码=%s）",
+                    attempt,
+                    error.errno,
+                )
+                time.sleep(1)
         self._closed = False
 
     def connection(self) -> Any:
