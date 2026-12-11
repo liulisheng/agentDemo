@@ -2,7 +2,7 @@
 
 ## MODIFIED Requirements
 
-### Requirement: Workbench displays structured phases and authorized reasoning chains
+### Requirement: Workbench displays answer strategy and runtime phases
 
 系统 SHALL 在员工对话和团队协作工作台主时间线中显示思考、上下文准备、任务拆解、工具、审批、结果汇总和答复等结构化阶段；同时允许有权用户查看其授权范围内的脱敏思考链。
 
@@ -30,6 +30,20 @@
 
 - **WHEN** 用户不是 Conversation 参与者、无权读取团队子 Run 或请求其他租户 Run
 - **THEN** API 按资源不存在处理，工作台不展示正文或对象引用
+
+#### Scenario: Deep thinking run is displayed
+- **WHEN** Run 使用深度思考、高推理强度和标准答复策略
+- **THEN** 工作台显示这些策略摘要，并按顺序显示“思考中”“调用工具”“生成答复”等阶段
+
+#### Scenario: Raw reasoning is not displayed
+- **WHEN** Runtime 产生内部思考内容
+- **THEN** 工作台只显示阶段、状态和安全摘要，不显示原始思考链或隐藏 Prompt
+
+#### Scenario: Strategy changes after Session creation
+- **WHEN** 管理员修改 Deployment 默认回答策略后打开旧 Conversation
+- **THEN** 工作台继续显示旧 Session/Run 的固定策略，并提示新配置只对新 Session 生效
+
+## ADDED Requirements
 
 ### Requirement: Administrator debugging is explicit and separate
 

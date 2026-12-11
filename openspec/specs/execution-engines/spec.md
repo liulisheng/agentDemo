@@ -198,3 +198,160 @@
 #### Scenario: Unsupported budget is requested
 - **WHEN** Adapter 未声明推理预算能力但面板提交了预算
 - **THEN** 平台返回 `ENGINE_CAPABILITY_UNSUPPORTED`，不调用真实模型
+
+### Requirement: Each EngineProvider has an isolated Worker Pool
+
+系统 SHALL 为每个启用的 EngineProvider 提供独立队列、Worker Pool、并发额度、健康状态和心跳；Worker 只能领取与自身 `engine_name` 匹配的 Run。
+
+MySQL Worker 通过 `AGENT_PLATFORM_WORKER_ENGINE_NAMES` 限定其可领取的 EngineProvider。未配置时，部署入口必须退回当前 Runtime Engine；运行时 Worker 将其可服务的引擎写入 V014 心跳。
+
+#### Scenario: Codex worker claims Codex Run
+- **WHEN** Codex Worker 请求领取队列任务
+- **THEN** 系统只返回 `engine_name=codex_cli` 的 QUEUED Run，不返回 DeepSeek 或 Fake Run
+
+#### Scenario: Engine pool is unavailable
+- **WHEN** 任务需要的 EngineProvider Worker Pool 无健康 Worker
+- **THEN** 任务保持可恢复的 `BLOCKED` 或等待状态并记录 `ENGINE_POOL_UNAVAILABLE`，不静默切换其他引擎
+
+#### Scenario: Pool health is visible
+- **WHEN** 用户查看团队配置或成员活动
+- **THEN** 工作台展示 Worker Pool 队列长度、Worker 数量、健康状态和最近心跳，不展示引擎凭据
+
+#### Scenario: Stale worker heartbeat
+- **WHEN** 指定 EngineProvider 的 Worker 在 30 秒内没有更新 V014 心跳
+- **THEN** 工作台将该 Worker Pool 显示为不可用，并保留 QUEUED Run 供恢复后继续领取
+
+### Requirement: Task capability requirements are checked before execution
+
+系统 SHALL 在创建子 Run 和领取任务前校验任务所需的 Workspace、Sandbox、Tool、MCP、Reasoning、Approval、Context 或输出能力。
+
+#### Scenario: Compatible member engine
+- **WHEN** 任务要求 Workspace 且被分配的成员 EngineProvider 支持 Workspace
+- **THEN** 系统允许创建子 Run，并将能力校验结果写入任务 Attempt 和 RunSnapshot 摘要
+
+#### Scenario: Unsupported capability
+- **WHEN** 任务要求 MCP 但候选成员的 EngineProvider 不支持 MCP
+- **THEN** 系统返回 `ENGINE_CAPABILITY_UNSUPPORTED`，不启动 Worker 进程，不移除任务要求
+
+### Requirement: Child Run pins the selected engine and model
+
+系统 SHALL 将团队成员的 EngineProvider、ExecutionProfile、ModelRoute 和运行策略写入子 Run 的不可变快照，Worker 不得读取当前默认配置替换快照。
+
+#### Scenario: Execute a mixed-engine team plan
+- **WHEN** 同一 OrchestrationRun 将一个任务分配给 Codex 成员、另一个任务分配给 DeepSeek 成员
+- **THEN** 两个子 Run 分别进入对应队列并使用各自固定的 EngineProvider、ModelRoute 和 Session
+
+#### Scenario: Runtime config changes during execution
+- **WHEN** 管理员在子 Run 执行期间发布新的 ExecutionProfile 或 ModelRoute
+- **THEN** 当前子 Run 继续使用旧快照，新配置只影响之后创建的 Session/Run
+
+#### Scenario: Engine switch is requested for a running Session
+- **WHEN** 用户尝试在同一 Session 中途切换 EngineProvider
+- **THEN** 系统拒绝切换并要求创建新的 Session/Run，原引擎引用保留在审计中
+
+### Requirement: Cross-engine context uses normalized task outputs
+
+系统 SHALL 通过平台标准化 TaskOutput、结构化结果和 Artifact 引用向不同引擎传递上下文，不共享供应商私有 Session、Thread、隐藏 Prompt 或凭据。
+
+#### Scenario: DeepSeek result is consumed by Codex
+- **WHEN** DeepSeek 成员完成上游任务且 Codex 成员依赖其结果
+- **THEN** Codex Run 接收任务摘要、结构化结果和租户授权的 Artifact 引用，不接收 DeepSeek 私有 Session 引用
+
+#### Scenario: Sensitive runtime state is excluded
+- **WHEN** Scheduler 生成下游任务上下文
+- **THEN** 上下文不包含 SecretRef 明文、原始思考链或不必要的完整工具响应
+
+### Requirement: Engine errors remain explicit in task state
+
+系统 SHALL 将 Worker Pool 不可用、引擎能力不支持、ModelRoute 协议不兼容、凭据失败、超时和取消转换为稳定错误，并保留子 Run 与 TaskAttempt 关联。
+
+#### Scenario: Engine timeout
+- **WHEN** Worker 在任务截止时间内未得到确定 RuntimeResult
+- **THEN** 子 Run 使用现有 FAILED/UNKNOWN 语义结束，任务根据重试策略进入 READY、BLOCKED 或 FAILED，不自动重放可能已到达供应商的请求
+
+#### Scenario: Credential failure
+- **WHEN** Worker 无法解析固定 ModelRoute 的 SecretRef
+- **THEN** Run 以稳定凭据错误结束，不使用其他租户凭据、发布方凭据或 Fake Runtime
+
+### Requirement: Runtime credentials remain in Worker processes
+
+MySQL 模式下，API SHALL 只保存有租户范围的 RunSnapshot、ObjectStore 输入引用和队列状态，不调用需要 SecretRef 的 Runtime；只有持有当前 MySQL lease/fencing token 的 Run Worker 可以执行成员或 Router Runtime。
+
+#### Scenario: Router and member work use the credentialed Worker
+- **WHEN** 团队消息触发 Router 计划或成员 Task
+- **THEN** API 返回持久化的 PLANNING/QUEUED 状态，受信 Worker 执行 Runtime，后续查询将 Run 终态恢复为 Orchestration/Task/Attempt/Artifact 状态
+
+#### Scenario: Worker receives a stale or mismatched Run
+- **WHEN** Worker 的 engine filter 与 RunSnapshot.engine_name 不匹配，或 Run lease/fencing token 已失效
+- **THEN** Worker 不调用 Runtime，且不能覆盖当前 Task/Run 终态
+
+### Requirement: MySQL runtime defaults consistently to DeepSeek Harness
+系统 SHALL 在 MySQL/Compose 模式默认装配 DeepSeek Harness，并将同一运行引擎配置用于 API 的 EngineProvider 校验和 Run Worker 执行；Fake 仅在显式配置时作为运行引擎。
+
+#### Scenario: Default MySQL engine
+- **WHEN** 运维未设置 `AGENT_PLATFORM_RUNTIME_ENGINE` 并以 MySQL/Compose 模式启动服务
+- **THEN** API 与 Run Worker 均使用 DeepSeek Harness，EngineProvider 清单只公布规范 ID `deepseek_harness`
+
+#### Scenario: Explicit offline Fake override
+- **WHEN** 运维显式设置 `AGENT_PLATFORM_RUNTIME_ENGINE=fake` 并重启 API 与 Run Worker
+- **THEN** 两个服务均使用 Fake Runtime，Profile 清单不把 DeepSeek 标成可运行的原生引擎
+
+### Requirement: DeepSeek Harness uses a canonical provider identity
+系统 SHALL 以 `deepseek_harness` 作为新建 ExecutionProfile 的规范 EngineProvider ID，并兼容解析已保存的 `deepseek` 引擎别名。
+
+#### Scenario: Create a canonical DeepSeek profile
+- **WHEN** 管理员在 DeepSeek Harness 已注册的租户环境中创建并发布 `engine_name=deepseek_harness` 的 ExecutionProfile
+- **THEN** Profile 固定版本可用于后续 Session，且 Provider 选择器只显示一个 DeepSeek Harness 选项
+
+#### Scenario: Execute a legacy profile alias
+- **WHEN** 已有运行快照引用 `engine_name=deepseek`
+- **THEN** Worker 将该别名解析到同一个已注册 DeepSeek Harness Adapter，不创建第二个 Provider 项
+
+#### Scenario: Selected route credential is unavailable
+- **WHEN** DeepSeek Run 的租户 ModelRoute 引用 SecretRef，但 Worker 无法解析对应凭据
+- **THEN** Run 以稳定的配置错误结束，不记录密钥明文，也不回退到 Fake Runtime
+
+### Requirement: Worker passes the resolved employee context to the engine
+系统 SHALL 使用创建 Run 时固定的员工版本、系统指令、Skill 顺序及文件包摘要、模型路由和有效工具定义构造类型化 Engine Request，不得在执行时重新解析到较新的资源版本。
+
+#### Scenario: Employee resources change after Run submission
+- **WHEN** 员工或 Skill 在 Run 入队后发布了新版本
+- **THEN** Worker 仍向 Harness 提交该 RunSnapshot 固定的资源版本和摘要
+
+#### Scenario: A tool is outside the resolved allowlist
+- **WHEN** Harness 请求当前 RunSnapshot 未允许的工具
+- **THEN** Runtime Adapter 拒绝该调用并返回可关联的工具策略错误
+
+### Requirement: Harness configuration and tools are isolated per Run
+系统 SHALL 为每个 Run 创建独立 Harness 生命周期，并根据该 RunSnapshot 的固定员工、Skill、模型路由与 MCP Profile 生成独立配置；只向模型暴露 Run allowlist 中的 READ/PREVIEW 工具。
+
+#### Scenario: Two Runs use different employees or tools
+- **WHEN** 两个不同员工或不同 allowlist 的 Run 先后或并发执行
+- **THEN** 每个 Run 使用独立 Harness 进程和配置 overlay，系统提示、Skill 文件及 MCP tools/list 只包含其固定快照，工具配置不会串到另一 Run
+
+#### Scenario: A tool is removed from the effective allowlist
+- **WHEN** 模型尝试调用未包含在该 Run 的员工/Skill/租户/Profile 交集中的工具
+- **THEN** 该 Run 的 Stdio proxy 在转发至上游 MCP 前拒绝调用，并记录脱敏策略错误
+
+#### Scenario: A Run finishes or loses its lease
+- **WHEN** Run 成功结束、取消、超时或 Session lease 丢失
+- **THEN** Worker 关闭该 Run 的 Harness/MCP 子进程并删除临时工具配置；其他 Run 的配置和 Session Home 不受修改
+
+### Requirement: Worker owns the asynchronous engine lifecycle
+系统 SHALL 由受控 Worker 领取持久化 Run 并负责 Runtime 生命周期；API 请求处理不得直接启动 Harness 或 MCP 进程。
+
+#### Scenario: Worker claims a queued Run
+- **WHEN** Worker 通过有效租约领取 QUEUED Run
+- **THEN** Worker 使用 fencing token 调用所选 Runtime Adapter 并把标准事件关联到对应 Session、Run 和 Trace
+
+#### Scenario: Worker loses its lease
+- **WHEN** Worker 的租约失效或 fencing token 被更新
+- **THEN** Worker 停止提交新的状态，并关闭由该 Worker 管理的 Runtime/MCP 子进程
+
+#### Scenario: A queued Run is cancelled before claim
+- **WHEN** Run 提交者在 Worker 领取前请求取消 QUEUED Run
+- **THEN** 控制面将 Run 直接标记为 CANCELLED，Worker 不调用 Runtime
+
+#### Scenario: Runtime cancellation cannot be confirmed
+- **WHEN** Worker 收到运行中 Run 的取消请求，但 Runtime 不支持取消或不能证明执行已停止
+- **THEN** Worker 将 Run 标记为 UNKNOWN，并且不自动重放该 Run
