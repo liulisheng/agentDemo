@@ -13,6 +13,9 @@ import { ManagementLayout } from './features/management/ManagementLayout'
 import { TenantProvider } from './features/management/TenantContext'
 import { RunTracePage } from './features/runs/RunTrace'
 import { ConversationWorkbenchPage } from './features/platform/ConversationWorkbenchPage'
+import { TeamCollaborationPage } from './features/platform/TeamCollaborationPage'
+import { RuntimeWorkbenchPage } from './features/platform/RuntimeWorkbenchPage'
+import { TeamManagementPage } from './features/platform/TeamManagementPage'
 import { ModelManagementPage } from './features/models/ModelManagementPage'
 
 export function App() {
@@ -27,7 +30,7 @@ export function App() {
           <Route path="/workspace/runs/:runId/trace" element={<RunTracePage />} />
           <Route path="/enterprise/dashboard" element={<Navigate to="/enterprise/employees" replace />} />
           <Route path="/enterprise/skills" element={<Navigate to="/enterprise/employees" replace />} />
-          <Route path="/workspace/chat" element={<ConversationWorkbenchPage />} />
+          <Route path="/workspace/chat" element={<Navigate to="/enterprise/employee-chat" replace />} />
           <Route path="/enterprise" element={<ManagementLayout />}>
             <Route index element={<Navigate to="employees" replace />} />
             <Route path="employees" element={<EmployeeListPage />} />
@@ -36,7 +39,10 @@ export function App() {
             <Route path="employees/:employeeId/skills/new" element={<SkillCreationPage />} />
             <Route path="employees/:employeeId/skills/:skillId/versions/:version/files" element={<SkillFileWorkspacePage />} />
             <Route path="employees/:employeeId/tools/:toolId" element={<ToolManagementPage />} />
-            <Route path="workbench" element={<ConversationWorkbenchPage />} />
+            <Route path="workbench" element={<RuntimeWorkbenchPage />} />
+            <Route path="employee-chat" element={<ConversationWorkbenchPage />} />
+            <Route path="team-collaboration" element={<TeamCollaborationPage />} />
+            <Route path="teams" element={<TeamManagementPage />} />
             <Route path="resources/skills/:skillId/versions/:version/files" element={<SkillFileWorkspacePage />} />
             <Route path="resources" element={<ResourceCenterPage />} />
             <Route path="deployments" element={<DeploymentListPage />} />

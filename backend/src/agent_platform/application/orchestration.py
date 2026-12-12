@@ -46,6 +46,8 @@ class OrchestrationService:
         idempotency_key: str,
         prompt_sha256: str | None = None,
         input_message_id: str | None = None,
+        approval_mode_override: str | None = None,
+        plan_intent: str = "ROUTER_PROPOSE",
     ) -> OrchestrationRun:
         """先持久化 PLANNING 聚合，使异步 Router Run 可跨请求与进程恢复。"""
 
@@ -54,6 +56,8 @@ class OrchestrationService:
         version = self.teams.get(identity, team_id, team_version)
         if version.status is not TeamStatus.PUBLISHED:
             raise DomainError("DEPENDENCY_VALIDATION_ERROR", "只有已发布团队版本可以创建编排")
+        if approval_mode_override not in {None, "CONFIRM", "AUTO", "MANUAL"}:
+            raise DomainError("INVALID_ARGUMENT", "计划审批覆盖值无效")
         key = self._scope(identity, conversation_id, idempotency_key)
         existing = self._idempotency.get(key) or self.repository.get_orchestration_by_idempotency(
             identity, conversation_id, idempotency_key
@@ -64,7 +68,7 @@ class OrchestrationService:
         orchestration = OrchestrationRun(
             generate_database_id(), identity.platform_id, identity.tenant_id,
             conversation_id, team_id, team_version, status=OrchestrationStatus.PLANNING,
-            approval_mode=version.approval_mode, idempotency_key=idempotency_key,
+            approval_mode=approval_mode_override or version.approval_mode, idempotency_key=idempotency_key,
         )
         self.repository.save_orchestration(identity, orchestration)
         self.repository.append_event(
@@ -75,6 +79,7 @@ class OrchestrationService:
                     "plan_revision": 1,
                     **({"prompt_sha256": prompt_sha256} if prompt_sha256 else {}),
                     **({"input_message_id": input_message_id} if input_message_id else {}),
+                    "plan_intent": plan_intent,
                 },
             ),
         )
@@ -102,12 +107,15 @@ class OrchestrationService:
         team_version: int,
         idempotency_key: str,
         plan: Sequence[Mapping[str, object]],
+        approval_mode_override: str | None = None,
     ) -> OrchestrationRun:
         if not idempotency_key.strip():
             raise DomainError("INVALID_ARGUMENT", "idempotency_key 不能为空")
         version = self.teams.get(identity, team_id, team_version)
         if version.status is not TeamStatus.PUBLISHED:
             raise DomainError("DEPENDENCY_VALIDATION_ERROR", "只有已发布团队版本可以创建编排")
+        if approval_mode_override not in {None, "CONFIRM", "AUTO", "MANUAL"}:
+            raise DomainError("INVALID_ARGUMENT", "计划审批覆盖值无效")
         if not plan or len(plan) > 100:
             raise DomainError("INVALID_ARGUMENT", "任务计划数量必须在 1 到 100 之间")
         active_members = {member.member_id: member for member in version.members if member.status == "ACTIVE"}
@@ -140,9 +148,14 @@ class OrchestrationService:
         previous = self._idempotency.get(self._scope(identity, conversation_id, idempotency_key))
         if previous is None:
             previous = self.repository.get_orchestration_by_idempotency(identity, conversation_id, idempotency_key)
+        effective_approval_mode = (
+            previous.approval_mode
+            if previous is not None
+            else approval_mode_override or version.approval_mode
+        )
         target_status = (
             OrchestrationStatus.AWAITING_PLAN_APPROVAL
-            if version.approval_mode == "CONFIRM"
+            if effective_approval_mode == "CONFIRM"
             else OrchestrationStatus.READY
         )
         if previous is not None and previous.status is not OrchestrationStatus.PLANNING:
@@ -172,7 +185,7 @@ class OrchestrationService:
         orchestration = previous or OrchestrationRun(
             generate_database_id(), identity.platform_id, identity.tenant_id, conversation_id,
             team_id, team_version, status=OrchestrationStatus.PLANNING,
-            approval_mode=version.approval_mode, idempotency_key=idempotency_key,
+            approval_mode=effective_approval_mode, idempotency_key=idempotency_key,
         )
         if previous is None:
             self.repository.save_orchestration(identity, orchestration)

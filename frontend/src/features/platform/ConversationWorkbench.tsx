@@ -398,7 +398,7 @@ export function ConversationWorkbench({
           </div>
           {selectedConversation ? (
             <>
-              <div className="workbench-timeline" aria-live="polite">
+              <div className="workbench-timeline" role="region" aria-label="对话消息与运行事件（可滚动）" aria-live="polite">
                 {timeline.length === 0 ? (
                   <div className="workbench-timeline-empty">
                     <span className="workbench-timeline-rule" aria-hidden="true" />

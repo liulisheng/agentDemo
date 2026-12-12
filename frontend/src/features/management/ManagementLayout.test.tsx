@@ -10,7 +10,7 @@ function TenantName() {
   return <span>{currentIdentity.tenantName} / {currentIdentity.roleName}</span>
 }
 
-test('management shell exposes three top-level areas and keeps skills under employee detail', async () => {
+test('management shell separates runtime entries from management destinations', async () => {
   window.localStorage.clear()
   render(
     <MemoryRouter initialEntries={['/enterprise/employees']}>
@@ -26,9 +26,13 @@ test('management shell exposes three top-level areas and keeps skills under empl
     </MemoryRouter>,
   )
 
+  const runtimeNav = screen.getByRole('navigation', { name: '运行导航' })
   const managementNav = screen.getByRole('navigation', { name: '管理导航' })
-  expect(within(managementNav).getByRole('link', { name: '数字员工' })).toHaveAttribute('href', '/enterprise/employees')
-  expect(within(managementNav).getByRole('link', { name: '运行工作台' })).toHaveAttribute('href', '/enterprise/workbench')
+  expect(within(runtimeNav).getByRole('link', { name: '运行工作台' })).toHaveAttribute('href', '/enterprise/workbench')
+  expect(within(runtimeNav).getByRole('link', { name: '数字员工对话' })).toHaveAttribute('href', '/enterprise/employee-chat')
+  expect(within(runtimeNav).getByRole('link', { name: '团队协作' })).toHaveAttribute('href', '/enterprise/team-collaboration')
+  expect(within(managementNav).getByRole('link', { name: '数字员工管理' })).toHaveAttribute('href', '/enterprise/employees')
+  expect(within(managementNav).getByRole('link', { name: '团队管理' })).toHaveAttribute('href', '/enterprise/teams')
   expect(within(managementNav).getByRole('link', { name: '资源中心' })).toHaveAttribute('href', '/enterprise/resources')
   expect(within(managementNav).getByRole('link', { name: '部署记录' })).toHaveAttribute('href', '/enterprise/deployments')
   expect(screen.queryByRole('link', { name: 'Skill 管理' })).not.toBeInTheDocument()

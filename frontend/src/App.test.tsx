@@ -37,15 +37,40 @@ test('legacy open gallery route redirects to Resource Center', async () => {
   expect(screen.queryByText('开放广场平台')).not.toBeInTheDocument()
 })
 
-test('employee workbench route opens the conversation, timeline and snapshot workspace', () => {
-  renderApp('/enterprise/workbench')
+test('digital employee conversation is a standalone sibling entry', () => {
+  renderApp('/enterprise/employee-chat')
 
   expect(screen.getByRole('navigation', { name: '对话列表' })).toBeInTheDocument()
   expect(screen.getByRole('main', { name: '对话与运行时间线' })).toBeInTheDocument()
   expect(screen.getByRole('complementary', { name: '本次 Run 快照' })).toBeInTheDocument()
-  const managementNav = screen.getByRole('navigation', { name: '管理导航' })
-  expect(within(managementNav).getByRole('link', { name: '运行工作台' })).toHaveAttribute(
-    'href',
-    '/enterprise/workbench',
-  )
+})
+
+test('runtime workbench is a lightweight launcher for both conversation modes', () => {
+  renderApp('/enterprise/workbench')
+
+  expect(screen.getByRole('heading', { name: '运行工作台' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: '打开数字员工对话' })).toHaveAttribute('href', '/enterprise/employee-chat')
+  expect(screen.getByRole('link', { name: '打开团队协作' })).toHaveAttribute('href', '/enterprise/team-collaboration')
+  expect(within(screen.getByRole('navigation', { name: '管理导航' })).getByRole('link', { name: '团队管理' })).toHaveAttribute('href', '/enterprise/teams')
+})
+
+test('legacy chat route redirects to standalone single-agent conversation', () => {
+  renderApp('/workspace/chat')
+
+  expect(screen.getByRole('navigation', { name: '对话列表' })).toBeInTheDocument()
+  expect(screen.getByRole('main', { name: '对话与运行时间线' })).toBeInTheDocument()
+})
+
+test('team collaboration and team management routes are reachable', async () => {
+  const { unmount } = renderApp('/enterprise/team-collaboration')
+  expect(await screen.findByRole('region', { name: '团队协作工作台' })).toBeInTheDocument()
+
+  unmount()
+  renderApp('/enterprise/teams')
+  expect(await screen.findByRole('heading', { name: '团队管理' })).toBeInTheDocument()
+})
+
+test('unknown routes return to the employee directory', async () => {
+  renderApp('/enterprise/unknown-route')
+  expect(await screen.findByRole('region', { name: '数字员工目录' })).toBeInTheDocument()
 })

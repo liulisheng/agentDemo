@@ -2,8 +2,21 @@ from fastapi.testclient import TestClient
 
 from agent_platform.adapters.identity.fake import FakeIdentityProvider
 from agent_platform.api.app import create_app
+from agent_platform.api.schemas import TeamTurnRequest
 from agent_platform.domain.catalog import SkillType
 from tests._runtime_config_helpers import configure_in_memory_deployment
+
+
+def test_team_turn_request_preserves_router_default_and_accepts_user_plan_intent() -> None:
+    router_request = TeamTurnRequest(text="分析数据", idempotency_key="turn-default")
+    user_plan_request = TeamTurnRequest(
+        text="1. 核对来源\n2. 输出报告",
+        idempotency_key="turn-user-plan",
+        plan_intent="USER_PLAN_EXECUTE",
+    )
+
+    assert router_request.plan_intent == "ROUTER_PROPOSE"
+    assert user_plan_request.plan_intent == "USER_PLAN_EXECUTE"
 
 
 def _team(client: TestClient, headers: dict[str, str]) -> tuple[str, int]:

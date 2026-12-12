@@ -1744,7 +1744,7 @@ export async function createTeamOrchestration(
 
 export async function submitTeamTurn(
   conversationId: string,
-  input: { text: string; idempotency_key: string },
+  input: { text: string; idempotency_key: string; plan_intent?: 'ROUTER_PROPOSE' | 'USER_PLAN_EXECUTE' },
   fakeUser = DEFAULT_FAKE_USER,
 ): Promise<{ orchestration_id: string; conversation_id: string; status: string; plan_revision: number; router_run_id: string; summary: string; task_count: number; created: boolean }> {
   return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/team-turns`, fakeUser, { method: 'POST', body: jsonBody(input) })

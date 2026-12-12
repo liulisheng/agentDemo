@@ -96,6 +96,88 @@ def test_team_turn_uses_router_output_and_stores_user_and_plan_messages() -> Non
     assert repository.list_tasks(identity, simulated.orchestration.orchestration_id).items[0].instruction_ref == "清理本周业务数据"
 
 
+def test_user_plan_intent_auto_starts_only_after_router_plan_validation_and_is_idempotent() -> None:
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    teams = TeamService()
+    draft = teams.create_draft(identity, "用户方案团队")
+    teams.add_member(identity, draft.team_id, 1, TeamMember("router", "employee-router", 1, "deployment-router", TeamMemberRole.ROUTER, "fake", capabilities=("reasoning",)))
+    teams.add_member(identity, draft.team_id, 1, TeamMember("finalizer", "employee-finalizer", 1, "deployment-finalizer", TeamMemberRole.FINALIZER, "fake", capabilities=("reasoning",)))
+    teams.publish(identity, draft.team_id, 1)
+    conversations = ConversationService()
+    created = TeamConversationService(conversations, teams).create_team_conversation(
+        identity, "用户方案执行", draft.team_id, 1, lambda _, member: f"session-{member.member_id}"
+    )
+    repository = InMemoryOrchestrationRepository()
+    orchestrations = OrchestrationService(repository, teams)
+
+    class FakeControlPlane:
+        calls = 0
+        prompts: list[str] = []
+
+        def get_session(self, _identity, _session_id):
+            return SimpleNamespace(engine_name="fake")
+
+        def create_run(self, _identity, _session_id, prompt, **_kwargs):
+            self.calls += 1
+            self.prompts.append(prompt)
+            result = {"summary": "已按用户方案拆解。", "tasks": [{
+                "client_key": "review-data", "title": "核对数据口径", "instruction_ref": "按用户方案核对销售表和退货口径。",
+                "depends_on": [], "required_capabilities": ["reasoning"], "preferred_member_id": "router",
+            }]}
+            return SimpleNamespace(status=RuntimeStatus.SUCCEEDED, result_text=json.dumps(result, ensure_ascii=False), run_id="router-user-plan")
+
+    starts: list[str] = []
+    service = TeamTurnService(conversations, teams, orchestrations, FakeControlPlane(), SimpleNamespace(start_ready=lambda _identity, orchestration_id: starts.append(orchestration_id)))
+    user_plan = "1. 先核对销售事实表和退货口径。\n2. 标明缺失字段，不要自行填补。\n3. 输出区域对比表。"
+
+    first = service.submit(identity, created.conversation.conversation_id, user_plan, "user-plan-1", "USER_PLAN_EXECUTE")
+    replay = service.submit(identity, created.conversation.conversation_id, user_plan, "user-plan-1", "USER_PLAN_EXECUTE")
+    with pytest.raises(DomainError) as changed_intent:
+        service.submit(identity, created.conversation.conversation_id, user_plan, "user-plan-1", "ROUTER_PROPOSE")
+
+    assert first.orchestration.status.value == "READY"
+    assert first.orchestration.approval_mode == "AUTO"
+    assert first.created is True and replay.created is False
+    assert replay.orchestration.orchestration_id == first.orchestration.orchestration_id
+    assert starts == [first.orchestration.orchestration_id]
+    assert "用户提交了自己的执行方案" in service.control_plane.prompts[0]
+    assert user_plan in service.control_plane.prompts[0]
+    assert changed_intent.value.code == "IDEMPOTENCY_CONFLICT"
+    event = repository.list_events(identity, first.orchestration.orchestration_id)[-1]
+    assert event.event_type == "router_plan_generated"
+    assert event.payload["plan_intent"] == "USER_PLAN_EXECUTE"
+
+
+def test_user_plan_invalid_router_output_does_not_create_or_start_tasks() -> None:
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    teams = TeamService()
+    draft = teams.create_draft(identity, "无效用户方案团队")
+    teams.add_member(identity, draft.team_id, 1, TeamMember("router", "employee-router", 1, "deployment-router", TeamMemberRole.ROUTER, "fake", capabilities=("reasoning",)))
+    teams.add_member(identity, draft.team_id, 1, TeamMember("finalizer", "employee-finalizer", 1, "deployment-finalizer", TeamMemberRole.FINALIZER, "fake", capabilities=("reasoning",)))
+    teams.publish(identity, draft.team_id, 1)
+    conversations = ConversationService()
+    created = TeamConversationService(conversations, teams).create_team_conversation(
+        identity, "无效用户方案", draft.team_id, 1, lambda _, member: f"session-{member.member_id}"
+    )
+    repository = InMemoryOrchestrationRepository()
+    orchestrations = OrchestrationService(repository, teams)
+
+    class InvalidPlanControlPlane:
+        def get_session(self, _identity, _session_id):
+            return SimpleNamespace(engine_name="fake")
+
+        def create_run(self, *_args, **_kwargs):
+            return SimpleNamespace(status=RuntimeStatus.SUCCEEDED, result_text="not a task graph", run_id="router-invalid-user-plan")
+
+    starts: list[str] = []
+    service = TeamTurnService(conversations, teams, orchestrations, InvalidPlanControlPlane(), SimpleNamespace(start_ready=lambda _identity, orchestration_id: starts.append(orchestration_id)))
+    with pytest.raises(DomainError) as invalid:
+        service.submit(identity, created.conversation.conversation_id, "先删数据然后分析", "user-plan-invalid", "USER_PLAN_EXECUTE")
+
+    assert invalid.value.code == "PLAN_INVALID"
+    assert repository.list_orchestrations(identity, created.conversation.conversation_id) == ()
+    assert starts == []
+
 def test_router_plan_parser_rejects_missing_instructions_and_invalid_dependencies() -> None:
     with pytest.raises(DomainError, match="instruction_ref"):
         TeamTurnService._parse_plan(json.dumps({"tasks": [{"client_key": "a", "title": "A"}]}))
@@ -157,7 +239,8 @@ def test_persistent_team_turn_queues_router_run_for_worker_without_calling_api_r
     )
     repository = InMemoryOrchestrationRepository()
     orchestrations = OrchestrationService(repository, teams)
-    service = TeamTurnService(conversations, teams, orchestrations, control_plane, SimpleNamespace(start_ready=lambda *_: ()))
+    started: list[str] = []
+    service = TeamTurnService(conversations, teams, orchestrations, control_plane, SimpleNamespace(start_ready=lambda _identity, orchestration_id: started.append(orchestration_id)))
 
     submission = service.submit(identity, created.conversation.conversation_id, "拆分一次无外部系统的测试任务", "turn-worker-1")
     replay = service.submit(identity, created.conversation.conversation_id, "拆分一次无外部系统的测试任务", "turn-worker-1")
@@ -184,6 +267,28 @@ def test_persistent_team_turn_queues_router_run_for_worker_without_calling_api_r
     assert repository.list_tasks(identity, completed.orchestration_id).items[0].client_key == "inspect"
     assert conversations.list_messages(identity, created.conversation.conversation_id)[-1].text == "已生成异步计划。"
 
+    direct_conversation = TeamConversationService(conversations, teams).create_team_conversation(
+        identity, "异步用户方案", draft.team_id, 1, lambda _, member: f"session-{member.member_id}-direct"
+    )
+    direct_conversation_id = direct_conversation.conversation.conversation_id
+    direct_text = "按顺序核对销售口径，再输出区域趋势表。"
+    direct = service.submit(identity, direct_conversation_id, direct_text, "turn-worker-direct", "USER_PLAN_EXECUTE")
+    assert direct.orchestration.status.value == "PLANNING"
+    assert direct.orchestration.approval_mode == "AUTO"
+    assert control_plane.persistence.input_message.text.find("用户提交了自己的执行方案") >= 0
+
+    control_plane.persistence.run = RunRecord(
+        "queued-router-run", "session-router-direct", identity.platform_id, identity.tenant_id,
+        "trace-router-direct", "c" * 64, run_snapshot, RuntimeStatus.SUCCEEDED,
+        result_text=json.dumps({"summary": "已忠实转换用户方案。", "tasks": [{"client_key": "verify-sales", "title": "核对销售口径", "instruction_ref": "按方案核对销售指标定义。", "required_capabilities": ["reasoning"], "preferred_member_id": "router"}]}, ensure_ascii=False),
+        worker_id="run-worker-direct", fencing_token=2,
+    )
+    service.reconcile_pending(identity, direct_conversation_id)
+    direct_done = orchestrations.get(identity, direct.orchestration.orchestration_id)
+    assert direct_done.status.value == "READY"
+    assert direct_done.approval_mode == "AUTO"
+    assert started == [direct_done.orchestration_id]
+    assert repository.list_tasks(identity, direct_done.orchestration_id).items[0].status.value == "READY"
 
 def test_async_router_unknown_member_plan_becomes_failed_state_instead_of_api_error() -> None:
     identity = FakeIdentityProvider().resolve_identity("admin-local")
@@ -198,8 +303,11 @@ def test_async_router_unknown_member_plan_becomes_failed_state_instead_of_api_er
     )
     repository = InMemoryOrchestrationRepository()
     orchestrations = OrchestrationService(repository, teams)
-    planning = orchestrations.create_planning(identity, created.conversation.conversation_id, draft.team_id, 1, "invalid-router-plan")
-    repository.append_event(identity, TaskEvent.new(planning.orchestration_id, "router_run_submitted", payload={"router_run_id": "router-run-invalid"}))
+    planning = orchestrations.create_planning(
+        identity, created.conversation.conversation_id, draft.team_id, 1, "invalid-router-plan",
+        approval_mode_override="AUTO", plan_intent="USER_PLAN_EXECUTE",
+    )
+    repository.append_event(identity, TaskEvent.new(planning.orchestration_id, "router_run_submitted", payload={"router_run_id": "router-run-invalid", "plan_intent": "USER_PLAN_EXECUTE"}))
 
     class FinishedControlPlane:
         persistence = object()
@@ -221,6 +329,7 @@ def test_async_router_unknown_member_plan_becomes_failed_state_instead_of_api_er
     assert failed.status.value == "FAILED"
     assert repository.list_tasks(identity, planning.orchestration_id).items == ()
     assert repository.list_events(identity, planning.orchestration_id)[-1].event_type == "router_plan_failed"
+    assert "你的方案校验失败" in conversations.list_messages(identity, created.conversation.conversation_id)[-1].text
 
 
 @pytest.mark.parametrize(

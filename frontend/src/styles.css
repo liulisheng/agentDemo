@@ -27,6 +27,7 @@ body { margin: 0; min-width: 320px; }
 .management-brand { display: flex; align-items: center; gap: 10px; padding: 20px 18px 28px; font-size: 16px; font-weight: 700; }
 .brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 9px; color: #fff; background: #3456d1; }
 .management-nav-label { padding: 0 18px 8px; color: #8b92a3; font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+.management-nav-section + .management-nav-section { margin-top: 18px; }
 .management-nav { display: grid; gap: 4px; padding: 0 10px; }
 .management-nav-link { padding: 11px 12px; border-radius: 8px; color: #4b5263; text-decoration: none; font-weight: 500; }
 .management-nav-link:hover { color: #2444be; background: #f3f6ff; }
@@ -1136,3 +1137,86 @@ body { color: var(--ink); background: var(--canvas); }
 .team-prototype-conversation-list.workbench-conversation-list .workbench-conversation-topline time { flex: 0 0 auto; color: var(--wb-muted); font-size: 10px; }
 .team-prototype-conversation-list.workbench-conversation-list .workbench-conversation-preview { display: -webkit-box; overflow: hidden; color: var(--wb-muted); font-size: 11px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .team-prototype-conversation-list.workbench-conversation-list .workbench-conversation-bottomline em { color: var(--wb-muted); font-size: 10px; font-style: normal; }
+
+/* 运行入口与团队管理复用员工工作台的浅色青绿色视觉基线。 */
+.runtime-launcher { --launch-ink: #183330; --launch-muted: #647672; --launch-line: #d6e2de; --launch-pine: #21645a; }
+.runtime-launcher-card { height: 100%; border-color: var(--launch-line); border-radius: 10px; box-shadow: none; }
+.runtime-launcher-card .ant-card-head-title { color: var(--launch-ink); font-weight: 650; }
+.runtime-launcher-card .ant-card-body { min-height: 190px; }
+.runtime-launcher-note { margin-top: 18px; padding: 12px 14px; border: 1px solid var(--launch-line); border-radius: 8px; color: var(--launch-muted); background: #f7faf8; }
+.team-management-page { --tm-ink: #183330; --tm-muted: #647672; --tm-line: #d6e2de; --tm-pine: #21645a; --tm-pine-soft: #e7f2ee; color: var(--tm-ink); }
+.team-management-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin-bottom: 18px; }
+.team-management-heading h2 { margin-bottom: 4px !important; color: var(--tm-ink); font-size: 27px; font-weight: 650; }
+.team-management-heading p { max-width: 760px; margin-bottom: 0; color: var(--tm-muted); }
+.team-management-layout { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); align-items: start; gap: 16px; margin-top: 14px; }
+.team-management-list, .team-management-detail { min-width: 0; }
+.team-management-list { display: grid; gap: 6px; align-content: start; padding: 10px; border: 1px solid var(--tm-line); border-radius: 10px; background: #fff; }
+.team-management-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 6px 9px; border-bottom: 1px solid #e7efec; }
+.team-management-list-head > div { display: grid; gap: 3px; }
+.team-management-list-head strong { color: var(--tm-ink); font-size: 13px; }
+.team-management-item { display: grid; width: 100%; gap: 6px; padding: 12px 11px; border: 1px solid transparent; border-radius: 8px; color: var(--tm-ink); background: transparent; text-align: left; cursor: pointer; }
+.team-management-item:hover { background: #f6f9f7; }
+.team-management-item.selected { border-color: #c8ddd6; border-left: 3px solid var(--tm-pine); background: var(--tm-pine-soft); }
+.team-management-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.team-management-item-top strong { font-size: 12px; font-weight: 650; }
+.team-management-item-meta { color: var(--tm-muted); font-size: 10px; }
+.team-management-detail { min-height: 440px; }
+.team-management-loading { display: flex; min-height: 180px; align-items: center; justify-content: center; gap: 12px; color: var(--tm-muted); }
+.team-management-empty { border-color: var(--tm-line); border-radius: 10px; }
+.team-management-modal-note { margin: 12px 0 0; }
+.team-configuration-editor { display: grid; gap: 14px; }
+.team-config-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 15px 17px; border: 1px solid var(--tm-line); border-radius: 10px; background: #fff; }
+.team-config-heading h3 { margin: 0 0 5px !important; color: var(--tm-ink); font-size: 18px; }
+.team-config-field { display: grid; gap: 6px; color: var(--tm-muted); font-size: 11px; font-weight: 600; }
+.team-config-field .ant-select, .team-config-field .ant-input-number { width: 100%; }
+.team-config-members { display: grid; gap: 10px; }
+.team-config-member { display: grid; gap: 12px; padding: 14px; border: 1px solid #e0e9e5; border-radius: 9px; background: #fff; }
+.team-config-member-head { display: flex; align-items: center; gap: 10px; }
+.team-config-avatar { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 50%; color: var(--tm-pine); background: var(--tm-pine-soft); font-size: 13px; font-weight: 700; }
+.team-config-member-name { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.team-config-member-name strong { color: var(--tm-ink); font-size: 12px; }
+.team-runtime-cell { display: grid; gap: 4px; min-height: 98px; padding: 11px 12px; border: 1px solid #e5ece9; border-left: 3px solid var(--tm-pine); border-radius: 7px; background: #fbfdfc; }
+.team-runtime-cell strong { color: var(--tm-ink); font-size: 12px; overflow-wrap: anywhere; }
+
+/* 对话和团队工作台固定在可视区域内，长消息/计划在各自面板滚动，避免整页被内容撑长。 */
+@media (min-width: 1121px) {
+  .management-shell:has(.employee-workbench, .team-prototype-page) { height: 100vh; min-height: 0; overflow: hidden; }
+  .management-shell:has(.employee-workbench, .team-prototype-page) > .ant-layout { height: 100%; min-height: 0; }
+  .management-content:has(.employee-workbench, .team-prototype-page) { height: calc(100vh - 70px); min-height: 0; overflow: hidden; }
+  .management-content:has(.employee-workbench, .team-prototype-page) > .employee-workbench,
+  .management-content:has(.employee-workbench, .team-prototype-page) > .team-prototype-page { display: flex; height: 100%; min-height: 0; flex-direction: column; }
+  .employee-workbench .workbench-grid { height: 100%; min-height: 0; }
+  .employee-workbench .workbench-grid,
+  .team-prototype-grid { flex: 1 1 0; }
+  .employee-workbench .workbench-conversation-panel { overflow: hidden; }
+  .employee-workbench .workbench-timeline { overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .employee-workbench .workbench-conversation-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .employee-workbench .workbench-details-panel { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .team-prototype-grid { height: auto; max-height: none; min-height: 0; }
+}
+
+@media (min-width: 721px) and (max-width: 1120px) {
+  .management-shell:has(.employee-workbench, .team-prototype-page) { height: auto; min-height: 100vh; overflow: visible; }
+  .management-shell:has(.employee-workbench, .team-prototype-page) > .ant-layout { height: auto; min-height: 100vh; }
+  .management-content:has(.employee-workbench, .team-prototype-page) { height: auto; min-height: calc(100vh - 70px); overflow: visible; }
+  .employee-workbench .workbench-conversation-panel { max-height: 68vh; overflow: hidden; }
+  .employee-workbench .workbench-conversation-list { max-height: 48vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .employee-workbench .workbench-details-panel { max-height: 75vh; overflow-y: auto; overscroll-behavior: contain; }
+  .employee-workbench .workbench-timeline { max-height: 68vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+}
+
+@media (max-width: 720px) {
+  .management-content:has(.employee-workbench, .team-prototype-page) { overflow-y: auto; }
+  .employee-workbench .workbench-timeline { max-height: 62vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .employee-workbench .workbench-details-panel { max-height: 70vh; overflow-y: auto; overscroll-behavior: contain; }
+  .team-prototype-events { max-height: 62vh; }
+}
+.team-runtime-cell a { width: max-content; font-size: 10px; }
+.team-config-member-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid #edf2f0; padding-top: 8px; }
+.team-config-add-member { display: grid; gap: 12px; padding: 15px; border: 1px dashed #bdcec7; border-radius: 9px; background: #fbfdfc; }
+.team-config-add-member h5 { margin: 0 !important; color: var(--tm-ink); }
+.team-config-runtime-summary { display: grid; align-content: center; gap: 4px; min-height: 66px; padding: 8px 10px; border-radius: 6px; background: var(--tm-pine-soft); font-size: 10px; }
+.team-config-capabilities { display: grid; gap: 8px; padding: 10px; border: 1px solid #e5ece9; border-radius: 7px; }
+.team-config-capabilities .ant-checkbox-group { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+@media (max-width: 900px) { .team-management-layout { grid-template-columns: 1fr; } .team-management-list { grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); } .team-management-list-head { grid-column: 1 / -1; } }
+@media (max-width: 600px) { .team-management-heading, .team-config-heading { align-items: flex-start; flex-direction: column; } .team-management-item-top { align-items: flex-start; flex-direction: column; } .team-config-member-foot { align-items: flex-start; flex-direction: column; } }

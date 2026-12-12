@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import { TeamWorkbench } from './TeamWorkbench'
@@ -24,14 +25,14 @@ const { api } = vi.hoisted(() => ({
 
 vi.mock('../../api/client', () => api)
 
-const draftTeam = {
-  team_id: 'team-1', version: 1, name: '分析团队', status: 'DRAFT',
+const publishedTeamBase = {
+  team_id: 'team-1', version: 1, name: '分析团队', status: 'PUBLISHED',
   orchestration_mode: 'HYBRID', approval_mode: 'CONFIRM', router_member_id: null, finalizer_member_id: null, members: [],
 }
 
 function renderWorkbench() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={queryClient}><TeamWorkbench fakeUser="admin-local" onSwitchToSingle={() => undefined} /></QueryClientProvider>)
+  return render(<QueryClientProvider client={queryClient}><MemoryRouter><TeamWorkbench fakeUser="admin-local" /></MemoryRouter></QueryClientProvider>)
 }
 
 beforeEach(() => {
@@ -44,8 +45,8 @@ beforeEach(() => {
   api.getRunReasoning.mockImplementation(async (runId: string) => ({ run_id: runId, payload_id: 'payload-1', status: 'AVAILABLE', view: 'ADMIN_DEBUG', engine_name: 'fake', redaction_version: 'USER_SAFE_V1', size_bytes: 18, truncated: false, content: [{ sequence: 1, event_type: 'reasoning/message', text: `成员思考正文 ${runId}` }] }))
   api.deleteRunReasoning.mockResolvedValue({ run_id: 'router-run-1', status: 'DELETED' })
   api.updateReasoningPolicy.mockResolvedValue({ enabled: true, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
-  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [draftTeam] })
-  api.getTeam.mockResolvedValue(draftTeam)
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [publishedTeamBase] })
+  api.getTeam.mockResolvedValue(publishedTeamBase)
   api.listTeamWorkerPools.mockResolvedValue({ team_id: 'team-1', items: [{ engine_name: 'fake', healthy: true, queue_depth: 0, active_workers: 0, max_concurrency: 4 }] })
   api.listTeamConversations.mockResolvedValue({ items: [{ conversation_id: 'conversation-1', title: '真实团队对话', conversation_mode: 'TEAM', team_id: 'team-1', team_version: 1, status: 'ACTIVE', updated_at: '2026-11-25T02:00:00Z' }] })
   api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
@@ -61,10 +62,10 @@ beforeEach(() => {
   api.bundleTeamArtifacts.mockResolvedValue({ artifact_id: 'bundle-1', conversation_id: 'conversation-1', orchestration_id: 'orchestration-1', task_id: null, run_id: null, attempt_no: null, filename: 'delivery.zip', mime_type: 'application/zip', size_bytes: 120, content_sha256: 'f'.repeat(64), source_engine: null, visibility: 'USER', status: 'READY', created_at: '2026-11-25T02:00:00Z' })
   api.deliverTeamArtifacts.mockResolvedValue({ items: [{ delivery_id: 'delivery-1', artifact_id: 'bundle-1', status: 'DELIVERED' }] })
   api.createTeam.mockResolvedValue({ team_id: 'team-2', version: 1, name: '新团队', status: 'DRAFT' })
-  api.addTeamMember.mockResolvedValue(draftTeam)
-  api.updateTeamPolicy.mockResolvedValue(draftTeam)
-  api.updateTeamRoles.mockResolvedValue(draftTeam)
-  api.publishTeam.mockResolvedValue({ ...draftTeam, status: 'PUBLISHED' })
+  api.addTeamMember.mockResolvedValue(publishedTeamBase)
+  api.updateTeamPolicy.mockResolvedValue(publishedTeamBase)
+  api.updateTeamRoles.mockResolvedValue(publishedTeamBase)
+  api.publishTeam.mockResolvedValue({ ...publishedTeamBase, status: 'PUBLISHED' })
   api.assignTeamTask.mockResolvedValue({ task_id: 'task-1', status: 'ASSIGNED', assigned_member_id: 'router-member', assignment_source: 'USER' })
   api.createTeamConversation.mockResolvedValue({ id: 'conversation-new', title: '新对话', conversation_mode: 'TEAM', team_id: 'team-1', team_version: 1 })
   api.submitTeamTurn.mockResolvedValue({ orchestration_id: 'orchestration-1', conversation_id: 'conversation-1', status: 'AWAITING_PLAN_APPROVAL', plan_revision: 1, router_run_id: 'router-run-1', summary: '计划已生成', task_count: 1, created: true })
@@ -91,6 +92,7 @@ test('workbench renders messages and task activity from APIs, not prototype fixt
 
   expect((await screen.findAllByText('来自 API 的真实任务')).length).toBeGreaterThan(0)
   expect(await screen.findByText('来自真实消息记录的任务需求')).toBeInTheDocument()
+  expect(screen.getByRole('region', { name: '团队消息与活动（可滚动）' })).toBeInTheDocument()
   expect(screen.queryByText('季度销售下降分析')).not.toBeInTheDocument()
   expect(screen.getAllByText('1').length).toBeGreaterThan(0)
 })
@@ -114,90 +116,23 @@ test('team timeline separates Router and member reasoning chains and exposes pol
   expect(container).toBeInTheDocument()
 })
 
-test('admin can configure a team member and publish the draft', async () => {
-  const user = userEvent.setup()
-  let mutableTeam: TeamVersionSummary = draftTeam
-  api.listTeams.mockImplementation(async () => ({ permissions: { can_manage: true, can_operate: true }, items: [mutableTeam] }))
-  api.getTeam.mockImplementation(async () => mutableTeam)
-  api.addTeamMember.mockImplementation(async (_teamId: string, _version: number, input: { employee_id: string; employee_version: number; deployment_id: string; role: 'MEMBER' | 'ROUTER' | 'FINALIZER'; engine_name: string; capabilities: string[] }) => {
-    const member: TeamMemberSummary = { member_id: `${input.role.toLowerCase()}-member`, ...input, model_route_id: 'route-1', max_concurrency: 1, status: 'ACTIVE' }
-    mutableTeam = { ...mutableTeam, members: [...mutableTeam.members, member], router_member_id: input.role === 'ROUTER' ? member.member_id : mutableTeam.router_member_id, finalizer_member_id: input.role === 'FINALIZER' ? member.member_id : mutableTeam.finalizer_member_id }
-    return mutableTeam
-  })
+test('team runtime page only selects published versions and links to separate management', async () => {
+  const published = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const newerDraft = { ...published, version: 2, status: 'DRAFT', name: '分析团队 v2' }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [published, newerDraft] })
+  api.getTeam.mockResolvedValue(published)
   renderWorkbench()
 
-  await user.click(await screen.findByRole('button', { name: /团队配置/ }))
-  const dialog = await screen.findByRole('dialog', { name: /团队配置/ })
-  expect(within(dialog).getByText('团队成员和能力')).toBeInTheDocument()
-  await user.selectOptions(within(dialog).getByLabelText('员工部署'), 'deployment-1')
-  await user.selectOptions(within(dialog).getByLabelText('团队角色'), 'ROUTER')
-  await user.click(within(dialog).getByRole('button', { name: '添加成员' }))
-  expect(api.addTeamMember).toHaveBeenCalledWith('team-1', 1, expect.objectContaining({ employee_id: 'employee-1', deployment_id: 'deployment-1', role: 'ROUTER', engine_name: 'fake' }), 'admin-local')
-  await user.selectOptions(within(dialog).getByLabelText('团队角色'), 'FINALIZER')
-  await user.click(within(dialog).getByRole('button', { name: '添加成员' }))
-  await user.click(within(dialog).getByRole('button', { name: '关闭' }))
-  await user.click(await screen.findByRole('button', { name: '发布团队版本' }))
-  expect(api.publishTeam).toHaveBeenCalledWith('team-1', 1, 'admin-local')
-})
-
-test('new team action saves a draft and opens its actual configuration', async () => {
-  const user = userEvent.setup()
-  const createdTeam = { ...draftTeam, team_id: 'team-2', name: '新团队' }
-  let teams = [draftTeam]
-  api.listTeams.mockImplementation(async () => ({ permissions: { can_manage: true, can_operate: true }, items: teams }))
-  api.createTeam.mockImplementation(async () => {
-    teams = [...teams, createdTeam]
-    return { team_id: createdTeam.team_id, version: 1, name: createdTeam.name, status: 'DRAFT' }
-  })
-  api.getTeam.mockImplementation(async (teamId: string) => teamId === 'team-2' ? createdTeam : draftTeam)
-  renderWorkbench()
-
-  await user.click(await screen.findByRole('button', { name: '新建团队' }))
-  expect((await screen.findAllByText('团队成员和能力')).length).toBeGreaterThanOrEqual(1)
-  await user.type(screen.getByLabelText('团队名称'), '新团队')
-  await user.click(await screen.findByLabelText('选择订单分析员工'))
-  await user.click(screen.getByLabelText('选择数据汇总员工'))
-  await user.selectOptions(screen.getByLabelText('新团队路由 Agent'), 'deployment-1')
-  await user.selectOptions(screen.getByLabelText('新团队汇总 Agent'), 'deployment-2')
-  await user.click(screen.getByRole('button', { name: '保存团队草稿' }))
-
-  expect(api.createTeam).toHaveBeenCalledWith('新团队', 'admin-local')
-  expect(await screen.findByRole('dialog', { name: '团队配置' })).toBeInTheDocument()
-  expect(screen.getByRole('option', { name: /新团队/ })).toBeInTheDocument()
-})
-
-test('new team uses the exact published Execution Profile version pinned by each Deployment', async () => {
-  const user = userEvent.setup()
-  const createdTeam = { ...draftTeam, team_id: 'team-2', name: '历史配置团队' }
-  let teams = [draftTeam]
-  api.listTeams.mockImplementation(async () => ({ permissions: { can_manage: true, can_operate: true }, items: teams }))
-  api.createTeam.mockImplementation(async () => {
-    teams = [...teams, createdTeam]
-    return { team_id: createdTeam.team_id, version: 1, name: createdTeam.name, status: 'DRAFT' }
-  })
-  api.getTeam.mockImplementation(async (teamId: string) => teamId === 'team-2' ? createdTeam : draftTeam)
-  api.listExecutionProfiles.mockResolvedValue({ items: [{ id: 'profile-1', tenant_id: 'tenant-a', version: 2, engine_name: 'fake', model_alias: 'latest draft', status: 'DRAFT' }] })
-  api.listExecutionProfileVersions.mockResolvedValue({ items: [{ id: 'profile-1', tenant_id: 'tenant-a', version: 1, engine_name: 'fake', model_alias: 'published pinned version', status: 'PUBLISHED' }] })
-
-  renderWorkbench()
-  await user.click(await screen.findByRole('button', { name: '新建团队' }))
-  await user.type(screen.getByLabelText('团队名称'), '历史配置团队')
-  await user.click(await screen.findByLabelText('选择订单分析员工'))
-  await user.click(screen.getByLabelText('选择数据汇总员工'))
-  await user.selectOptions(screen.getByLabelText('新团队路由 Agent'), 'deployment-1')
-  await user.selectOptions(screen.getByLabelText('新团队汇总 Agent'), 'deployment-2')
-
-  expect(await screen.findAllByText(/fake · 测试模型 · reasoning/)).toHaveLength(2)
-  await user.click(screen.getByRole('button', { name: '保存团队草稿' }))
-
-  expect(api.listExecutionProfileVersions).toHaveBeenCalledWith('profile-1', 'admin-local')
-  expect(api.addTeamMember).toHaveBeenCalledTimes(2)
-  expect(api.addTeamMember).toHaveBeenNthCalledWith(1, 'team-2', 1, expect.objectContaining({ engine_name: 'fake' }), 'admin-local')
+  expect(await screen.findByRole('option', { name: /分析团队 · v1 · 已发布/ })).toBeInTheDocument()
+  expect(screen.queryByRole('option', { name: /分析团队 v2/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /新建团队/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /团队配置/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: '管理团队' })).toHaveAttribute('href', '/enterprise/teams')
 })
 
 test('shows Router planning as queued and blocks another team turn until the Worker returns a plan', async () => {
   const user = userEvent.setup()
-  const publishedTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const publishedTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [publishedTeam] })
   api.getTeam.mockResolvedValue(publishedTeam)
   let workerPlanQueued = false
@@ -225,8 +160,30 @@ test('shows Router planning as queued and blocks another team turn until the Wor
   expect(screen.getByLabelText('提交新的团队任务')).toBeDisabled()
 })
 
+test('user-provided plan submits direct execution intent and explains the validation gate', async () => {
+  const user = userEvent.setup()
+  const published = { ...publishedTeamBase, members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [published] })
+  api.getTeam.mockResolvedValue(published)
+  api.submitTeamTurn.mockResolvedValue({ orchestration_id: 'orchestration-user-plan', conversation_id: 'conversation-1', status: 'PLANNING', plan_revision: 1, router_run_id: 'router-run-user-plan', summary: '正在转换用户方案', task_count: 0, created: true })
+  renderWorkbench()
+
+  const input = await screen.findByLabelText('提交新的团队任务')
+  await waitFor(() => expect(input).toBeEnabled())
+  const planIntent = screen.getByRole('combobox', { name: '方案处理方式' })
+  fireEvent.change(planIntent, { target: { value: 'USER_PLAN_EXECUTE' } })
+  expect(planIntent).toHaveValue('USER_PLAN_EXECUTE')
+  await user.type(input, '1. 核对数据口径\\n2. 输出区域趋势表')
+  expect(input).toHaveValue('1. 核对数据口径\\n2. 输出区域趋势表')
+  expect(screen.getByRole('button', { name: '提交团队任务' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: '提交团队任务' }))
+
+  expect(api.submitTeamTurn).toHaveBeenCalledWith('conversation-1', expect.objectContaining({ plan_intent: 'USER_PLAN_EXECUTE', text: expect.stringContaining('核对数据口径') }), 'admin-local')
+  expect(await screen.findByText('你的方案已排队，Router 正在转换任务并校验；通过后会自动启动。')).toBeInTheDocument()
+})
+
 test('shows plan approval state in the Router timeline summary', async () => {
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
   api.getTeam.mockResolvedValue(memberTeam)
   api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
@@ -245,7 +202,7 @@ test('shows plan approval state in the Router timeline summary', async () => {
 })
 
 test('keeps the generated-plan summary when a task fails after Router planning', async () => {
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
   api.getTeam.mockResolvedValue(memberTeam)
   api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
@@ -266,7 +223,7 @@ test('keeps the generated-plan summary when a task fails after Router planning',
 
 test('shows Router failure instead of a generated-plan status when no tasks were created', async () => {
   const user = userEvent.setup()
-  const publishedTeam = { ...draftTeam, status: 'PUBLISHED', router_member_id: 'router-member', members: [
+  const publishedTeam = { ...publishedTeamBase, status: 'PUBLISHED', router_member_id: 'router-member', members: [
     { member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' },
   ] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [publishedTeam] })
@@ -306,7 +263,7 @@ test('shows Router failure instead of a generated-plan status when no tasks were
 
 test('member activity opens task and recent event dialogs using the selected task', async () => {
   const user = userEvent.setup()
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
   api.getTeam.mockResolvedValue(memberTeam)
   renderWorkbench()
@@ -323,7 +280,7 @@ test('member activity opens task and recent event dialogs using the selected tas
 
 test('shows an assigned task in member activity while its Run waits in the Worker queue', async () => {
   const user = userEvent.setup()
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
   api.getTeam.mockResolvedValue(memberTeam)
   api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
@@ -340,7 +297,7 @@ test('shows an assigned task in member activity while its Run waits in the Worke
 })
 
 test('shows persisted phase, attempt and trace details in member activity', async () => {
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
   api.getTeam.mockResolvedValue(memberTeam)
   api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
@@ -357,7 +314,7 @@ test('shows persisted phase, attempt and trace details in member activity', asyn
 
 test('allows an operator to retry failed tasks and cancel an orchestration', async () => {
   const user = userEvent.setup()
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: false, can_operate: true }, items: [memberTeam] })
   api.getTeam.mockResolvedValue(memberTeam)
   api.getTeamActivity.mockResolvedValue({ conversation_id: 'conversation-1', items: [{
@@ -386,7 +343,7 @@ test('allows an operator to retry failed tasks and cancel an orchestration', asy
 
 test('replan action submits a new Router request without replacing the current plan', async () => {
   const user = userEvent.setup()
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [
     { member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' },
     { member_id: 'member-2', employee_id: 'employee-2', employee_version: 1, deployment_id: 'deployment-2', role: 'MEMBER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' },
   ] }
@@ -409,7 +366,7 @@ test('replan action submits a new Router request without replacing the current p
 
 test('operator can assign a ready task to a team member from task details', async () => {
   const user = userEvent.setup()
-  const memberTeam = { ...draftTeam, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const memberTeam = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: 'route-1', capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [memberTeam] })
   api.getTeam.mockResolvedValue(memberTeam)
   api.listOrchestrationTasks.mockResolvedValue({ items: [{ task_id: 'task-1', client_key: 'analyze', title: '待分配任务', status: 'READY', assigned_member_id: null, assignment_source: null, attempt: 0, error_code: null, required_capabilities: ['reasoning'], engine_name: null, worker_pool: null, output_ref: null, depends_on: [], latest_attempt: null }], next_cursor: null })
@@ -437,22 +394,21 @@ test('artifact preview can be packaged and delivered to the Web workbench', asyn
   expect(api.deliverTeamArtifacts).toHaveBeenCalledWith('orchestration-1', expect.objectContaining({ artifact_ids: ['bundle-1'], channel_name: 'web' }), 'admin-local')
 })
 
-test('viewer can inspect team configuration but cannot create, publish or edit members', async () => {
-  const user = userEvent.setup()
-  api.listTeams.mockResolvedValue({ permissions: { can_manage: false, can_operate: false }, items: [{ ...draftTeam, members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER', engine_name: 'fake', model_route_id: null, capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }] })
-  api.getTeam.mockResolvedValue({ ...draftTeam, members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER', engine_name: 'fake', model_route_id: null, capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] })
+test('read-only member can view team activity but sees no team configuration controls', async () => {
+  const published = { ...publishedTeamBase, status: 'PUBLISHED', members: [{ member_id: 'router-member', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: null, capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  api.listTeams.mockResolvedValue({ permissions: { can_manage: false, can_operate: false }, items: [published] })
+  api.getTeam.mockResolvedValue(published)
   renderWorkbench()
 
-  expect(screen.queryByRole('button', { name: '新建团队' })).not.toBeInTheDocument()
-  await user.click(await screen.findByRole('button', { name: '团队配置 · 只读' }))
-  const dialog = await screen.findByRole('dialog', { name: '团队配置' })
-  expect(within(dialog).queryByRole('button', { name: '添加成员' })).not.toBeInTheDocument()
-  expect(within(dialog).queryByRole('button', { name: '发布团队版本' })).not.toBeInTheDocument()
+  expect(await screen.findByRole('option', { name: /分析团队 · v1 · 已发布/ })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /新建团队/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /团队配置/ })).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: '管理团队' })).toHaveAttribute('href', '/enterprise/teams')
 })
 
-test('conversation activity stays on its bound team version while a newer draft is selected', async () => {
-  const oldVersion = { ...draftTeam, version: 1, status: 'PUBLISHED', members: [{ member_id: 'old-router', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: null, capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
-  const currentDraft = { ...draftTeam, version: 2, status: 'DRAFT', name: '分析团队 v2' }
+test('runtime selector excludes drafts and existing Conversation remains pinned to its published version', async () => {
+  const oldVersion = { ...publishedTeamBase, version: 1, status: 'PUBLISHED', members: [{ member_id: 'old-router', employee_id: 'employee-1', employee_version: 1, deployment_id: 'deployment-1', role: 'ROUTER' as const, engine_name: 'fake', model_route_id: null, capabilities: ['reasoning'], max_concurrency: 1, status: 'ACTIVE' }] }
+  const currentDraft = { ...publishedTeamBase, version: 2, status: 'DRAFT', name: '分析团队 v2' }
   api.listTeams.mockResolvedValue({ permissions: { can_manage: true, can_operate: true }, items: [currentDraft, oldVersion] })
   api.getTeam.mockImplementation(async (_teamId: string, version: number) => version === 1 ? oldVersion : currentDraft)
   api.listTeamConversations.mockResolvedValue({ items: [{ conversation_id: 'conversation-1', title: '旧版固定对话', conversation_mode: 'TEAM', team_id: 'team-1', team_version: 1, status: 'ACTIVE', updated_at: '2026-11-25T02:00:00Z' }] })
@@ -460,7 +416,7 @@ test('conversation activity stays on its bound team version while a newer draft 
 
   expect(await screen.findByText('ROUTER · fake')).toBeInTheDocument()
   expect(within(screen.getByRole('main', { name: '团队群聊时间线' })).getByText('TEAM · v1')).toBeInTheDocument()
-  expect(screen.getByRole('option', { name: /分析团队 v2/ })).toBeInTheDocument()
+  expect(screen.queryByRole('option', { name: /分析团队 v2/ })).not.toBeInTheDocument()
 })
 
 test('team list empty and error states offer the matching next action', async () => {

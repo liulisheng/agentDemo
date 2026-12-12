@@ -1,50 +1,37 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 
 import {
   bundleTeamArtifacts,
   assignTeamTask,
-  addTeamMember,
   approveTeamPlan,
   cancelTeamTask,
   cancelTeamOrchestration,
-  createTeam,
   createTeamConversation,
   deliverTeamArtifacts,
   downloadArtifact,
   deleteRunReasoning,
-  forkTeamRevision,
   getConversationMessages,
   getOrchestrationReasoning,
   getReasoningPolicy,
   getRunReasoning,
-  getDeploymentRuntimeConfig,
-  getEffectiveEngineProfileDefault,
-  getEffectiveModelRouteDefault,
   getTeam,
   getTeamActivity,
-  listDeployments,
   listDigitalEmployees,
-  listEngineProviders,
-  listExecutionProfileVersions,
   listOrchestrationArtifacts,
   listOrchestrationEvents,
   listOrchestrationTasks,
-  listModelRoutes,
   listTeamConversations,
   listTeamWorkerPools,
   listTeams,
   pauseTeamOrchestration,
   previewArtifact,
-  publishTeam,
-  removeTeamMember,
   replanTeamOrchestration,
   retryTeamTask,
   resumeTeamOrchestration,
   submitTeamTurn,
-  updateTeamPolicy,
-  updateTeamRoles,
   updateReasoningPolicy,
 } from '../../api/client'
 import type {
@@ -52,17 +39,15 @@ import type {
   OrchestrationEventSummary,
   OrchestrationTaskSummary,
   TeamArtifactSummary,
-  TeamMemberSummary,
   TeamVersionSummary,
 } from '../../api/client'
 import { ReasoningPolicyDialog } from './ReasoningPolicyDialog'
 
 interface TeamWorkbenchProps {
   fakeUser: string
-  onSwitchToSingle: () => void
 }
 
-type DialogKind = 'config' | 'plan' | 'task' | 'event' | 'reasoning' | 'preview' | 'delivery' | null
+type DialogKind = 'plan' | 'task' | 'event' | 'reasoning' | 'preview' | 'delivery' | null
 
 const terminalTaskStatuses = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED', 'SKIPPED'])
 
@@ -134,35 +119,19 @@ function eventFields(event: OrchestrationEventSummary): Array<{ label: string; v
     }))
 }
 
-export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps) {
+export function TeamWorkbench({ fakeUser }: TeamWorkbenchProps) {
   const queryClient = useQueryClient()
   const [selectedTeamKey, setSelectedTeamKey] = useState<string | null>(null)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [conversationSearch, setConversationSearch] = useState('')
   const [taskInput, setTaskInput] = useState('')
-  const [newTeamName, setNewTeamName] = useState('')
-  const [newTeamOpen, setNewTeamOpen] = useState(false)
+  const [planIntent, setPlanIntent] = useState<'ROUTER_PROPOSE' | 'USER_PLAN_EXECUTE'>('ROUTER_PROPOSE')
   const [dialog, setDialog] = useState<DialogKind>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [assignmentMemberId, setAssignmentMemberId] = useState('')
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
   const [selectedReasoningRunId, setSelectedReasoningRunId] = useState<string | null>(null)
-  const [selectedDeploymentId, setSelectedDeploymentId] = useState('')
-  const [selectedRole, setSelectedRole] = useState<'MEMBER' | 'ROUTER' | 'FINALIZER'>('MEMBER')
-  const [memberConcurrency, setMemberConcurrency] = useState(1)
-  const [memberCapabilities, setMemberCapabilities] = useState<string[]>([])
-  const [orchestrationMode, setOrchestrationMode] = useState<'USER' | 'ROUTER' | 'HYBRID'>('HYBRID')
-  const [approvalMode, setApprovalMode] = useState<'CONFIRM' | 'AUTO' | 'MANUAL'>('CONFIRM')
-  const [maxConcurrency, setMaxConcurrency] = useState(3)
-  const [deliveryPolicy, setDeliveryPolicy] = useState<'CONFIRM' | 'ATTACHMENTS' | 'MANUAL'>('CONFIRM')
-  const [routerMemberId, setRouterMemberId] = useState('')
-  const [finalizerMemberId, setFinalizerMemberId] = useState('')
-  const [newTeamMode, setNewTeamMode] = useState<'USER' | 'ROUTER' | 'HYBRID'>('HYBRID')
-  const [newTeamConcurrency, setNewTeamConcurrency] = useState(3)
-  const [newTeamSelectedDeployments, setNewTeamSelectedDeployments] = useState<string[]>([])
-  const [newTeamRouterDeployment, setNewTeamRouterDeployment] = useState('')
-  const [newTeamFinalizerDeployment, setNewTeamFinalizerDeployment] = useState('')
   const [deliverySelection, setDeliverySelection] = useState<string[]>([])
   const [deliveryPending, setDeliveryPending] = useState(false)
   const [reasoningPolicyOpen, setReasoningPolicyOpen] = useState(false)
@@ -178,7 +147,7 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
     },
     onError: (error) => setNotice(error instanceof Error ? `保存思考链策略失败：${error.message}` : '保存思考链策略失败，请重试。'),
   })
-  const teams = teamsQuery.data?.items ?? []
+  const teams = (teamsQuery.data?.items ?? []).filter((item) => item.status === 'PUBLISHED')
   const selectedTeam = useMemo(() => {
     const key = selectedTeamKey ?? (teams[0] ? `${teams[0].team_id}:${teams[0].version}` : null)
     return teams.find((team) => `${team.team_id}:${team.version}` === key) ?? null
@@ -277,66 +246,10 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
     },
     onError: (error) => setNotice(error instanceof Error ? `删除思考链失败：${error.message}` : '删除思考链失败，请重试。'),
   })
-  // 团队成员可能固定到历史已发布 Deployment；员工目录当前版本即使已 DRAFT，也必须能被读取用于显示来源和名称。
-  const employeesQuery = useQuery({ queryKey: ['team-config-employees', fakeUser], queryFn: () => listDigitalEmployees({ limit: 200 }, fakeUser), enabled: Boolean(team) || newTeamOpen })
-  const deploymentsQuery = useQuery({ queryKey: ['team-config-deployments', fakeUser], queryFn: () => listDeployments({ status: 'ACTIVE', limit: 200 }, fakeUser), enabled: dialog === 'config' || newTeamOpen })
-  const effectiveProfileQuery = useQuery({ queryKey: ['team-config-effective-profile', fakeUser], queryFn: () => getEffectiveEngineProfileDefault(fakeUser), enabled: dialog === 'config' || newTeamOpen })
-  const effectiveRouteQuery = useQuery({ queryKey: ['team-config-effective-route', fakeUser], queryFn: () => getEffectiveModelRouteDefault(fakeUser), enabled: dialog === 'config' || newTeamOpen })
-  const enginesQuery = useQuery({ queryKey: ['team-config-engines', fakeUser], queryFn: () => listEngineProviders(fakeUser), enabled: Boolean(team) || newTeamOpen })
-  const routesQuery = useQuery({ queryKey: ['team-config-model-routes', fakeUser], queryFn: () => listModelRoutes(fakeUser), enabled: dialog === 'config' || newTeamOpen })
-  const deployments = deploymentsQuery.data?.items ?? []
-  const selectedNewDeployments = deployments.filter((deployment) => newTeamSelectedDeployments.includes(deployment.id))
-  const newDeploymentRuntimeQueries = useQueries({
-    queries: selectedNewDeployments.map((deployment) => ({
-      queryKey: ['team-config-new-deployment-runtime', fakeUser, deployment.id],
-      queryFn: () => getDeploymentRuntimeConfig(deployment.id, fakeUser),
-      enabled: newTeamOpen,
-    })),
-  })
-  const newDeploymentProfileRefs = selectedNewDeployments.map((deployment, index) => {
-    const revision = newDeploymentRuntimeQueries[index]?.data?.revision
-    const useOverride = revision?.mode === 'OVERRIDE' && Boolean(revision.execution_profile_id)
-    return {
-      profile_id: useOverride ? revision?.execution_profile_id : effectiveProfileQuery.data?.profile?.profile_id,
-      profile_version: useOverride ? revision?.execution_profile_version : effectiveProfileQuery.data?.profile?.version,
-    }
-  })
-  const newDeploymentProfileQueries = useQueries({
-    queries: selectedNewDeployments.map((deployment, index) => {
-      const profileId = newDeploymentProfileRefs[index]?.profile_id
-      return {
-        queryKey: ['team-config-new-profile-versions', fakeUser, deployment.id, profileId],
-        queryFn: () => listExecutionProfileVersions(profileId!, fakeUser),
-        enabled: newTeamOpen && Boolean(profileId),
-      }
-    }),
-  })
-  const selectedNewProfiles = selectedNewDeployments.map((_deployment, index) => {
-    const ref = newDeploymentProfileRefs[index]
-    return newDeploymentProfileQueries[index]?.data?.items.find((profile) => profile.id === ref?.profile_id && profile.version === ref.profile_version) ?? null
-  })
-  const newTeamProfilesReady = selectedNewDeployments.length >= 2 && selectedNewProfiles.every((profile) => Boolean(profile && profile.status === 'PUBLISHED' && enginesQuery.data?.items.some((engine) => engine.engine_name === profile.engine_name)))
-  const selectedDeployment = deployments.find((deployment) => deployment.id === selectedDeploymentId) ?? deployments[0] ?? null
-  const runtimeConfigQuery = useQuery({
-    queryKey: ['team-config-runtime', fakeUser, selectedDeployment?.id],
-    queryFn: () => getDeploymentRuntimeConfig(selectedDeployment!.id, fakeUser),
-    enabled: Boolean(selectedDeployment && (dialog === 'config' || newTeamOpen)),
-  })
-  const runtimeRevision = runtimeConfigQuery.data?.revision
-  const effectiveProfile = effectiveProfileQuery.data?.profile
-  const profileId = runtimeRevision?.mode === 'OVERRIDE' && runtimeRevision.execution_profile_id ? runtimeRevision.execution_profile_id : effectiveProfile?.profile_id
-  const profileVersion = runtimeRevision?.mode === 'OVERRIDE' && runtimeRevision.execution_profile_version ? runtimeRevision.execution_profile_version : effectiveProfile?.version
-  const selectedProfileVersionsQuery = useQuery({
-    queryKey: ['team-config-selected-profile-versions', fakeUser, profileId],
-    queryFn: () => listExecutionProfileVersions(profileId!, fakeUser),
-    enabled: Boolean(profileId && (dialog === 'config' || newTeamOpen)),
-  })
-  const selectedProfile = selectedProfileVersionsQuery.data?.items.find((profile) => profile.id === profileId && profile.version === profileVersion) ?? null
-  const selectedEngine = enginesQuery.data?.items.find((engine) => engine.engine_name === selectedProfile?.engine_name) ?? null
-  const selectedRouteId = runtimeRevision?.mode === 'OVERRIDE' && runtimeRevision.model_route_id ? runtimeRevision.model_route_id : effectiveRouteQuery.data?.route?.route_id
+  // Team workbench 只读取员工名称显示；编辑和发布配置由团队管理页面负责。
+  const employeesQuery = useQuery({ queryKey: ['team-workbench-employees', fakeUser], queryFn: () => listDigitalEmployees({ limit: 200 }, fakeUser), enabled: Boolean(team) })
   const employees = employeesQuery.data?.items ?? []
   const members = contextTeam?.members ?? []
-  const configMembers = team?.members ?? []
   const allTasks = tasksQuery.data?.items ?? []
   const messageItems = (messagesQuery.data?.items ?? []).filter((message) => message.source !== 'system')
   const events = eventsQuery.data?.items ?? []
@@ -357,22 +270,6 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
   }, [allTasks])
 
   useEffect(() => {
-    if (!selectedDeploymentId && deployments.length) setSelectedDeploymentId(deployments[0].id)
-  }, [deployments, selectedDeploymentId])
-  useEffect(() => {
-    if (team) {
-      setOrchestrationMode((team.orchestration_mode as 'USER' | 'ROUTER' | 'HYBRID') || 'HYBRID')
-      setApprovalMode((team.approval_mode as 'CONFIRM' | 'AUTO' | 'MANUAL') || 'CONFIRM')
-      setMaxConcurrency(team.max_concurrency ?? 3)
-      setDeliveryPolicy(team.delivery_policy ?? 'CONFIRM')
-      setRouterMemberId(team.router_member_id ?? '')
-      setFinalizerMemberId(team.finalizer_member_id ?? '')
-    }
-  }, [team?.team_id, team?.version, team?.orchestration_mode, team?.approval_mode])
-  useEffect(() => {
-    setMemberCapabilities(Object.entries(selectedEngine?.capabilities ?? {}).filter(([, enabled]) => enabled).map(([name]) => name))
-  }, [selectedEngine?.engine_name])
-  useEffect(() => {
     setAssignmentMemberId(selectedTask?.assigned_member_id ?? members[0]?.member_id ?? '')
   }, [selectedTask?.task_id, selectedTask?.assigned_member_id, members.length])
   useEffect(() => {
@@ -380,7 +277,6 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
     const closeOnEscape = (event: Event) => {
       event.preventDefault()
       setDialog(null)
-      setNewTeamOpen(false)
     }
     dialogs.forEach((element) => {
       element.addEventListener('cancel', closeOnEscape)
@@ -398,165 +294,9 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
         try { element.close() } catch { element.removeAttribute('open') }
       }
     })
-  }, [dialog, newTeamOpen, selectedTaskId, selectedArtifactId])
+  }, [dialog, selectedTaskId, selectedArtifactId])
 
-  const invalidateTeam = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['team-workbench-teams', fakeUser] }),
-      queryClient.invalidateQueries({ queryKey: ['team-workbench-detail', fakeUser] }),
-      queryClient.invalidateQueries({ queryKey: ['team-workbench-team-conversations', fakeUser] }),
-    ])
-  }
 
-  async function saveTeamDraft() {
-    const name = newTeamName.trim()
-    if (!name) return
-    let created: { team_id: string; version: number; name: string; status: string } | null = null
-    try {
-      if (newTeamSelectedDeployments.length < 2 || !newTeamRouterDeployment || !newTeamFinalizerDeployment || newTeamRouterDeployment === newTeamFinalizerDeployment || !newTeamSelectedDeployments.includes(newTeamRouterDeployment) || !newTeamSelectedDeployments.includes(newTeamFinalizerDeployment)) {
-        throw new Error('请至少选择两名成员，并分别指定不同的 Router Agent 和 Finalizer。')
-      }
-      const defaultProfile = effectiveProfileQuery.data ?? await getEffectiveEngineProfileDefault(fakeUser)
-      const defaultRoute = effectiveRouteQuery.data ?? await getEffectiveModelRouteDefault(fakeUser)
-      const providers = enginesQuery.data?.items ?? (await listEngineProviders(fakeUser)).items
-      const chosenDeployments = deployments.filter((deployment) => newTeamSelectedDeployments.includes(deployment.id))
-      const members = await Promise.all(chosenDeployments.map(async (deployment) => {
-        const runtime = await getDeploymentRuntimeConfig(deployment.id, fakeUser)
-        const revision = runtime.revision
-        const useOverride = revision?.mode === 'OVERRIDE'
-        const profileId = useOverride && revision?.execution_profile_id ? revision.execution_profile_id : defaultProfile.profile?.profile_id
-        const profileVersion = useOverride && revision?.execution_profile_version ? revision.execution_profile_version : defaultProfile.profile?.version
-        const profile = profileId && profileVersion
-          ? (await listExecutionProfileVersions(profileId, fakeUser)).items.find((item) => item.id === profileId && item.version === profileVersion)
-          : undefined
-        if (!profile || profile.status !== 'PUBLISHED') throw new Error(`部署“${deployment.id}”没有可用的已发布 EngineProvider 配置。`)
-        const provider = providers.find((item) => item.engine_name === profile.engine_name)
-        if (!provider) throw new Error(`EngineProvider“${profile.engine_name}”当前未注册。`)
-        const routeId = useOverride && revision?.model_route_id ? revision.model_route_id : defaultRoute.route?.route_id ?? null
-        return {
-          deployment,
-          engine_name: profile.engine_name,
-          model_route_id: routeId,
-          capabilities: Object.entries(provider.capabilities).filter(([, supported]) => supported).map(([capability]) => capability),
-          role: deployment.id === newTeamRouterDeployment ? 'ROUTER' as const : deployment.id === newTeamFinalizerDeployment ? 'FINALIZER' as const : 'MEMBER' as const,
-        }
-      }))
-      created = await createTeam(name, fakeUser)
-      await updateTeamPolicy(created.team_id, created.version, {
-        orchestration_mode: newTeamMode,
-        approval_mode: 'CONFIRM',
-        max_concurrency: newTeamConcurrency,
-        delivery_policy: 'CONFIRM',
-      }, fakeUser)
-      for (const member of members) {
-        await addTeamMember(created.team_id, created.version, {
-          employee_id: member.deployment.employee_id,
-          employee_version: member.deployment.version,
-          deployment_id: member.deployment.id,
-          role: member.role,
-          engine_name: member.engine_name,
-          model_route_id: member.model_route_id,
-          capabilities: member.capabilities,
-          max_concurrency: 1,
-        }, fakeUser)
-      }
-      setNewTeamName('')
-      setNewTeamSelectedDeployments([])
-      setNewTeamRouterDeployment('')
-      setNewTeamFinalizerDeployment('')
-      setNewTeamOpen(false)
-      setSelectedTeamKey(`${created.team_id}:${created.version}`)
-      await invalidateTeam()
-      setNotice(`团队草稿“${name}”及 ${members.length} 名成员已创建，请检查配置后发布。`)
-      setDialog('config')
-    } catch (error) {
-      if (created) {
-        setNewTeamOpen(false)
-        setSelectedTeamKey(`${created.team_id}:${created.version}`)
-        await invalidateTeam()
-        setDialog('config')
-      }
-      setNotice(error instanceof Error ? `创建团队失败：${error.message}` : '创建团队失败，请重试。')
-    }
-  }
-
-  async function createRevision() {
-    if (!team) return
-    try {
-      const draft = await forkTeamRevision(team.team_id, team.version, fakeUser)
-      setSelectedTeamKey(`${draft.team_id}:${draft.version}`)
-      await invalidateTeam()
-      setNotice(`已创建团队配置草稿 v${draft.version}；已有对话仍固定使用原版本。`)
-    } catch (error) {
-      setNotice(error instanceof Error ? `创建配置草稿失败：${error.message}` : '创建配置草稿失败，请重试。')
-    }
-  }
-
-  async function addMember() {
-    if (!team || !selectedDeployment || !selectedProfile || !runtimeRevision) return
-    try {
-      const result = await addTeamMember(team.team_id, team.version, {
-        employee_id: selectedDeployment.employee_id,
-        employee_version: selectedDeployment.version,
-        deployment_id: selectedDeployment.id,
-        role: selectedRole,
-        engine_name: selectedProfile.engine_name,
-        model_route_id: selectedRouteId ?? null,
-        capabilities: memberCapabilities,
-        max_concurrency: memberConcurrency,
-      }, fakeUser)
-      queryClient.setQueryData(['team-workbench-detail', fakeUser, team.team_id, team.version], result)
-      await invalidateTeam()
-      setNotice(`已将“${employees.find((employee) => employee.id === selectedDeployment.employee_id)?.name ?? selectedDeployment.employee_id}”加入团队。`)
-    } catch (error) {
-      setNotice(error instanceof Error ? `添加成员失败：${error.message}` : '添加成员失败，请重试。')
-    }
-  }
-
-  async function removeMember(member: TeamMemberSummary) {
-    if (!team) return
-    try {
-      const result = await removeTeamMember(team.team_id, team.version, member.member_id, fakeUser)
-      queryClient.setQueryData(['team-workbench-detail', fakeUser, team.team_id, team.version], result)
-      await invalidateTeam()
-      setNotice('团队成员已从此草稿版本移除。')
-    } catch (error) {
-      setNotice(error instanceof Error ? `移除成员失败：${error.message}` : '移除成员失败，请重试。')
-    }
-  }
-
-  async function savePolicy() {
-    if (!team || team.status !== 'DRAFT') return
-    try {
-      const result = await updateTeamPolicy(team.team_id, team.version, {
-        orchestration_mode: orchestrationMode,
-        approval_mode: approvalMode,
-        max_concurrency: maxConcurrency,
-        delivery_policy: deliveryPolicy,
-      }, fakeUser)
-      queryClient.setQueryData(['team-workbench-detail', fakeUser, team.team_id, team.version], result)
-      if (routerMemberId && finalizerMemberId && routerMemberId !== finalizerMemberId) {
-        const roles = await updateTeamRoles(team.team_id, team.version, { router_member_id: routerMemberId, finalizer_member_id: finalizerMemberId }, fakeUser)
-        queryClient.setQueryData(['team-workbench-detail', fakeUser, team.team_id, team.version], roles)
-      }
-      await invalidateTeam()
-      setNotice('团队编排和计划审批策略已保存到当前草稿。')
-    } catch (error) {
-      setNotice(error instanceof Error ? `保存团队配置失败：${error.message}` : '保存团队配置失败，请重试。')
-    }
-  }
-
-  async function publishCurrentTeam() {
-    if (!team || team.status !== 'DRAFT') return
-    try {
-      const published = await publishTeam(team.team_id, team.version, fakeUser)
-      queryClient.setQueryData(['team-workbench-detail', fakeUser, team.team_id, team.version], published)
-      setNotice(`团队版本 v${published.version} 已发布，可以创建新的团队对话。`)
-      await invalidateTeam()
-    } catch (error) {
-      setNotice(error instanceof Error ? `发布团队失败：${error.message}` : '发布团队失败，请检查 Router 和 Finalizer 配置。')
-    }
-  }
 
   async function createConversation() {
     if (!team || team.status !== 'PUBLISHED') return
@@ -574,11 +314,14 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
     event.preventDefault()
     if (!activeConversationId || !taskInput.trim() || status === 'PLANNING') return
     try {
-      const result = await submitTeamTurn(activeConversationId, { text: taskInput.trim(), idempotency_key: crypto.randomUUID() }, fakeUser)
+      const result = await submitTeamTurn(activeConversationId, { text: taskInput.trim(), idempotency_key: crypto.randomUUID(), plan_intent: planIntent }, fakeUser)
       setTaskInput('')
       setNotice(result.status === 'PLANNING'
-        ? 'Router 计划已排队，正在等待 Runtime Worker 生成计划。'
+        ? planIntent === 'USER_PLAN_EXECUTE'
+          ? '你的方案已排队，Router 正在转换任务并校验；通过后会自动启动。'
+          : 'Router 计划已排队，正在等待 Runtime Worker 生成计划。'
         : `Router Agent 已生成 ${result.task_count} 个任务，当前计划：${statusLabel(result.status)}。`)
+      setPlanIntent('ROUTER_PROPOSE')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['team-workbench-activity', fakeUser, activeConversationId] }),
         queryClient.invalidateQueries({ queryKey: ['team-workbench-messages', fakeUser, activeConversationId] }),
@@ -717,11 +460,9 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
     task: orchestrationTasks.find((task) => task.assigned_member_id === member.member_id && ['ASSIGNED', 'CLAIMED', 'RUNNING', 'WAITING_APPROVAL'].includes(task.status)) ?? null,
   }))
   const taskStatusText = status ? statusLabel(status) : '等待任务'
-  const noticeTitle = activeConversationId ? (status ? `${contextTeam?.name ?? '团队'} · ${taskStatusText}` : '团队对话已就绪') : (team?.status === 'PUBLISHED' ? '尚无团队对话' : '团队草稿待配置')
+  const noticeTitle = activeConversationId ? (status ? `${contextTeam?.name ?? '团队'} · ${taskStatusText}` : '团队对话已就绪') : (team ? '尚无团队对话' : '暂无已发布团队')
   const poolItems = poolQuery.data?.items ?? []
   const availableDeliveryArtifacts = artifacts.filter((artifact) => artifact.status === 'READY')
-  const selectedEmployeeForDeployment = selectedDeployment ? employees.find((employee) => employee.id === selectedDeployment.employee_id) : null
-  const profileNeedsConfiguration = Boolean(selectedDeployment && !selectedProfile)
 
   return (
     <section className="team-prototype-page" aria-label="团队协作工作台">
@@ -732,15 +473,12 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
             {!teams.length && <option value="">暂无团队</option>}
             {teams.map((item) => <option key={`${item.team_id}:${item.version}`} value={`${item.team_id}:${item.version}`}>{item.name} · v{item.version} · {statusLabel(item.status)}</option>)}
           </select></label>
-          {canManage && <button type="button" onClick={() => setNewTeamOpen(true)}>新建团队</button>}
-          {team && <button type="button" onClick={() => setDialog('config')}>{team.status === 'DRAFT' && canManage ? '团队配置 · 编辑草稿' : '团队配置 · 只读'}</button>}
+          <Link className="team-prototype-heading-link" to="/enterprise/teams">团队管理</Link>
           {reasoningPolicyQuery.data?.can_manage_reasoning && <button type="button" onClick={() => setReasoningPolicyOpen(true)}>思考链策略</button>}
-          <button type="button" onClick={onSwitchToSingle}>数字员工对话</button>
-          {team?.status === 'DRAFT' && canManage && <button type="button" className="team-prototype-primary" disabled={!team.router_member_id || !team.finalizer_member_id} onClick={() => void publishCurrentTeam()}>发布团队版本</button>}
         </div>
       </header>
 
-      <div className="team-prototype-notice"><div><strong>{noticeTitle}</strong><span>{activeConversationId ? (activeOrchestration ? `当前编排 ${orchestrationId} · 计划 v${activeOrchestration.plan_revision} · ${taskCounts.total} 个任务` : '提交任务后由 Router Agent 生成计划，确认后开始执行。') : (team?.status === 'PUBLISHED' ? '创建团队对话后，成员会使用固定的数字员工部署和引擎配置。' : '先配置 Router Agent、Finalizer 和成员引擎，再发布团队版本。')}</span></div><div className="team-prototype-chips"><span>{contextTeam?.orchestration_mode ?? 'HYBRID'} 编排</span>{poolItems.map((pool) => <span key={pool.engine_name} className="team-prototype-pool-chip">{pool.engine_name} · 队列 {pool.queue_depth} · {pool.healthy ? '可用' : '不可用'}</span>)}</div></div>
+      <div className="team-prototype-notice"><div><strong>{noticeTitle}</strong><span>{activeConversationId ? (activeOrchestration ? `当前编排 ${orchestrationId} · 计划 v${activeOrchestration.plan_revision} · ${taskCounts.total} 个任务` : '提交任务后由 Router Agent 生成计划，确认后开始执行。') : (team?.status === 'PUBLISHED' ? '创建团队对话后，成员会使用固定的数字员工部署和引擎配置。' : '当前租户没有已发布团队，请先到团队管理配置并发布。')}</span></div><div className="team-prototype-chips"><span>{contextTeam?.orchestration_mode ?? 'HYBRID'} 编排</span>{poolItems.map((pool) => <span key={pool.engine_name} className="team-prototype-pool-chip">{pool.engine_name} · 队列 {pool.queue_depth} · {pool.healthy ? '可用' : '不可用'}</span>)}</div></div>
 
       {teamsQuery.isLoading && <div className="team-prototype-state">正在读取团队配置…</div>}
       {teamsQuery.isError && <div className="team-prototype-state error"><span>团队配置读取失败。</span><button type="button" onClick={() => void teamsQuery.refetch()}>重试</button></div>}
@@ -770,7 +508,7 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
           {activityQuery.isError && <div className="team-prototype-state error"><span>任务与成员活动读取失败。</span><button type="button" onClick={() => void activityQuery.refetch()}>重试</button></div>}
           {tasksQuery.isError && <div className="team-prototype-state error"><span>任务队列读取失败。</span><button type="button" onClick={() => void tasksQuery.refetch()}>重试</button></div>}
           {artifactsQuery.isError && <div className="team-prototype-state error"><span>产物列表读取失败。</span><button type="button" onClick={() => void artifactsQuery.refetch()}>重试</button></div>}
-          <div className="team-prototype-events workbench-timeline">
+          <div className="team-prototype-events workbench-timeline" role="region" aria-label="团队消息与活动（可滚动）">
             {messageItems.map((message) => {
               const routerMessage = message.source === 'agent' && members.some((member) => member.role === 'ROUTER' && (member.member_id === message.team_member_id || member.employee_id === message.sender_id))
               const senderName = message.source === 'user' ? '你' : employees.find((employee) => employee.id === message.sender_id)?.name ?? members.find((member) => member.member_id === message.team_member_id)?.employee_id ?? message.sender_name ?? '团队成员'
@@ -789,20 +527,20 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
             {events.length > 0 && <details className="workbench-internal-details"><summary>执行详情（{events.length} 条服务端事件）</summary><p className="workbench-internal-intro">按服务端 sequence 展示任务、Worker、Run 和状态变化；隐藏原始 Prompt、哈希和完整内部载荷。</p><div className="workbench-internal-list">{events.slice(-10).map((event) => { const fields = eventFields(event); return <article className="workbench-internal-event" key={event.event_id}><div className="workbench-internal-meta"><strong>{eventTitle(event)}</strong><span>seq {event.sequence} · {formatTime(event.created_at)}</span></div>{fields.length ? <div className="workbench-internal-fields">{fields.map((field) => <span key={field.label}><b>{field.label}</b><code>{field.value}</code></span>)}</div> : <span className="workbench-internal-empty">无附加摘要字段</span>}</article> })}</div></details>}
           </div>
           <form className="team-prototype-composer workbench-composer" onSubmit={submitTeamTask}>
-            <label htmlFor="team-workbench-message-input">提交任务</label><textarea id="team-workbench-message-input" aria-label="提交新的团队任务" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} placeholder="描述要交给团队完成的工作…" rows={3} disabled={!activeConversationId || !canOperate || status === 'CANCELLED' || status === 'PLANNING'} />
-            <div className="workbench-composer-footer"><span>{status === 'PLANNING' ? 'Router 计划正在 Runtime Worker 队列中生成，完成后会显示任务计划。' : activeConversationId ? '提交后由 Router Agent 生成任务计划；CONFIRM 模式下需先确认计划。' : '请先创建或选择一个团队对话，再提交新的团队任务。'}</span>{activeConversationId ? <button className="team-prototype-submit-button" type="submit" disabled={!canOperate || !taskInput.trim() || status === 'PLANNING'}>提交团队任务</button> : <button className="team-prototype-submit-button" type="button" disabled={!canOperate || team?.status !== 'PUBLISHED'} onClick={() => void createConversation()}>新建对话</button>}</div>
+            <label htmlFor="team-plan-intent">方案处理方式</label><select id="team-plan-intent" aria-label="方案处理方式" value={planIntent} onChange={(event) => setPlanIntent(event.target.value as 'ROUTER_PROPOSE' | 'USER_PLAN_EXECUTE')} disabled={!canOperate || status === 'PLANNING'}><option value="ROUTER_PROPOSE">交给 Router 规划 · 确认后执行</option><option value="USER_PLAN_EXECUTE">按我的方案执行 · 校验通过后自动启动</option></select>
+            <label htmlFor="team-workbench-message-input">提交任务或执行方案</label><textarea id="team-workbench-message-input" aria-label="提交新的团队任务" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} placeholder={planIntent === 'USER_PLAN_EXECUTE' ? '粘贴你的执行步骤、任务顺序和交付要求…' : '描述要交给团队完成的工作…'} maxLength={65535} rows={3} disabled={!activeConversationId || !canOperate || status === 'CANCELLED' || status === 'PLANNING'} />
+            <div className="workbench-composer-footer"><span>{status === 'PLANNING' ? (planIntent === 'USER_PLAN_EXECUTE' ? 'Router 正在把你的方案转换成任务 DAG 并校验；通过后自动启动。' : 'Router 计划正在 Runtime Worker 队列中生成，完成后会显示计划。') : planIntent === 'USER_PLAN_EXECUTE' ? '提交即授权按方案启动；权限与能力校验、高风险工具审批仍生效。' : activeConversationId ? 'Router 生成任务计划后，CONFIRM 模式需先确认。' : '请先创建或选择一个团队对话，再提交新的团队任务。'}</span>{activeConversationId ? <button className="team-prototype-submit-button" type="submit" disabled={!canOperate || !taskInput.trim() || status === 'PLANNING'}>提交团队任务</button> : <button className="team-prototype-submit-button" type="button" disabled={!canOperate || team?.status !== 'PUBLISHED'} onClick={() => void createConversation()}>新建对话</button>}</div>
           </form>
         </main>
 
         <aside className="team-prototype-panel team-prototype-side" aria-label="团队任务与产出物">
           <header className="team-prototype-side-heading"><div><span>团队执行</span><h2>任务与产出物</h2></div><em>{canOperate ? '可操作' : '只读'}</em></header>
           <div className="team-prototype-stats" aria-label="任务状态统计"><b>{taskCounts.total}<small>全部任务</small></b><b>{taskCounts.ready}<small>待执行</small></b><b>{taskCounts.running}<small>进行中</small></b><b>{taskCounts.succeeded}<small>已完成</small></b><b>{taskCounts.failed}<small>失败</small></b><b>{taskCounts.cancelled}<small>已取消</small></b></div>
-          <section className="team-section"><div className="section-title"><strong>团队成员和能力</strong><button className="link-button" type="button" onClick={() => setDialog('config')}>管理团队</button></div><div className="member-list">
+          <section className="team-section"><div className="section-title"><strong>团队成员和能力</strong><Link className="link-button" to="/enterprise/teams">管理团队</Link></div><div className="member-list">
             {members.map((member) => {
               const employee = employees.find((item) => item.id === member.employee_id)
               const memberTask = currentMemberActivity.find((activity) => activity.member.member_id === member.member_id)?.task
               const busy = Boolean(memberTask && ['CLAIMED', 'RUNNING', 'WAITING_APPROVAL'].includes(memberTask.status))
-              const executionMode = enginesQuery.data?.items.find((engine) => engine.engine_name === member.engine_name)?.execution_mode
               const avatarClass = member.engine_name.toLowerCase().includes('codex') ? 'codex' : 'deepseek'
               return <article className="member-row" key={member.member_id}><span className={`member-avatar ${avatarClass}`}>{(employee?.name ?? member.employee_id).slice(0, 1)}</span><span className="member-name"><strong>{employee?.name ?? member.employee_id}</strong><span>{member.role} · 负载 {busy ? 1 : 0}/{member.max_concurrency}</span><span className={`engine-label ${avatarClass}`}>{member.engine_name}</span><span className="member-runtime-sr">{member.role} · {member.engine_name}</span></span><span className={`health ${busy ? 'busy' : ''}`}><i></i>{busy ? '执行中' : '空闲'}</span></article>
             })}
@@ -839,85 +577,6 @@ export function TeamWorkbench({ fakeUser, onSwitchToSingle }: TeamWorkbenchProps
         onClose={() => setReasoningPolicyOpen(false)}
         onSave={(input) => reasoningPolicyMutation.mutateAsync(input)}
       />
-
-      {newTeamOpen && <dialog className="team-prototype-modal team-prototype-config-modal" aria-label="新建 Agent 团队">
-        <div className="dialog-head"><div><h2>新建 Agent 团队</h2><p>先保存团队草稿，再发布一个固定版本供 Conversation 绑定。</p></div><button className="dialog-close" type="button" onClick={() => setNewTeamOpen(false)} aria-label="关闭新建团队">×</button></div>
-        <div className="dialog-body">
-          <div className="dialog-context"><span>创建范围：当前租户</span><span>状态：草稿</span><span>凭据：只引用已有配置</span></div>
-          <div className="config-grid">
-            <div className="config-field full"><label htmlFor="new-team-name">团队名称</label><input id="new-team-name" value={newTeamName} onChange={(event) => setNewTeamName(event.target.value)} maxLength={255} placeholder="例如：数据分析与交付团队" /></div>
-            <div className="config-field"><label htmlFor="new-team-mode">编排模式</label><select id="new-team-mode" value={newTeamMode} onChange={(event) => setNewTeamMode(event.target.value as 'USER' | 'ROUTER' | 'HYBRID')}><option value="HYBRID">HYBRID · 路由提案 + 用户确认</option><option value="ROUTER">ROUTER · 路由分配</option><option value="USER">USER · 手动分配</option></select></div>
-            <div className="config-field"><label htmlFor="new-team-concurrency">最大并发任务</label><input id="new-team-concurrency" type="number" min={1} max={100} value={newTeamConcurrency} onChange={(event) => setNewTeamConcurrency(Math.max(1, Number(event.target.value)))} /></div>
-            <div className="config-field"><label htmlFor="new-router-member">路由 Agent</label><select id="new-router-member" aria-label="新团队路由 Agent" value={newTeamRouterDeployment} onChange={(event) => setNewTeamRouterDeployment(event.target.value)}><option value="">选择 Router Agent</option>{deployments.filter((deployment) => newTeamSelectedDeployments.includes(deployment.id)).map((deployment) => <option key={deployment.id} value={deployment.id}>{employees.find((employee) => employee.id === deployment.employee_id)?.name ?? deployment.employee_id}</option>)}</select></div>
-            <div className="config-field"><label htmlFor="new-finalizer-member">汇总 Agent</label><select id="new-finalizer-member" aria-label="新团队汇总 Agent" value={newTeamFinalizerDeployment} onChange={(event) => setNewTeamFinalizerDeployment(event.target.value)}><option value="">选择 Finalizer</option>{deployments.filter((deployment) => newTeamSelectedDeployments.includes(deployment.id)).map((deployment) => <option key={deployment.id} value={deployment.id}>{employees.find((employee) => employee.id === deployment.employee_id)?.name ?? deployment.employee_id}</option>)}</select></div>
-          </div>
-          <section className="config-card"><div className="config-card-heading"><strong>团队成员和能力</strong><span>已选择 {newTeamSelectedDeployments.length} 名成员</span></div><div className="team-prototype-config-members">{deployments.map((deployment) => {
-            const employee = employees.find((item) => item.id === deployment.employee_id)
-            const selected = newTeamSelectedDeployments.includes(deployment.id)
-            const selectionIndex = selectedNewDeployments.findIndex((item) => item.id === deployment.id)
-            const runtime = selectionIndex >= 0 ? newDeploymentRuntimeQueries[selectionIndex]?.data : undefined
-            const revision = runtime?.revision
-            const profileId = revision?.mode === 'OVERRIDE' && revision.execution_profile_id ? revision.execution_profile_id : effectiveProfileQuery.data?.profile?.profile_id
-            const profileVersion = revision?.mode === 'OVERRIDE' && revision.execution_profile_version ? revision.execution_profile_version : effectiveProfileQuery.data?.profile?.version
-            const profile = newDeploymentProfileQueries[selectionIndex]?.data?.items.find((item) => item.id === newDeploymentProfileRefs[selectionIndex]?.profile_id && item.version === newDeploymentProfileRefs[selectionIndex]?.profile_version)
-            const provider = enginesQuery.data?.items.find((item) => item.engine_name === profile?.engine_name)
-            const routeId = revision?.mode === 'OVERRIDE' && revision.model_route_id ? revision.model_route_id : effectiveRouteQuery.data?.route?.route_id
-            const routeName = routesQuery.data?.items.find((item) => item.route_id === routeId)?.alias
-            const capabilityNames = Object.entries(provider?.capabilities ?? {}).filter(([, supported]) => supported).map(([name]) => name)
-            const runtimeQuery = selectionIndex >= 0 ? newDeploymentRuntimeQueries[selectionIndex] : undefined
-            const profileQuery = selectionIndex >= 0 ? newDeploymentProfileQueries[selectionIndex] : undefined
-            const profileRef = selectionIndex >= 0 ? newDeploymentProfileRefs[selectionIndex] : undefined
-            const configPending = selected && Boolean(runtimeQuery?.isLoading || (!profileRef?.profile_id && !effectiveProfileQuery.isFetched) || (profileRef?.profile_id && profileQuery?.isLoading))
-            const configError = selected && Boolean(runtimeQuery?.isError || profileQuery?.isError)
-            const avatarClass = profile?.engine_name?.toLowerCase().includes('codex') ? 'codex' : 'deepseek'
-            const avatarText = (employee?.name ?? deployment.employee_id).slice(0, 1)
-            return <label className="config-member-row team-prototype-deployment-option" key={deployment.id}><span className={`config-member-avatar ${avatarClass}`}>{avatarText}</span><span className="config-member-info"><strong>{employee?.name ?? deployment.employee_id}</strong><span>员工版本 v{deployment.version} · Deployment {deployment.id} · {statusLabel(deployment.status)}</span>{selected && profile ? <><span>{profile.engine_name} · {routeName ?? '未绑定 ModelRoute'} · {capabilityNames.join(' · ') || '无已登记能力'}</span><span className="capability-list"><span className="capability">{profile.engine_name}</span>{(capabilityNames.length ? capabilityNames : ['未登记能力']).map((capability) => <span className="capability" key={capability}>{capability}</span>)}</span></> : <span>{!selected ? '选中后读取固定 EngineProvider 和 ModelRoute' : configPending ? '正在读取固定运行配置…' : configError ? '读取固定运行配置失败，请重试。' : '未找到该 Deployment 固定版本的已发布 EngineProvider 配置。'}</span>}</span><input type="checkbox" aria-label={`选择${employee?.name ?? deployment.employee_id}`} checked={selected} onChange={(event) => {
-              const next = event.target.checked ? [...newTeamSelectedDeployments, deployment.id] : newTeamSelectedDeployments.filter((id) => id !== deployment.id)
-              setNewTeamSelectedDeployments(next)
-              if (!next.includes(newTeamRouterDeployment)) setNewTeamRouterDeployment('')
-              if (!next.includes(newTeamFinalizerDeployment)) setNewTeamFinalizerDeployment('')
-            }} /></label>
-          })}{!deployments.length && <div className="team-prototype-empty">当前租户没有 ACTIVE 数字员工部署，请先发布员工并创建部署。</div>}</div></section>
-          <div className="config-note">发布前会校验成员状态、EngineProvider 能力、ModelRoute 协议、并发额度和租户权限。</div>
-          <div className="dialog-actions"><button className="close" type="button" onClick={() => setNewTeamOpen(false)}>取消</button><button className="save" type="button" disabled={!newTeamName.trim() || !newTeamProfilesReady || !newTeamRouterDeployment || !newTeamFinalizerDeployment || newTeamRouterDeployment === newTeamFinalizerDeployment} onClick={() => void saveTeamDraft()}>保存团队草稿</button></div>
-        </div>
-      </dialog>}
-
-      {dialog === 'config' && team && <dialog className="team-prototype-modal team-prototype-config-modal" aria-label="团队配置">
-        <div className="dialog-head"><div><h2>团队配置 · {team.name}</h2><p>配置决定任务如何拆分、如何分配，以及成员分别进入哪个 Engine Worker Pool。</p></div><button className="dialog-close" type="button" onClick={() => setDialog(null)} aria-label="关闭团队配置">×</button></div>
-        <div className="dialog-body">
-          <div className="dialog-context"><span>Team Version v{team.version}</span><span>当前 Conversation 已固定</span><span>{canManage ? '管理员可编辑草稿' : '普通成员只读'}</span></div>
-          {team.status === 'PUBLISHED' && canManage && <div className="team-prototype-state"><span>已发布版本不能原地修改。</span><button type="button" onClick={() => void createRevision()}>创建下一版草稿</button></div>}
-          <div className="config-grid">
-            <div className="config-field"><label htmlFor="orchestration-mode">编排模式</label><select id="orchestration-mode" value={orchestrationMode} disabled={!canManage || team.status !== 'DRAFT'} onChange={(event) => setOrchestrationMode(event.target.value as 'USER' | 'ROUTER' | 'HYBRID')}><option value="HYBRID">HYBRID · 路由提案 + 用户确认</option><option value="ROUTER">ROUTER · 自动执行</option><option value="USER">USER · 手动分配</option></select></div>
-            <div className="config-field"><label htmlFor="approval-mode">计划审批</label><select id="approval-mode" value={approvalMode} disabled={!canManage || team.status !== 'DRAFT'} onChange={(event) => setApprovalMode(event.target.value as 'CONFIRM' | 'AUTO' | 'MANUAL')}><option value="CONFIRM">CONFIRM · 用户确认后执行</option><option value="AUTO">AUTO · 验证后自动执行</option><option value="MANUAL">MANUAL · 手动调度</option></select></div>
-            <div className="config-field"><label htmlFor="router-member">路由 Agent</label><select id="router-member" aria-label="路由 Agent" value={routerMemberId} disabled={!canManage || team.status !== 'DRAFT'} onChange={(event) => setRouterMemberId(event.target.value)}><option value="">选择 Router Agent</option>{configMembers.map((member) => <option key={member.member_id} value={member.member_id}>{employees.find((employee) => employee.id === member.employee_id)?.name ?? member.employee_id} · {member.engine_name}</option>)}</select></div>
-            <div className="config-field"><label htmlFor="finalizer-member">汇总 Agent</label><select id="finalizer-member" aria-label="汇总 Agent" value={finalizerMemberId} disabled={!canManage || team.status !== 'DRAFT'} onChange={(event) => setFinalizerMemberId(event.target.value)}><option value="">选择 Finalizer</option>{configMembers.map((member) => <option key={member.member_id} value={member.member_id}>{employees.find((employee) => employee.id === member.employee_id)?.name ?? member.employee_id} · {member.engine_name}</option>)}</select></div>
-            <div className="config-field"><label htmlFor="max-concurrency">最大并发任务</label><input id="max-concurrency" aria-label="最大并发任务" type="number" min={1} max={100} value={maxConcurrency} disabled={!canManage || team.status !== 'DRAFT'} onChange={(event) => setMaxConcurrency(Math.max(1, Number(event.target.value)))} /></div>
-            <div className="config-field"><label htmlFor="delivery-policy">产出物交付</label><select id="delivery-policy" aria-label="产出物交付" value={deliveryPolicy} disabled={!canManage || team.status !== 'DRAFT'} onChange={(event) => setDeliveryPolicy(event.target.value as 'CONFIRM' | 'ATTACHMENTS' | 'MANUAL')}><option value="CONFIRM">CONFIRM · 用户确认后交付</option><option value="ATTACHMENTS">ATTACHMENTS · 自动附带</option><option value="MANUAL">MANUAL · 手动选择</option></select></div>
-          </div>
-          <section className="config-card"><div className="config-card-heading"><strong>团队成员和能力</strong><span>固定到 Team Version v{team.version}</span></div><div className="team-prototype-config-members">{configMembers.map((member) => {
-            const employee = employees.find((item) => item.id === member.employee_id)
-            const avatarClass = member.engine_name.toLowerCase().includes('codex') ? 'codex' : 'deepseek'
-            return <article className="config-member-row" key={member.member_id}><span className={`config-member-avatar ${avatarClass}`}>{(employee?.name ?? member.employee_id).slice(0, 1)}</span><span className="config-member-info"><strong>{employee?.name ?? member.employee_id} · {member.engine_name}</strong><span>{member.role} · ModelRoute {member.model_route_id ?? '使用部署默认'}</span><span className="capability-list">{(member.capabilities.length ? member.capabilities : ['无已登记能力']).map((capability) => <span className="capability" key={capability}>{capability}</span>)}</span><span>数字员工 {employee ? statusLabel(employee.status) : '目录未返回'} · Deployment {member.deployment_id} · 员工版本 v{member.employee_version} · 并发 {member.max_concurrency}</span></span><span className="team-prototype-member-actions"><span className="pool-status"><i></i>{member.status === 'ACTIVE' ? '可用' : statusLabel(member.status)}</span>{canManage && team.status === 'DRAFT' && <button type="button" onClick={() => void removeMember(member)}>移除</button>}</span></article>
-          })}{!configMembers.length && <div className="team-prototype-empty">当前团队草稿还没有成员。</div>}</div></section>
-          {canManage && team.status === 'DRAFT' && <section className="config-card"><div className="config-card-heading"><strong>添加数字员工部署</strong><span>员工版本和运行配置从已发布 Deployment 读取</span></div>
-            {deploymentsQuery.isLoading || selectedProfileVersionsQuery.isLoading || employeesQuery.isLoading ? <div className="team-prototype-loading">正在读取租户员工、部署和引擎配置…</div> : (deploymentsQuery.isError || selectedProfileVersionsQuery.isError || employeesQuery.isError || enginesQuery.isError) ? <div className="team-prototype-state error"><span>员工部署或引擎配置读取失败。</span><button type="button" onClick={() => { void deploymentsQuery.refetch(); void selectedProfileVersionsQuery.refetch(); void employeesQuery.refetch(); void enginesQuery.refetch() }}>重试</button></div> : <div className="config-grid">
-              <div className="config-field"><label htmlFor="employee-deployment">员工部署</label><select id="employee-deployment" aria-label="员工部署" value={selectedDeployment?.id ?? ''} onChange={(event) => setSelectedDeploymentId(event.target.value)}><option value="">选择 ACTIVE 部署</option>{deployments.map((deployment) => <option key={deployment.id} value={deployment.id}>{employees.find((employee) => employee.id === deployment.employee_id)?.name ?? deployment.employee_id} · v{deployment.version} · {deployment.id}</option>)}</select></div>
-              <div className="config-field"><label htmlFor="team-role">团队角色</label><select id="team-role" aria-label="团队角色" value={selectedRole} onChange={(event) => setSelectedRole(event.target.value as 'MEMBER' | 'ROUTER' | 'FINALIZER')}><option value="MEMBER">MEMBER · 执行成员</option><option value="ROUTER">ROUTER · 任务拆分</option><option value="FINALIZER">FINALIZER · 结果汇总</option></select></div>
-              <div className="config-field"><label htmlFor="member-concurrency">最大并发</label><input id="member-concurrency" aria-label="最大并发" type="number" min={1} max={100} value={memberConcurrency} onChange={(event) => setMemberConcurrency(Math.max(1, Number(event.target.value)))} /></div>
-              <div className="config-field"><label htmlFor="member-engine">执行引擎</label><select id="member-engine" aria-label="执行引擎" value={selectedProfile?.id ?? ''} disabled><option value="">{selectedProfile ? `${selectedProfile.engine_name} · Profile v${selectedProfile.version}` : '部署尚未配置可用引擎'}</option></select></div>
-              <div className="config-field"><label htmlFor="member-route">ModelRoute</label><select id="member-route" aria-label="ModelRoute" value={selectedRouteId ?? ''} disabled><option value="">{routesQuery.data?.items.find((route) => route.route_id === selectedRouteId)?.alias ?? '无 ModelRoute'}</option></select></div>
-              <fieldset className="team-prototype-capability-field"><legend>能力快照</legend>{Object.entries(selectedEngine?.capabilities ?? {}).filter(([, enabled]) => enabled).map(([capability]) => <label key={capability}><input type="checkbox" checked={memberCapabilities.includes(capability)} onChange={(event) => setMemberCapabilities((current) => event.target.checked ? [...current, capability] : current.filter((item) => item !== capability))} />{capability}</label>)}</fieldset>
-            </div>}
-            {profileNeedsConfiguration && selectedDeployment && <div className="team-prototype-state error">所选部署没有可用的已发布 EngineProvider 配置，请先在该数字员工的运行配置中选择并发布执行配置。</div>}
-            <div className="dialog-actions"><button className="secondary" type="button" disabled={!selectedProfile || !selectedDeployment} onClick={() => void addMember()}>添加成员</button><button className="save" type="button" disabled={!team.members.length} onClick={() => void savePolicy()}>保存团队策略</button></div>
-          </section>}
-          <section className="config-card"><div className="config-card-heading"><strong>Worker Pool 健康</strong><span>最近心跳 · 30 秒内视为在线</span></div><div className="pool-grid">{poolItems.map((pool) => <article className="pool-card" key={pool.engine_name}><strong>{pool.engine_name}</strong><span>队列 {pool.queue_depth} · 运行中 {pool.active_workers} · Worker {pool.worker_count ?? pool.active_workers}/{pool.max_concurrency}</span><span className="pool-status"><i></i>{pool.healthy ? '可用' : '不可用'}</span></article>)}{!poolItems.length && <div className="team-prototype-empty">当前团队尚未引用 Engine Worker Pool。</div>}</div></section>
-          <div className="config-note">成员的 EngineProvider、ModelRoute 和能力快照在 Conversation 创建时固定。修改团队配置不会改变当前 Conversation 的运行环境。</div>
-          <div className="dialog-actions"><button className="close" type="button" onClick={() => setDialog(null)}>关闭</button>{canManage && team.status === 'DRAFT' && <button className="save" type="button" disabled={!team.router_member_id || !team.finalizer_member_id} onClick={() => void publishCurrentTeam()}>发布团队版本</button>}</div>
-        </div>
-      </dialog>}
 
       {dialog === 'plan' && <dialog className="team-prototype-modal" aria-label="任务计划">
         <div className="dialog-head"><div><h2>任务计划 · 计划 v{planRevision}</h2><p>Router Agent 已生成并通过后端校验的任务 DAG；确认后 Scheduler 才会执行 READY 节点。</p></div></div><div className="team-prototype-dialog-context"><span>团队：{team?.name ?? '—'}</span><span>最大并发：{team?.max_concurrency ?? 3}</span><span>路由：{members.find((member) => member.member_id === team?.router_member_id)?.engine_name ?? '—'}</span><span>交付：{team?.delivery_policy ?? 'CONFIRM'}</span></div>

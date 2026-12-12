@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 
 import {
   approveToolApproval,
@@ -41,7 +42,6 @@ import {
   type WorkbenchTimelineEvent,
   type WorkbenchReasoningPolicy,
 } from './ConversationWorkbench'
-import { TeamWorkbench } from './TeamWorkbench'
 
 interface EmployeeOption {
   id: string
@@ -357,6 +357,7 @@ function getApprovalId(trace: RunTrace | undefined): string | null {
 /** 员工工作台数据容器：按当前租户读取对话，并通过平台 API 提交和审批。 */
 export function ConversationWorkbenchPage() {
   const { fakeUser, currentIdentity } = useTenantContext()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
@@ -368,7 +369,6 @@ export function ConversationWorkbenchPage() {
   const [runtimeConfigOpen, setRuntimeConfigOpen] = useState(false)
   const [reasoningPolicyOpen, setReasoningPolicyOpen] = useState(false)
   const [runtimeConfigNotice, setRuntimeConfigNotice] = useState<string | null>(null)
-  const [workspaceMode, setWorkspaceMode] = useState<'single' | 'team'>('single')
   const previousFakeUser = useRef(fakeUser)
   const turnKeys = useRef(new Map<string, string>())
   const approvalKeys = useRef(new Map<string, string>())
@@ -682,7 +682,7 @@ export function ConversationWorkbenchPage() {
       { team_id: team.team_id, team_version: team.version },
       fakeUser,
     )
-    setWorkspaceMode('team')
+    navigate('/enterprise/team-collaboration')
   }
 
   const queryError = [employeesQuery.error, conversationsQuery.error, messagesQuery.error, runQuery.error, traceQuery.error]
@@ -696,12 +696,6 @@ export function ConversationWorkbenchPage() {
 
   return (
     <>
-    <div className="workspace-mode-shell">
-    <div className="workspace-mode-tabs" role="tablist" aria-label="工作台模式">
-      <button type="button" role="tab" aria-selected={workspaceMode === 'single'} onClick={() => setWorkspaceMode('single')}>数字员工对话</button>
-      <button type="button" role="tab" aria-selected={workspaceMode === 'team'} onClick={() => setWorkspaceMode('team')}>团队协作</button>
-    </div>
-    {workspaceMode === 'team' ? <TeamWorkbench fakeUser={fakeUser} onSwitchToSingle={() => setWorkspaceMode('single')} /> : <>
     <ConversationWorkbench
       employeeName={activeEmployee?.name ?? '没有可运行的员工'}
       employeeOptions={employeeOptions.map(({ id, name }) => ({ id, name }))}
@@ -788,8 +782,6 @@ export function ConversationWorkbenchPage() {
         createConversationMutation.mutate()
       }}
     />
-    </>}
-    </div>
     </>
   )
 }

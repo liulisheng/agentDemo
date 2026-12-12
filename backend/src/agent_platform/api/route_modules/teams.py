@@ -98,7 +98,7 @@ def submit_team_turn(conversation_id: str, request: TeamTurnRequest, identity: I
 
     _check_tenant(identity, request)
     _require_operator(identity)
-    result = service.submit(identity, conversation_id, request.text, request.idempotency_key)
+    result = service.submit(identity, conversation_id, request.text, request.idempotency_key, request.plan_intent)
     return {
         "orchestration_id": result.orchestration.orchestration_id,
         "conversation_id": result.orchestration.conversation_id,

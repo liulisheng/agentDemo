@@ -6,9 +6,15 @@ import { useTenantContext } from './TenantContext'
 const { Header, Sider, Content } = Layout
 const { Text, Title } = Typography
 
-const navigation = [
-  { path: '/enterprise/employees', label: '数字员工' },
+const runtimeNavigation = [
   { path: '/enterprise/workbench', label: '运行工作台' },
+  { path: '/enterprise/employee-chat', label: '数字员工对话' },
+  { path: '/enterprise/team-collaboration', label: '团队协作' },
+]
+
+const managementNavigation = [
+  { path: '/enterprise/employees', label: '数字员工管理' },
+  { path: '/enterprise/teams', label: '团队管理' },
   { path: '/enterprise/resources', label: '资源中心' },
   { path: '/enterprise/models', label: '模型管理' },
   { path: '/enterprise/deployments', label: '部署记录' },
@@ -17,6 +23,7 @@ const navigation = [
 export function ManagementLayout() {
   const location = useLocation()
   const { fakeUser, currentIdentity, setFakeUser } = useTenantContext()
+  const navigation = [...runtimeNavigation, ...managementNavigation]
   const selectedPath = navigation.find((item) => location.pathname.startsWith(item.path))?.path
     ?? '/enterprise/employees'
 
@@ -27,9 +34,10 @@ export function ManagementLayout() {
           <span className="brand-mark">A</span>
           <span>Agent Platform</span>
         </div>
-        <div className="management-nav-label">管理控制台</div>
-        <nav aria-label="管理导航" className="management-nav">
-          {navigation.map((item) => (
+        <div className="management-nav-section">
+          <div className="management-nav-label">运行</div>
+          <nav aria-label="运行导航" className="management-nav">
+          {runtimeNavigation.map((item) => (
             <Link
               key={item.path}
               className={selectedPath === item.path ? 'management-nav-link selected' : 'management-nav-link'}
@@ -39,7 +47,23 @@ export function ManagementLayout() {
               {item.label}
             </Link>
           ))}
-        </nav>
+          </nav>
+        </div>
+        <div className="management-nav-section">
+          <div className="management-nav-label">管理</div>
+          <nav aria-label="管理导航" className="management-nav">
+          {managementNavigation.map((item) => (
+            <Link
+              key={item.path}
+              className={selectedPath === item.path ? 'management-nav-link selected' : 'management-nav-link'}
+              aria-current={selectedPath === item.path ? 'page' : undefined}
+              to={item.path}
+            >
+              {item.label}
+            </Link>
+          ))}
+          </nav>
+        </div>
       </Sider>
       <Layout>
         <Header className="management-header">

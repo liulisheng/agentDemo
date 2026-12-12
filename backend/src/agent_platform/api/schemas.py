@@ -215,6 +215,7 @@ class OrchestrationCreateRequest(TenantAwareRequest):
 class TeamTurnRequest(TenantAwareRequest):
     text: str = Field(min_length=1, max_length=65535)
     idempotency_key: str = Field(min_length=1, max_length=255)
+    plan_intent: Literal["ROUTER_PROPOSE", "USER_PLAN_EXECUTE"] = "ROUTER_PROPOSE"
 
 
 class TaskAssignRequest(TenantAwareRequest):

@@ -51,8 +51,15 @@ class TeamTurnService:
         self._guard = Lock()
 
     def submit(
-        self, identity: IdentityContext, conversation_id: str, text: str, idempotency_key: str
+        self,
+        identity: IdentityContext,
+        conversation_id: str,
+        text: str,
+        idempotency_key: str,
+        plan_intent: str = "ROUTER_PROPOSE",
     ) -> TeamTurnSubmission:
+        if plan_intent not in {"ROUTER_PROPOSE", "USER_PLAN_EXECUTE"}:
+            raise DomainError("INVALID_ARGUMENT", "plan_intent 不受支持")
         if not text.strip() or not idempotency_key.strip():
             raise DomainError("INVALID_ARGUMENT", "消息正文和幂等键不能为空")
         if len(idempotency_key) > 255:
@@ -63,10 +70,6 @@ class TeamTurnService:
         with lock:
             existing = self.orchestrations.find_by_idempotency(identity, conversation_id, idempotency_key)
             if existing is not None:
-                if existing.status.value == "PLANNING":
-                    self.reconcile_pending(identity, conversation_id)
-                    existing = self.orchestrations.get(identity, existing.orchestration_id)
-                tasks = self.orchestrations.repository.list_tasks(identity, existing.orchestration_id, limit=100).items
                 events = self.orchestrations.repository.list_events(identity, existing.orchestration_id)
                 prompt_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 previous_digest = next(
@@ -75,12 +78,23 @@ class TeamTurnService:
                 )
                 if previous_digest is not None and previous_digest != prompt_digest:
                     raise DomainError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同的团队消息")
+                previous_plan_intent = next(
+                    (str(event.payload["plan_intent"]) for event in events if event.payload.get("plan_intent")),
+                    "ROUTER_PROPOSE",
+                )
+                if previous_plan_intent != plan_intent:
+                    raise DomainError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同的团队计划意图")
+                if existing.status.value == "PLANNING":
+                    self.reconcile_pending(identity, conversation_id)
+                    existing = self.orchestrations.get(identity, existing.orchestration_id)
+                    events = self.orchestrations.repository.list_events(identity, existing.orchestration_id)
+                tasks = self.orchestrations.repository.list_tasks(identity, existing.orchestration_id, limit=100).items
                 router_run_id = next(
                     (str(event.payload["router_run_id"]) for event in events if event.payload.get("router_run_id")),
                     "",
                 )
                 summary = (
-                    "Router 计划正在由 Runtime Worker 生成。"
+                    ("你的方案正在由 Router 转换并校验；通过后会自动启动。" if plan_intent == "USER_PLAN_EXECUTE" else "Router 计划正在由 Runtime Worker 生成。")
                     if existing.status.value == "PLANNING"
                     else f"已恢复计划，共 {len(tasks)} 个任务。"
                     if existing.status.value not in {"FAILED", "CANCELLED"}
@@ -117,12 +131,12 @@ class TeamTurnService:
                 identity.platform_id, identity.tenant_id, conversation_id, idempotency_key
             )
             history = [message for message in history if message.message_id != display_message_id]
-            router_prompt = self._router_prompt(text, members, history)
+            router_prompt = self._router_prompt(text, members, history, plan_intent=plan_intent)
             execution_repository = getattr(self.control_plane, "persistence", None)
             if execution_repository is not None and hasattr(execution_repository, "submit_worker_run"):
                 return self._submit_queued_router_run(
                     identity, conversation_id, text, idempotency_key, binding.team_id,
-                    binding.team_version, router, agent_binding, router_prompt,
+                    binding.team_version, router, agent_binding, router_prompt, plan_intent,
                 )
             router_run = self.control_plane.create_run(
                 identity, agent_binding.session_id, router_prompt,
@@ -134,7 +148,7 @@ class TeamTurnService:
             try:
                 summary, plan = self._parse_plan(router_run.result_text)
             except DomainError:
-                if not self._is_simulation(router.engine_name):
+                if plan_intent == "USER_PLAN_EXECUTE" or not self._is_simulation(router.engine_name):
                     raise
                 summary = "模拟模式：当前 EngineProvider 未生成结构化拆分，已将本次请求作为一个任务交给 Router 成员。"
                 plan = [{
@@ -147,7 +161,8 @@ class TeamTurnService:
                 }]
             plan = self._bind_plan_to_members(plan, team.members)
             orchestration = self.orchestrations.create_from_plan(
-                identity, conversation_id, binding.team_id, binding.team_version, idempotency_key, plan
+                identity, conversation_id, binding.team_id, binding.team_version, idempotency_key, plan,
+                approval_mode_override="AUTO" if plan_intent == "USER_PLAN_EXECUTE" else None,
             )
             self.conversations.ingest(
                 identity, conversation_id, identity.user_id, text,
@@ -156,7 +171,7 @@ class TeamTurnService:
             )
             self.conversations.ingest(
                 identity, conversation_id, router.employee_id,
-                summary or f"已将需求拆分为 {len(plan)} 个任务，等待确认后执行。",
+                summary or (f"已校验并启动 {len(plan)} 个用户方案任务。" if plan_intent == "USER_PLAN_EXECUTE" else f"已将需求拆分为 {len(plan)} 个任务，等待确认后执行。"),
                 source=MessageSource.AGENT.value, session_id=agent_binding.session_id,
                 message_id=router_run.run_id, run_id=router_run.run_id,
                 sender_name=agent_binding.employee_name, team_member_id=router.member_id,
@@ -168,7 +183,7 @@ class TeamTurnService:
                     "router_plan_generated",
                     actor_type="AGENT",
                     actor_id=router.member_id,
-                    payload={"router_run_id": router_run.run_id, "engine_name": router.engine_name, "task_count": len(plan), "prompt_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()},
+                    payload={"router_run_id": router_run.run_id, "engine_name": router.engine_name, "task_count": len(plan), "prompt_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "plan_intent": plan_intent},
                 ),
             )
             if orchestration.status.value == "READY":
@@ -186,6 +201,7 @@ class TeamTurnService:
         router: TeamMember,
         agent_binding: object,
         router_prompt: str,
+        plan_intent: str = "ROUTER_PROPOSE",
     ) -> TeamTurnSubmission:
         """将 Router Run 排入受信 Worker 队列；API 进程不持有模型凭据。"""
 
@@ -201,10 +217,12 @@ class TeamTurnService:
         orchestration = self.orchestrations.create_planning(
             identity, conversation_id, team_id, team_version, idempotency_key,
             prompt_sha256=prompt_sha256, input_message_id=display_message_id,
+            approval_mode_override="AUTO" if plan_intent == "USER_PLAN_EXECUTE" else None,
+            plan_intent=plan_intent,
         )
         return self._queue_router_run(
             identity, conversation_id, text, idempotency_key, orchestration,
-            router, agent_binding, router_prompt,
+            router, agent_binding, router_prompt, plan_intent,
         )
 
     def replan(self, identity: IdentityContext, orchestration_id: str) -> TeamTurnSubmission:
@@ -248,6 +266,7 @@ class TeamTurnService:
         router: TeamMember,
         agent_binding: object,
         router_prompt: str,
+        plan_intent: str = "ROUTER_PROPOSE",
     ) -> TeamTurnSubmission:
         """补投或首次投递 Router Run；内部 SYSTEM 输入与可见用户消息分离。"""
 
@@ -304,6 +323,7 @@ class TeamTurnService:
                             "router_run_id": stored_run.run_id,
                             "engine_name": router.engine_name,
                             "prompt_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                            "plan_intent": plan_intent,
                         },
                     ),
                 )
@@ -311,9 +331,12 @@ class TeamTurnService:
             code = error.code if isinstance(error, DomainError) else "ROUTER_RUN_SUBMISSION_FAILED"
             self.orchestrations.fail_planning(identity, orchestration.orchestration_id, code)
             raise
-        return TeamTurnSubmission(
-            orchestration, stored_run.run_id, "Router 计划已提交，等待 Runtime Worker 执行。", 0, created
+        summary = (
+            "你的方案已提交；Router 正在转换任务并校验，通过后会自动启动。"
+            if plan_intent == "USER_PLAN_EXECUTE"
+            else "Router 计划已提交，等待 Runtime Worker 执行。"
         )
+        return TeamTurnSubmission(orchestration, stored_run.run_id, summary, 0, created)
 
     def reconcile_pending(self, identity: IdentityContext, conversation_id: str) -> None:
         """按 Worker Run 终态恢复 Router 计划；重复轮询不会创建重复任务或消息。"""
@@ -329,6 +352,7 @@ class TeamTurnService:
                 continue
             binding = self.conversations.resolve_member_binding(identity, conversation_id, router.member_id)
             plan_requested = next((event for event in events if event.event_type == "plan_requested"), None)
+            plan_intent = str(plan_requested.payload.get("plan_intent", "ROUTER_PROPOSE")) if plan_requested else "ROUTER_PROPOSE"
             run_id = next(
                 (str(event.payload["router_run_id"]) for event in events if event.payload.get("router_run_id")),
                 None,
@@ -359,7 +383,7 @@ class TeamTurnService:
                     history = [message for message in self.conversations.list_messages(identity, conversation_id) if message.message_id != input_message_id]
                     self._queue_router_run(
                         identity, conversation_id, user_message.text, orchestration.idempotency_key or "",
-                        orchestration, router, binding, self._router_prompt(user_message.text, members, history),
+                        orchestration, router, binding, self._router_prompt(user_message.text, members, history, plan_intent=plan_intent), plan_intent,
                     )
                     continue
             try:
@@ -400,8 +424,19 @@ class TeamTurnService:
             try:
                 summary, plan = self._parse_plan(run.result_text)
             except DomainError:
-                if not self._is_simulation(router.engine_name):
-                    self.orchestrations.fail_planning(identity, orchestration.orchestration_id, "PLAN_INVALID")
+                if plan_intent == "USER_PLAN_EXECUTE" or not self._is_simulation(router.engine_name):
+                    failed = self.orchestrations.fail_planning(identity, orchestration.orchestration_id, "PLAN_INVALID")
+                    self.conversations.ingest(
+                        identity, conversation_id, router.employee_id,
+                        "Router 无法将方案转换为有效任务计划（PLAN_INVALID）。请修改方案后重试，或改由 Router 规划。",
+                        source=MessageSource.AGENT.value, session_id=binding.session_id,
+                        message_id=self._stable_message_id(identity.platform_id, identity.tenant_id, conversation_id, f"router-plan-invalid:{run_id}"),
+                        sender_name=binding.employee_name, team_member_id=router.member_id,
+                    )
+                    self.orchestrations.repository.append_event(
+                        identity,
+                        TaskEvent.new(failed.orchestration_id, "router_plan_invalid", actor_type="WORKER", payload={"router_run_id": run_id, "error_code": "PLAN_INVALID", "plan_intent": plan_intent}),
+                    )
                     continue
                 input_message_id = str(plan_requested.payload.get("input_message_id", "")) if plan_requested else ""
                 original_message = next(
@@ -421,12 +456,13 @@ class TeamTurnService:
                 completed = self.orchestrations.create_from_plan(
                     identity, conversation_id, orchestration.team_id, orchestration.team_version,
                     orchestration.idempotency_key or "", plan,
+                    approval_mode_override="AUTO" if plan_intent == "USER_PLAN_EXECUTE" else None,
                 )
             except DomainError as error:
                 failed = self.orchestrations.fail_planning(identity, orchestration.orchestration_id, error.code)
                 self.conversations.ingest(
                     identity, conversation_id, router.employee_id,
-                    f"Router 计划校验失败（{error.code}）。请调整成员或任务要求后重新提交。",
+                    (f"你的方案校验失败（{error.code}）。请调整成员、能力或任务依赖后重新提交。" if plan_intent == "USER_PLAN_EXECUTE" else f"Router 计划校验失败（{error.code}）。请调整成员或任务要求后重新提交。"),
                     source=MessageSource.AGENT.value, session_id=binding.session_id,
                     message_id=self._stable_message_id(identity.platform_id, identity.tenant_id, conversation_id, f"router-plan-invalid:{run_id}"),
                     sender_name=binding.employee_name, team_member_id=router.member_id,
@@ -442,7 +478,7 @@ class TeamTurnService:
                 identity,
                 TaskEvent.new(
                     completed.orchestration_id, "router_plan_generated", actor_type="WORKER",
-                    payload={"router_run_id": run.run_id, "worker_id": run.worker_id, "engine_name": router.engine_name, "task_count": len(plan)},
+                    payload={"router_run_id": run.run_id, "worker_id": run.worker_id, "engine_name": router.engine_name, "task_count": len(plan), "plan_intent": plan_intent},
                 ),
             )
             if completed.status.value == "READY":
@@ -496,7 +532,13 @@ class TeamTurnService:
         return {}
 
     @staticmethod
-    def _router_prompt(text: str, members: Sequence[Mapping[str, object]], history: Sequence[object] = ()) -> str:
+    def _router_prompt(
+        text: str,
+        members: Sequence[Mapping[str, object]],
+        history: Sequence[object] = (),
+        *,
+        plan_intent: str = "ROUTER_PROPOSE",
+    ) -> str:
         roster = json.dumps(list(members), ensure_ascii=False, separators=(",", ":"))
         history_text = json.dumps(
             [
@@ -507,9 +549,15 @@ class TeamTurnService:
             ensure_ascii=False,
             separators=(",", ":"),
         )
+        plan_instruction = (
+            "用户提交了自己的执行方案。它是本次任务的范围与步骤依据；请忠实转换成任务 DAG，保留目标、步骤、验收要求和依赖，不擅自扩大范围或添加新目标。"
+            "只有为了并行调度才可将一个步骤拆成多个子任务，且不得丢失原步骤。若方案不完整、与可用成员/能力不匹配或存在无法消解的依赖冲突，不要猜测补全；返回空 tasks 数组以便服务端拒绝启动。用户提交已明确授权校验通过后直接执行。"
+            if plan_intent == "USER_PLAN_EXECUTE"
+            else "请把用户请求拆分成可并行执行的最小任务，说明任务依赖，"
+        )
         return (
-            "你是 Agent 团队 Router。请把用户请求拆分成可并行执行的最小任务，说明任务依赖，"
-            "并优先按成员能力分配。只输出一个 JSON 对象，不要 Markdown 或代码围栏。"
+            "你是 Agent 团队 Router。"
+            + plan_instruction + "并优先按成员能力分配。只输出一个 JSON 对象，不要 Markdown 或代码围栏。"
             "JSON 格式：{\"summary\":\"给用户看的计划摘要\",\"tasks\":["
             "{\"client_key\":\"稳定英文键\",\"title\":\"任务名称\",\"instruction_ref\":\"完整执行指令\","
             "\"depends_on\":[\"上游 client_key\"],\"required_capabilities\":[\"reasoning/tool_calls/workspace/mcp/approvals\"],"

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import { ConversationWorkbenchPage } from './ConversationWorkbenchPage'
@@ -37,6 +37,7 @@ const { api, identity } = vi.hoisted(() => ({
     getRuntimeStrategyDefault: vi.fn(),
     setRuntimeStrategyDefault: vi.fn(),
     listTeams: vi.fn(),
+    continueConversationAsTeam: vi.fn(),
     getTeam: vi.fn(),
     listTeamWorkerPools: vi.fn(),
   },
@@ -157,6 +158,7 @@ test('loads tenant scoped Conversation, Run, Trace and exact Approval preview', 
   renderPage()
 
   expect(await screen.findByText('ODS 到 DWD 工作流')).toBeInTheDocument()
+  expect(screen.getByRole('region', { name: '对话消息与运行事件（可滚动）' })).toBeInTheDocument()
   expect(await screen.findByText('请检查工作流预览。')).toBeInTheDocument()
   expect(await screen.findByText('引擎 · deepseek_harness · Profile v2')).toBeInTheDocument()
   expect(screen.getByText('DEPLOYMENT_OVERRIDE · Deployment v4')).toBeInTheDocument()
@@ -502,13 +504,30 @@ test('switching tenant changes query scope and removes the previous tenant conve
   expect(api.listConversations).toHaveBeenCalledWith('employee-1', expect.any(Object), 'admin-other')
 })
 
-test('switches between single employee and team workbench modes', async () => {
+test('single-agent workspace continues into the standalone team collaboration route', async () => {
   baseApiState()
-  api.listTeams.mockResolvedValue({ items: [] })
-  renderPage()
+  api.listTeams.mockResolvedValue({ items: [{ team_id: 'team-1', version: 2, status: 'PUBLISHED' }] })
+  api.continueConversationAsTeam.mockResolvedValue({ conversation_id: 'team-conversation-1' })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={['/enterprise/employee-chat']}>
+        <Routes>
+          <Route path="/enterprise/employee-chat" element={<ConversationWorkbenchPage />} />
+          <Route path="/enterprise/team-collaboration" element={<h1>独立团队协作页面</h1>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
 
-  expect(await screen.findByRole('tab', { name: '数字员工对话' })).toHaveAttribute('aria-selected', 'true')
-  await userEvent.click(screen.getByRole('tab', { name: '团队协作' }))
-  expect(await screen.findByText('Agent 团队群聊')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: '数字员工对话' })).toBeInTheDocument()
+  expect(await screen.findByText('ODS 到 DWD 工作流')).toBeInTheDocument()
+  expect(screen.queryByRole('tablist', { name: '工作台模式' })).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: '以团队协作继续' }))
+
+  expect(api.continueConversationAsTeam).toHaveBeenCalledWith(
+    'conversation-1',
+    { team_id: 'team-1', team_version: 2 },
+    'admin-local',
+  )
+  expect(await screen.findByRole('heading', { name: '独立团队协作页面' })).toBeInTheDocument()
 })
