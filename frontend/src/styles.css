@@ -1169,14 +1169,7 @@ body { color: var(--ink); background: var(--canvas); }
 .team-config-heading h3 { margin: 0 0 5px !important; color: var(--tm-ink); font-size: 18px; }
 .team-config-field { display: grid; gap: 6px; color: var(--tm-muted); font-size: 11px; font-weight: 600; }
 .team-config-field .ant-select, .team-config-field .ant-input-number { width: 100%; }
-.team-config-members { display: grid; gap: 10px; }
-.team-config-member { display: grid; gap: 12px; padding: 14px; border: 1px solid #e0e9e5; border-radius: 9px; background: #fff; }
-.team-config-member-head { display: flex; align-items: center; gap: 10px; }
-.team-config-avatar { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 50%; color: var(--tm-pine); background: var(--tm-pine-soft); font-size: 13px; font-weight: 700; }
-.team-config-member-name { display: grid; flex: 1; gap: 3px; min-width: 0; }
-.team-config-member-name strong { color: var(--tm-ink); font-size: 12px; }
-.team-runtime-cell { display: grid; gap: 4px; min-height: 98px; padding: 11px 12px; border: 1px solid #e5ece9; border-left: 3px solid var(--tm-pine); border-radius: 7px; background: #fbfdfc; }
-.team-runtime-cell strong { color: var(--tm-ink); font-size: 12px; overflow-wrap: anywhere; }
+.team-config-member-table strong { overflow-wrap: anywhere; }
 
 /* 对话和团队工作台固定在可视区域内，长消息/计划在各自面板滚动，避免整页被内容撑长。 */
 @media (min-width: 1121px) {
@@ -1211,12 +1204,110 @@ body { color: var(--ink); background: var(--canvas); }
   .employee-workbench .workbench-details-panel { max-height: 70vh; overflow-y: auto; overscroll-behavior: contain; }
   .team-prototype-events { max-height: 62vh; }
 }
-.team-runtime-cell a { width: max-content; font-size: 10px; }
-.team-config-member-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid #edf2f0; padding-top: 8px; }
-.team-config-add-member { display: grid; gap: 12px; padding: 15px; border: 1px dashed #bdcec7; border-radius: 9px; background: #fbfdfc; }
-.team-config-add-member h5 { margin: 0 !important; color: var(--tm-ink); }
 .team-config-runtime-summary { display: grid; align-content: center; gap: 4px; min-height: 66px; padding: 8px 10px; border-radius: 6px; background: var(--tm-pine-soft); font-size: 10px; }
 .team-config-capabilities { display: grid; gap: 8px; padding: 10px; border: 1px solid #e5ece9; border-radius: 7px; }
 .team-config-capabilities .ant-checkbox-group { display: flex; flex-wrap: wrap; gap: 8px 14px; }
 @media (max-width: 900px) { .team-management-layout { grid-template-columns: 1fr; } .team-management-list { grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); } .team-management-list-head { grid-column: 1 / -1; } }
-@media (max-width: 600px) { .team-management-heading, .team-config-heading { align-items: flex-start; flex-direction: column; } .team-management-item-top { align-items: flex-start; flex-direction: column; } .team-config-member-foot { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 600px) { .team-management-heading, .team-config-heading { align-items: flex-start; flex-direction: column; } .team-management-item-top { align-items: flex-start; flex-direction: column; } }
+
+/* 团队管理清晰版：目录只聚合团队，详情一次只呈现一个配置分区。 */
+.team-management-page { color: #183330; }
+.team-management-heading { align-items: center; margin-bottom: 16px; }
+.team-management-heading h2 { margin-bottom: 5px !important; font-size: 26px; }
+.team-management-heading p { max-width: 68ch; font-size: 13px; line-height: 1.55; }
+.team-management-layout { grid-template-columns: minmax(225px, 270px) minmax(0, 1fr); align-items: stretch; gap: 14px; margin-top: 0; }
+.team-management-list { display: flex; min-height: 0; max-height: calc(100vh - 254px); flex-direction: column; gap: 8px; overflow: hidden; padding: 13px 10px 9px; }
+.team-management-list-head { flex: 0 0 auto; padding: 2px 7px 8px; }
+.team-management-list-head > div { display: grid; gap: 2px; }
+.team-management-list-head strong { font-size: 14px; }
+.team-management-list > .ant-input { flex: 0 0 auto; min-height: 36px; margin: 0 2px 2px; }
+.team-management-items { display: grid; min-height: 0; align-content: start; gap: 4px; overflow-y: auto; scrollbar-gutter: stable; }
+.team-management-item { gap: 5px; padding: 11px 10px; }
+.team-management-item-top { align-items: flex-start; }
+.team-management-item-top strong { font-size: 12px; line-height: 1.4; }
+.team-management-item-meta { font-size: 10px; line-height: 1.45; }
+.team-management-search-empty { padding: 14px 5px; }
+.team-management-detail { display: flex; min-height: 590px; max-height: calc(100vh - 254px); flex-direction: column; overflow: hidden; }
+.team-management-loading { min-height: 280px; }
+.team-management-empty { padding: 40px 12px; }
+.team-config-action-error { margin: 12px 16px 0; }
+.team-configuration-editor { display: flex; min-width: 0; min-height: 0; height: 100%; flex-direction: column; gap: 0; overflow: hidden; }
+.team-configuration-editor > .team-config-action-error { flex: 0 0 auto; }
+.team-config-heading { flex: 0 0 auto; align-items: center; padding: 17px 20px 13px; border: 0; border-radius: 0; background: transparent; }
+.team-config-heading h3 { margin-bottom: 5px !important; font-size: 20px; }
+.team-config-heading-meta { display: flex; align-items: center; gap: 7px; }
+.team-config-header-actions { display: flex; align-items: flex-end; gap: 9px; flex-wrap: wrap; }
+.team-config-version-label { display: grid; gap: 3px; min-width: 174px; color: #647672; font-size: 10px; }
+.team-config-version-label .ant-select { min-width: 174px; }
+.team-config-version-notice { display: flex; align-items: flex-start; gap: 8px; flex: 0 0 auto; margin: 0 20px 13px; padding: 9px 11px; border: 1px solid #d8e7df; border-left: 3px solid #7da497; border-radius: 6px; color: #526963; background: #f7faf8; font-size: 11px; line-height: 1.45; }
+.team-config-version-notice strong { color: #183330; font-weight: 650; white-space: nowrap; }
+.team-config-version-notice.draft { border-color: #ead6a5; border-left-color: #c99028; color: #765819; background: #fff9e9; }
+.team-config-tabs { display: flex; flex: 0 0 auto; gap: 21px; overflow-x: auto; padding: 0 20px; border-bottom: 1px solid #e7efec; }
+.team-config-tabs button { display: inline-flex; flex: 0 0 auto; min-height: 43px; align-items: center; gap: 6px; padding: 9px 1px 8px; border: 0; border-bottom: 2px solid transparent; color: #647672; background: transparent; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.team-config-tabs button[aria-selected="true"] { border-bottom-color: #21645a; color: #21645a; font-weight: 700; }
+.team-config-tabs button span { color: #81908a; font-size: 10px; font-weight: 500; }
+.team-config-content { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; overflow: hidden; }
+.team-config-tab-panel { display: grid; min-height: 0; flex: 1 1 auto; align-content: start; gap: 13px; overflow-y: auto; padding: 16px 20px 20px; scrollbar-gutter: stable; }
+.team-config-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.team-config-section-heading h4.ant-typography, .team-config-section-heading h5.ant-typography { margin: 0 0 3px !important; color: #183330; font-size: 14px; }
+.team-config-section-heading .ant-typography-secondary { font-size: 11px; line-height: 1.45; }
+.team-config-member-table-wrap { overflow-x: auto; border: 1px solid #e3ebe7; border-radius: 7px; }
+.team-config-member-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.team-config-member-table th { padding: 9px 10px; color: #647672; background: #f7faf8; font-size: 10px; font-weight: 650; text-align: left; white-space: nowrap; }
+.team-config-member-table td { padding: 10px; border-top: 1px solid #edf2f0; vertical-align: middle; }
+.team-config-member-table tbody tr:hover { background: #fbfdfc; }
+.team-config-member-table td > strong { display: block; max-width: 220px; overflow: hidden; color: #183330; font-size: 11px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.team-config-member-table td > small { display: block; max-width: 220px; margin-top: 3px; overflow-wrap: anywhere; color: #647672; font-size: 10px; line-height: 1.4; }
+.team-config-member-table td .ant-tag { margin: 0; }
+.team-config-member-table td .ant-space { gap: 1px !important; }
+.team-config-member-table td a { font-size: 10px; white-space: nowrap; }
+.team-config-member-table td .ant-btn { padding-inline: 3px; font-size: 10px; }
+.team-config-missing-value { color: #9b4c3f !important; }
+.team-config-member-note { margin: 0; padding: 8px 10px; border-left: 3px solid #a5b4ad; color: #647672; background: #f7faf8; font-size: 10px; line-height: 1.5; }
+.team-config-add-member-form { display: grid; gap: 11px; }
+.team-config-policy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 16px; }
+.team-config-policy-grid .team-config-field { gap: 5px; }
+.team-config-policy-grid .ant-input-number { min-height: 36px; }
+.team-config-version-list { display: grid; overflow: hidden; border: 1px solid #e3ebe7; border-radius: 8px; }
+.team-config-version-row { display: grid; width: 100%; grid-template-columns: minmax(80px, .5fr) minmax(105px, auto) minmax(120px, 1fr); align-items: center; gap: 12px; padding: 11px 13px; border: 0; border-bottom: 1px solid #edf2f0; background: #fff; text-align: left; }
+.team-config-version-row:last-child { border-bottom: 0; }
+.team-config-version-row:hover { background: #f8fbf9; }
+.team-config-version-row.current { background: #f3f8f5; }
+.team-config-version-row > span:first-child { display: grid; gap: 3px; }
+.team-config-version-row strong { color: #183330; font-size: 11px; font-weight: 650; }
+.team-config-version-row small, .team-config-version-meta { color: #647672; font-size: 10px; }
+.team-config-version-meta { justify-self: end; }
+.team-config-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 20px; border-top: 1px solid #e5ede9; background: #fbfdfc; }
+.team-config-action-hint { display: grid; gap: 2px; min-width: 0; color: #647672; font-size: 10px; line-height: 1.4; }
+.team-config-action-hint strong { color: #183330; font-size: 11px; font-weight: 650; }
+.team-config-actions .ant-space { justify-content: flex-end; }
+@media (max-width: 1050px) {
+  .team-management-list { max-height: calc(100vh - 225px); }
+  .team-management-detail { max-height: calc(100vh - 225px); }
+  .team-config-member-table { min-width: 700px; }
+}
+@media (max-width: 900px) {
+  .team-management-layout { grid-template-columns: 1fr; align-items: start; }
+  .team-management-list { max-height: 310px; }
+  .team-management-items { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .team-management-detail { min-height: 620px; max-height: none; }
+  .team-configuration-editor { min-height: 620px; }
+}
+@media (max-width: 600px) {
+  .team-management-heading { align-items: flex-start; flex-direction: column; }
+  .team-management-heading > .ant-btn { align-self: flex-start; }
+  .team-management-item-top { align-items: center; flex-direction: row; }
+  .team-config-heading { align-items: flex-start; flex-direction: column; padding: 14px; }
+  .team-config-heading h3 { font-size: 18px; }
+  .team-config-header-actions { width: 100%; align-items: flex-start; }
+  .team-config-version-label, .team-config-version-label .ant-select { width: 100%; }
+  .team-config-version-notice { flex-direction: column; gap: 2px; margin: 0 14px 10px; }
+  .team-config-tabs { gap: 16px; padding: 0 14px; }
+  .team-config-tab-panel { max-height: 62vh; padding: 13px 14px 16px; }
+  .team-config-policy-grid { grid-template-columns: 1fr; }
+  .team-config-actions { align-items: stretch; flex-direction: column; padding: 12px 14px; }
+  .team-config-actions .ant-space { justify-content: flex-start; }
+  .team-config-actions .ant-btn { flex: 1; }
+  .team-config-version-row { grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; }
+  .team-config-version-meta { grid-column: 1 / -1; justify-self: start; }
+}

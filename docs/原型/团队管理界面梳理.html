@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="团队管理界面梳理静态原型，演示团队目录、TeamVersion 与配置分区">
+  <title>团队管理 · Agent Platform</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+      color: #183330;
+      background: #edf3f1;
+      --ink: #183330;
+      --muted: #647672;
+      --line: #d6e2de;
+      --paper: #fff;
+      --canvas: #edf3f1;
+      --pine: #21645a;
+      --pine-soft: #e7f2ee;
+      --amber: #a86b12;
+      --amber-soft: #fff5df;
+      --rust: #9b4c3f;
+      --blue: #3564a6;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { min-width: 320px; min-height: 100vh; margin: 0; background: var(--canvas); }
+    button, input, select { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    :where(button, input, select, a, summary):focus-visible { outline: 3px solid #538b7c; outline-offset: 2px; }
+    .shell { display: grid; min-height: 100vh; grid-template-columns: 232px minmax(0, 1fr); }
+    .sidebar { display: flex; flex-direction: column; gap: 26px; padding: 20px 12px; border-right: 1px solid var(--line); background: var(--paper); }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px; font-size: 15px; font-weight: 700; }
+    .brand-mark { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 9px; color: white; background: var(--pine); }
+    .nav-group { display: grid; gap: 7px; }
+    .nav-label { padding: 0 10px; color: var(--muted); font-size: 11px; font-weight: 700; }
+    .nav-list { display: grid; gap: 3px; }
+    .nav-list a { padding: 10px 11px; border-radius: 8px; color: #435a55; font-size: 12px; text-decoration: none; }
+    .nav-list a:hover { background: #f4f8f6; }
+    .nav-list a.active { color: var(--pine); background: var(--pine-soft); font-weight: 650; }
+    .sidebar-foot { margin-top: auto; padding: 12px 10px 0; border-top: 1px solid #e8efec; color: var(--muted); font-size: 11px; }
+    .main { min-width: 0; }
+    .topbar { display: flex; min-height: 70px; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 30px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    .tenant { display: grid; gap: 3px; }
+    .tenant span, .identity label { color: var(--muted); font-size: 11px; }
+    .tenant strong { font-size: 14px; }
+    .identity { display: flex; align-items: center; gap: 9px; }
+    .identity select { min-height: 34px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; background: #fff; }
+    .page { max-width: 1500px; margin: 0 auto; padding: 28px 30px 42px; }
+    .page-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin-bottom: 22px; }
+    .page-heading h1 { margin: 0 0 5px; color: var(--ink); font-size: 27px; font-weight: 680; letter-spacing: -.025em; }
+    .page-heading p { max-width: 64ch; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+    .button { min-height: 36px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; font-size: 12px; font-weight: 650; }
+    .button:hover { background: #f6f9f8; }
+    .button.primary { border-color: var(--pine); color: #fff; background: var(--pine); }
+    .button.primary:hover { background: #194f4a; }
+    .button.danger { color: var(--rust); }
+    .button:disabled { opacity: .5; cursor: not-allowed; }
+    .workspace { display: grid; height: calc(100vh - 300px); min-height: 560px; max-height: 860px; grid-template-columns: minmax(235px, 280px) minmax(0, 1fr); align-items: stretch; gap: 16px; }
+    .panel { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+    .directory { display: flex; flex-direction: column; overflow: hidden; }
+    .directory-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 15px 12px; border-bottom: 1px solid #e9efed; }
+    .directory-head h2 { margin: 0; font-size: 14px; font-weight: 670; }
+    .directory-head p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+    .count { color: var(--muted); font-size: 11px; }
+    .search { width: calc(100% - 28px); min-height: 36px; margin: 13px 14px 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fbfdfc; font-size: 12px; }
+    .team-list { display: grid; align-content: start; gap: 4px; flex: 1; overflow-y: auto; padding: 5px 8px 12px; }
+    .team-item { display: grid; width: 100%; gap: 6px; padding: 11px 11px; border: 1px solid transparent; border-radius: 8px; background: transparent; text-align: left; }
+    .team-item:hover { background: #f6f9f7; }
+    .team-item[aria-current="true"] { border-color: #c8ddd6; border-left: 3px solid var(--pine); background: var(--pine-soft); }
+    .team-name-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .team-name-row strong { overflow: hidden; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .team-meta { color: var(--muted); font-size: 11px; }
+    .status { display: inline-flex; min-height: 21px; align-items: center; gap: 5px; padding: 2px 7px; border: 1px solid #d9e4df; border-radius: 5px; color: #526661; background: #f7faf8; font-size: 10px; white-space: nowrap; }
+    .status::before { width: 6px; height: 6px; border-radius: 50%; background: #899994; content: ""; }
+    .status.published { border-color: #b9ddc0; color: #347646; background: #f2fbf3; }
+    .status.published::before { background: #4c9b5c; }
+    .status.draft { border-color: #ead6a5; color: #8e6416; background: #fff9e9; }
+    .status.draft::before { background: #c99028; }
+    .status.archived { color: #687873; }
+    .directory-foot { padding: 11px 14px; border-top: 1px solid #e9efed; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .detail { display: flex; min-width: 0; flex-direction: column; overflow: hidden; }
+    .detail-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 19px 21px 16px; }
+    .detail-title { min-width: 0; }
+    .detail-title h2 { margin: 0; overflow-wrap: anywhere; font-size: 19px; font-weight: 680; letter-spacing: -.02em; }
+    .detail-title p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+    .version-control { display: flex; align-items: center; gap: 9px; }
+    .version-control label { display: grid; gap: 3px; color: var(--muted); font-size: 10px; }
+    .version-control select { min-width: 184px; min-height: 35px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; font-size: 11px; }
+    .version-status { display: flex; align-items: center; gap: 8px; padding: 9px 21px; border-top: 1px solid #e9efed; border-bottom: 1px solid #e9efed; color: var(--muted); background: #fafcfb; font-size: 11px; line-height: 1.5; }
+    .version-status strong { color: var(--ink); font-weight: 650; }
+    .tabs { display: flex; gap: 22px; padding: 0 21px; border-bottom: 1px solid #e9efed; }
+    .tab { min-height: 46px; padding: 11px 1px 10px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; font-size: 12px; font-weight: 600; }
+    .tab[aria-selected="true"] { border-bottom-color: var(--pine); color: var(--pine); font-weight: 700; }
+    .tab-count { margin-left: 5px; color: #899994; font-size: 10px; font-weight: 500; }
+    .tab-panel { display: grid; min-height: 0; flex: 1; align-content: start; gap: 14px; overflow-y: auto; padding: 17px 20px 20px; }
+    .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .section-heading h3 { margin: 0; font-size: 14px; font-weight: 670; }
+    .section-heading p { margin: 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .member-table-wrap { overflow-x: auto; border: 1px solid #e3ebe7; border-radius: 8px; }
+    .member-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .member-table th { padding: 10px 12px; color: var(--muted); background: #f7faf8; font-size: 10px; font-weight: 650; text-align: left; white-space: nowrap; }
+    .member-table td { padding: 11px 12px; border-top: 1px solid #edf2f0; vertical-align: middle; }
+    .member-table tbody tr:hover { background: #fbfdfc; }
+    .member-primary { color: var(--ink); font-size: 11px; font-weight: 650; }
+    .member-secondary { margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.4; }
+    .runtime-main { display: block; color: #314944; font-size: 11px; font-weight: 620; }
+    .runtime-source { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+    .link-button { padding: 0; border: 0; color: var(--blue); background: transparent; font-size: 10px; font-weight: 600; text-align: left; }
+    .readonly-note { padding: 10px 12px; border: 1px solid #e3ebe7; border-left: 3px solid #9aac9f; border-radius: 7px; color: var(--muted); background: #fafcfb; font-size: 11px; line-height: 1.55; }
+    .warning-note { border-color: #ead6a5; border-left-color: #c99028; color: #765819; background: #fff9e9; }
+    .policy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .field { display: grid; gap: 5px; min-width: 0; }
+    .field label { color: #4f6368; font-size: 11px; font-weight: 650; }
+    .field select, .field input { width: 100%; min-height: 36px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 11px; }
+    .field select:disabled, .field input:disabled { color: #6d7b77; background: #f4f7f6; }
+    .field small { color: var(--muted); font-size: 10px; line-height: 1.45; }
+    .capability-options { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 10px; border: 1px solid #e5ece9; border-radius: 7px; font-size: 11px; }
+    .version-list { display: grid; gap: 0; border: 1px solid #e3ebe7; border-radius: 8px; overflow: hidden; }
+    .version-row { display: grid; grid-template-columns: minmax(90px, .6fr) minmax(130px, 1fr) minmax(100px, .7fr) auto; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #edf2f0; font-size: 11px; }
+    .version-row:last-child { border-bottom: 0; }
+    .version-row.current { background: #f5faf7; }
+    .version-row strong { font-weight: 650; }
+    .version-row span { color: var(--muted); }
+    .actions { display: flex; min-height: 60px; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 20px; border-top: 1px solid #e5ede9; background: #fbfdfc; }
+    .action-hint { color: var(--muted); font-size: 10px; line-height: 1.4; }
+    .action-buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+    .notice { margin-bottom: 14px; padding: 10px 13px; border: 1px solid #cfe2dc; border-radius: 7px; color: #3d6652; background: #f3f8f4; font-size: 11px; line-height: 1.5; }
+    .notice.error { border-color: #ecc4c0; color: var(--rust); background: #fff7f6; }
+    .empty-state, .loading-state { display: grid; min-height: 260px; align-content: center; justify-items: center; gap: 9px; padding: 30px; color: var(--muted); text-align: center; }
+    .empty-state strong { color: var(--ink); font-size: 14px; }
+    .empty-state p, .loading-state p { max-width: 43ch; margin: 0; font-size: 11px; line-height: 1.55; }
+    .state-dot { display: grid; width: 38px; height: 38px; place-items: center; border: 1px solid var(--line); border-radius: 11px; color: var(--pine); background: #f6faf8; font-size: 17px; }
+    .state-tools { margin-top: 12px; color: var(--muted); font-size: 11px; }
+    .state-tools > summary { width: max-content; cursor: pointer; }
+    .state-actions { display: flex; flex-wrap: wrap; gap: 7px; padding: 9px 0; }
+    .state-actions button { min-height: 29px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 10px; }
+    .footnote { margin: 11px 0 0; color: #83918b; font-size: 10px; line-height: 1.5; }
+    .toast { position: fixed; top: 82px; right: 20px; z-index: 5; max-width: min(420px, calc(100vw - 32px)); padding: 10px 13px; border: 1px solid #b8dfbd; border-radius: 7px; color: #286239; background: #f5fff5; box-shadow: 0 5px 16px #2141371a; font-size: 11px; }
+    dialog { width: min(560px, calc(100% - 28px)); max-height: min(84vh, 700px); padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; color: var(--ink); background: #fff; box-shadow: 0 22px 70px #18333033; }
+    dialog::backdrop { background: #18333055; }
+    .dialog-head, .dialog-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; }
+    .dialog-head { border-bottom: 1px solid #e9efed; }
+    .dialog-head h2 { margin: 0; font-size: 14px; }
+    .dialog-body { display: grid; gap: 12px; max-height: 60vh; overflow-y: auto; padding: 15px 16px; }
+    .dialog-body p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+    .dialog-foot { justify-content: flex-end; border-top: 1px solid #e9efed; }
+    @media (max-width: 1020px) {
+      .shell { grid-template-columns: 206px minmax(0, 1fr); }
+      .page { padding-right: 20px; padding-left: 20px; }
+      .workspace { grid-template-columns: minmax(205px, 245px) minmax(0, 1fr); gap: 12px; }
+      .detail-header { align-items: flex-start; flex-direction: column; }
+      .version-control { width: 100%; justify-content: space-between; }
+    }
+    @media (max-width: 760px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .topbar { min-height: 62px; padding: 9px 14px; }
+      .identity label { display: none; }
+      .page { padding: 20px 14px 30px; }
+      .page-heading { align-items: flex-start; flex-direction: column; }
+      .page-heading > .button { align-self: flex-start; }
+      .workspace { height: auto; min-height: 0; max-height: none; grid-template-columns: 1fr; }
+      .directory { max-height: 280px; }
+      .team-list { max-height: 150px; }
+      .detail-header { padding: 15px 14px 13px; }
+      .detail { overflow: visible; }
+      .version-control { align-items: flex-start; flex-direction: column; }
+      .version-control select { width: 100%; }
+      .tabs { gap: 17px; overflow-x: auto; padding: 0 14px; }
+      .tab { flex: 0 0 auto; }
+      .tab-panel { max-height: 62vh; padding: 14px; }
+      .policy-grid { grid-template-columns: 1fr; }
+      .version-row { grid-template-columns: minmax(0,1fr) auto; }
+      .version-row > :nth-child(2), .version-row > :nth-child(3) { grid-column: 1; }
+      .actions { align-items: stretch; flex-direction: column; padding: 12px 14px; }
+      .action-buttons { justify-content: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" aria-label="管理台">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">A</span><span>Agent Platform</span></div>
+      <div class="nav-group"><div class="nav-label">运行</div><nav class="nav-list" aria-label="运行导航"><a href="#">运行工作台</a><a href="#">数字员工对话</a><a href="#">团队协作</a></nav></div>
+      <div class="nav-group"><div class="nav-label">管理</div><nav class="nav-list" aria-label="管理导航"><a href="#">数字员工管理</a><a class="active" href="#" aria-current="page">团队管理</a><a href="#">资源中心</a><a href="#">模型管理</a><a href="#">部署记录</a></nav></div>
+      <div class="sidebar-foot">当前租户<br><strong>澄海数据 · 租户 A</strong></div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="tenant"><span>当前租户</span><strong>澄海数据</strong></div>
+        <div class="identity"><label for="identity">登录身份</label><select id="identity" aria-label="登录身份"><option>租户 A · 管理员</option><option>租户 A · 成员</option></select></div>
+      </header>
+      <div class="page">
+        <header class="page-heading">
+          <div><h1>团队管理</h1><p>维护团队成员和运行策略。发布后会生成固定版本；已创建的团队对话继续使用原版本。</p></div>
+          <button class="button primary" id="create-team" type="button">新建团队</button>
+        </header>
+
+        <div id="page-notice" class="notice" role="status">你正在查看已发布版本。要修改团队配置，请先创建草稿。</div>
+        <div class="workspace" id="workspace">
+          <nav class="panel directory" aria-label="租户团队目录">
+            <div class="directory-head"><div><h2>团队</h2><p>选择团队查看版本和配置</p></div><span class="count" id="team-count">3 个</span></div>
+            <label class="sr-only" for="team-search" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">搜索团队</label>
+            <input class="search" id="team-search" type="search" placeholder="搜索团队名称" autocomplete="off">
+            <div class="team-list" id="team-list">
+              <button class="team-item" type="button" aria-current="true" data-team-name="数据洞察团队">
+                <span class="team-name-row"><strong>数据洞察团队</strong><span class="status published">已发布</span></span>
+                <span class="team-meta">v3 · 4 名成员 · 另有 1 个草稿</span>
+              </button>
+              <button class="team-item" type="button" aria-current="false" data-team-name="产品运营协作组">
+                <span class="team-name-row"><strong>产品运营协作组</strong><span class="status draft">有草稿</span></span>
+                <span class="team-meta">v2 草稿 · 3 名成员</span>
+              </button>
+              <button class="team-item" type="button" aria-current="false" data-team-name="客户研究团队">
+                <span class="team-name-row"><strong>客户研究团队</strong><span class="status archived">已归档</span></span>
+                <span class="team-meta">v1 · 2 名成员</span>
+              </button>
+            </div>
+            <div class="directory-foot">目录仅展示当前租户有权查看的团队。</div>
+          </nav>
+
+          <section class="panel detail" aria-label="团队版本详情">
+            <header class="detail-header">
+              <div class="detail-title"><h2 id="selected-team-name">数据洞察团队</h2><p id="selected-team-meta">团队 ID team-analytics · 当前租户配置</p></div>
+              <div class="version-control">
+                <label for="team-version">查看版本
+                  <select id="team-version" aria-label="团队版本">
+                    <option value="v3">v3 · 已发布</option>
+                    <option value="v4">v4 · 草稿</option>
+                    <option value="v2">v2 · 历史</option>
+                    <option value="v1">v1 · 历史</option>
+                  </select>
+                </label>
+                <button class="button" id="where-runtime-config" type="button">配置来源说明</button>
+                <button class="button" id="new-draft" type="button">从此版本创建草稿</button>
+              </div>
+            </header>
+
+            <div class="version-status" id="version-status" role="status"><span class="status published">已发布只读</span><span><strong>TeamVersion v3</strong> · 新对话使用此版本，已有对话继续使用其创建时绑定的版本。</span></div>
+
+            <div class="tabs" role="tablist" aria-label="团队配置分区">
+              <button class="tab" id="tab-members" type="button" role="tab" tabindex="0" aria-selected="true" aria-controls="panel-members" data-tab="members">成员与运行环境<span class="tab-count">4</span></button>
+              <button class="tab" id="tab-policy" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-policy" data-tab="policy">团队策略</button>
+              <button class="tab" id="tab-versions" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="panel-versions" data-tab="versions">版本历史<span class="tab-count">4</span></button>
+            </div>
+
+            <section class="tab-panel" id="panel-members" role="tabpanel" aria-labelledby="tab-members">
+              <div class="section-heading"><div><h3>成员与执行环境</h3><p>这里显示保存到当前 TeamVersion 的执行配置摘要。</p></div><button class="button" id="add-member" type="button" hidden>添加成员</button></div>
+              <div class="member-table-wrap">
+                <table class="member-table">
+                  <thead><tr><th scope="col">团队成员</th><th scope="col">团队角色</th><th scope="col">Harness 引擎</th><th scope="col">默认模型</th><th scope="col">并发 / 能力</th><th scope="col">状态</th><th scope="col">配置来源</th><th scope="col">操作</th></tr></thead>
+                  <tbody id="members-body">
+                    <tr><td><div class="member-primary">数据分析负责人</div><div class="member-secondary">员工 v4 · Deployment emp-data-01</div></td><td><span class="pill">ROUTER</span><small class="runtime-source">拆分任务</small></td><td><span class="runtime-main">DeepSeek Harness</span><span class="runtime-source">deepseek_harness · TeamVersion 固定配置</span></td><td><span class="runtime-main">deepseek-v4-flash</span><span class="runtime-source">tenant-default · DeepSeek · TeamVersion 固定引用</span></td><td>并发 2<small class="runtime-source">tool_calls</small></td><td><span class="status published">可用</span></td><td><button class="link-button" type="button" data-open-runtime>引擎来源</button><button class="link-button" type="button" data-open-runtime>模型路由</button></td><td><button class="link-button member-remove" type="button" hidden>移除</button></td></tr>
+                    <tr><td><div class="member-primary">趋势分析员</div><div class="member-secondary">员工 v2 · Deployment emp-trend-01</div></td><td><span class="pill">MEMBER</span><small class="runtime-source">执行成员</small></td><td><span class="runtime-main">DeepSeek Harness</span><span class="runtime-source">deepseek_harness · TeamVersion 固定配置</span></td><td><span class="runtime-main">gpt-6-astra</span><span class="runtime-source">team-analytics · OpenAI · TeamVersion 固定引用</span></td><td>并发 1<small class="runtime-source">数据分析 · 图表</small></td><td><span class="status published">可用</span></td><td><button class="link-button" type="button" data-open-runtime>引擎来源</button><button class="link-button" type="button" data-open-runtime>模型路由</button></td><td><button class="link-button member-remove" type="button" hidden>移除</button></td></tr>
+                    <tr><td><div class="member-primary">业务研究员</div><div class="member-secondary">员工 v1 · Deployment emp-research-01</div></td><td><span class="pill">MEMBER</span><small class="runtime-source">执行成员</small></td><td><span class="runtime-main">DeepSeek Harness</span><span class="runtime-source">deepseek_harness · TeamVersion 固定配置</span></td><td><span class="runtime-main">deepseek-v4-flash</span><span class="runtime-source">research-route · DeepSeek · TeamVersion 固定引用</span></td><td>并发 1<small class="runtime-source">Web 检索 · 报告</small></td><td><span class="status published">可用</span></td><td><button class="link-button" type="button" data-open-runtime>引擎来源</button><button class="link-button" type="button" data-open-runtime>模型路由</button></td><td><button class="link-button member-remove" type="button" hidden>移除</button></td></tr>
+                    <tr><td><div class="member-primary">报告汇总员</div><div class="member-secondary">员工 v3 · Deployment emp-report-01</div></td><td><span class="pill">FINALIZER</span><small class="runtime-source">汇总交付</small></td><td><span class="runtime-main">OpenAI Codex</span><span class="runtime-source">codex_cli · TeamVersion 固定配置</span></td><td><span class="runtime-main">gpt-6-astra</span><span class="runtime-source">tenant-default · OpenAI · TeamVersion 固定引用</span></td><td>并发 1<small class="runtime-source">报告汇总</small></td><td><span class="status published">可用</span></td><td><button class="link-button" type="button" data-open-runtime>引擎来源</button><button class="link-button" type="button" data-open-runtime>模型路由</button></td><td><button class="link-button member-remove" type="button" hidden>移除</button></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="readonly-note">添加或移除成员会立即写入当前草稿；引擎与模型路由作为成员快照保存。密钥不会在团队管理页显示。</p>
+            </section>
+
+            <section class="tab-panel" id="panel-policy" role="tabpanel" aria-labelledby="tab-policy" hidden>
+              <div class="section-heading"><div><h3>团队策略</h3><p>这些规则决定团队如何规划、审批和交付任务。</p></div></div>
+              <div class="policy-grid">
+                <div class="field"><label for="orchestration">编排模式</label><select id="orchestration" disabled><option value="hybrid">HYBRID · Router 规划，用户确认</option></select></div>
+                <div class="field"><label for="approval">计划审批</label><select id="approval" disabled><option value="confirm">CONFIRM · 确认后执行</option></select></div>
+                <div class="field"><label for="concurrency">最大并发任务</label><input id="concurrency" value="3" disabled><small>同时运行中的团队任务上限。</small></div>
+                <div class="field"><label for="delivery">产物交付</label><select id="delivery" disabled><option value="confirm">CONFIRM · 确认后交付</option></select></div>
+                <div class="field"><label for="router">Router Agent</label><select id="router" disabled><option value="router">数据分析负责人 · v4</option></select></div>
+                <div class="field"><label for="finalizer">Finalizer Agent</label><select id="finalizer" disabled><option value="finalizer">报告汇总员 · v3</option></select></div>
+              </div>
+              <p class="readonly-note">已发布策略不可原地修改。从已发布版本创建草稿后，新的策略只影响之后创建的团队对话。</p>
+            </section>
+
+            <section class="tab-panel" id="panel-versions" role="tabpanel" aria-labelledby="tab-versions" hidden>
+              <div class="section-heading"><div><h3>版本历史</h3><p>每个版本不可变；查看历史不会更改当前版本或运行中的对话。</p></div></div>
+              <div class="version-list">
+                <div class="version-row current"><strong>v3 · 当前发布</strong><span>2026-12-11 16:40 · 4 名成员</span><span>CONFIRM · 并发 3</span><span class="status published">可用于新对话</span></div>
+                <div class="version-row"><strong>v4 · 草稿</strong><span>2026-12-12 10:14 · 4 名成员</span><span>HYBRID · 并发 4</span><span class="status draft">尚未发布</span></div>
+                <div class="version-row"><strong>v2</strong><span>2026-12-04 13:10 · 3 名成员</span><span>CONFIRM · 并发 2</span><span class="status archived">历史版本</span></div>
+                <div class="version-row"><strong>v1</strong><span>2026-11-28 10:02 · 2 名成员</span><span>MANUAL · 并发 2</span><span class="status archived">历史版本</span></div>
+              </div>
+              <p class="readonly-note">已创建的 Conversation 持续使用创建时绑定的 TeamVersion。发布新版本只影响之后创建的团队对话。</p>
+            </section>
+
+            <footer class="actions" id="actions">
+              <span class="action-hint" id="action-hint">已发布版本为只读。创建草稿后才能保存配置。</span>
+              <div class="action-buttons"><button class="button" id="reset-policy" type="button" hidden>重置未保存策略改动</button><button class="button" id="save-draft" type="button" hidden disabled>保存策略更改</button><button class="button primary" id="publish" type="button" hidden>校验并发布 TeamVersion</button></div>
+            </footer>
+          </section>
+        </div>
+
+        <section class="panel loading-state" id="loading-state" aria-label="正在读取团队目录" hidden><span class="state-dot" aria-hidden="true">…</span><strong>正在读取团队与版本</strong><p>保留当前租户上下文，完成后显示可访问的团队目录。</p></section>
+        <div class="notice error" id="page-error" role="alert" hidden><strong>团队版本读取失败。</strong> 当前选择未清除。<button class="link-button" id="retry" type="button">重试</button></div>
+        <section class="panel empty-state" id="empty-state" aria-label="租户没有团队" hidden><span class="state-dot" aria-hidden="true">＋</span><strong id="empty-title">当前租户还没有团队</strong><p id="empty-copy">创建团队草稿后，可添加员工部署并设置 Router、Finalizer。</p><button class="button primary" id="empty-create" type="button">创建第一个团队</button></section>
+        <details class="state-tools"><summary>原型演示状态</summary><div class="state-actions"><button type="button" id="toggle-loading">模拟加载</button><button type="button" id="toggle-error">模拟错误</button><button type="button" id="toggle-empty">模拟空团队</button><button type="button" id="toggle-readonly">切换只读成员</button><button type="button" id="restore-view">恢复管理员视图</button></div></details>
+        <p class="footnote">静态演示，不连接 Team API，不保存配置或发布真实版本，不包含凭据。团队协作页仍只允许选择已发布 TeamVersion。</p>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="runtime-dialog" aria-labelledby="runtime-title">
+    <div class="dialog-head"><h2 id="runtime-title">成员执行配置来源</h2><button class="button" type="button" data-close-dialog>关闭</button></div>
+    <div class="dialog-body"><p><strong>Harness / EngineProvider</strong><br>在“部署记录”选择员工 Deployment，并在运行配置中设置 ExecutionProfile。</p><p><strong>ModelRoute / 默认模型</strong><br>Deployment 覆盖优先；未覆盖时使用有效默认路由。到“模型管理”查看 Provider 与实际模型。</p><p>成员引擎、ModelRoute 和模型名称属于此 TeamVersion 的固定摘要。修改来源后，在团队草稿中移除并重新添加成员，再发布新版本。</p><p class="readonly-note">本页面不展示 Secret 或 SecretRef 明文。</p></div>
+    <div class="dialog-foot"><button class="button primary" type="button" data-close-dialog>知道了</button></div>
+  </dialog>
+  <dialog id="create-team-dialog" aria-labelledby="create-team-title">
+    <div class="dialog-head"><h2 id="create-team-title">新建团队草稿</h2><button class="button" type="button" data-close-create-team>关闭</button></div>
+    <div class="dialog-body"><div class="field"><label for="new-team-name">团队名称</label><input id="new-team-name" maxlength="128" placeholder="例如：数据分析与报告团队"></div><p>创建后会进入草稿详情；至少添加 Router、Finalizer 和一名执行成员后，才能校验并发布。</p></div>
+    <div class="dialog-foot"><button class="button" type="button" data-close-create-team>返回</button><button class="button primary" id="confirm-create-team" type="button" disabled>创建草稿</button></div>
+  </dialog>
+  <dialog id="add-member-dialog" aria-labelledby="add-member-title">
+    <div class="dialog-head"><h2 id="add-member-title">添加员工到草稿</h2><button class="button" type="button" data-close-add-member>关闭</button></div>
+    <div class="dialog-body"><div class="field"><label for="deployment">ACTIVE Deployment</label><select id="deployment"><option>趋势分析员 · v2</option><option>渠道分析员 · v1</option></select></div><div class="field"><label for="member-role">团队角色</label><select id="member-role"><option>MEMBER · 执行成员</option><option>ROUTER · 任务拆分</option><option>FINALIZER · 结果汇总</option></select></div><div class="field"><label for="member-concurrency">成员并发</label><input id="member-concurrency" type="number" min="1" max="100" value="1"></div><div class="capability-options"><strong>可用能力</strong><label><input type="checkbox" checked> 数据分析</label><label><input type="checkbox"> 图表生成</label></div><div class="notice">Harness：DeepSeek Harness · 默认模型：deepseek-v4-flash<br>模型来源：TENANT_DEFAULT。引擎和路由会保存为成员快照。</div><div class="readonly-note">添加成员会立即写入当前草稿。密钥不会在此页面显示。</div></div>
+    <div class="dialog-foot"><button class="button" type="button" data-close-add-member>取消</button><button class="button primary" id="confirm-add-member" type="button">添加到草稿</button></div>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script>
+    const toast = document.getElementById('toast')
+    const runtimeDialog = document.getElementById('runtime-dialog')
+    const createTeamDialog = document.getElementById('create-team-dialog')
+    const addMemberDialog = document.getElementById('add-member-dialog')
+    const tabs = [...document.querySelectorAll('.tab')]
+    const panels = [...document.querySelectorAll('[role="tabpanel"]')]
+    const search = document.getElementById('team-search')
+    let selectedVersion = 'v3'
+    let currentPublishedVersion = 'v3'
+    let draft = false
+    let policyDirty = false
+    let readOnly = false
+
+    function notify(text) {
+      toast.textContent = text
+      toast.hidden = false
+      window.setTimeout(() => { toast.hidden = true }, 2400)
+    }
+
+    function setDraft(enabled) {
+      draft = enabled
+      if (enabled) selectedVersion = 'v4'
+      const writable = draft && !readOnly
+      const selectedIsDraft = selectedVersion === 'v4' && selectedVersion !== currentPublishedVersion
+      const selectedIsPublished = selectedVersion === currentPublishedVersion
+      const visibleStatus = selectedIsDraft ? (readOnly ? '草稿只读' : '草稿可编辑') : selectedIsPublished ? '已发布只读' : '历史版本只读'
+      document.getElementById('version-status').innerHTML = enabled
+        ? `<span class="status draft">草稿可编辑</span><span><strong>正在编辑草稿 ${selectedVersion}</strong> · 修改只影响新团队对话，现有对话仍使用其固定版本。</span>`
+        : `<span class="status ${selectedIsPublished ? 'published' : selectedIsDraft ? 'draft' : 'archived'}">${visibleStatus}</span><span><strong>TeamVersion ${selectedVersion}</strong> · ${selectedIsDraft ? '该草稿尚未发布。' : selectedIsPublished ? '新对话使用此版本，已有对话继续使用其创建时绑定的版本。' : '历史版本保持只读，不影响当前团队对话。'}</span>`
+      document.getElementById('team-version').value = selectedVersion
+      document.querySelectorAll('#panel-policy select, #panel-policy input').forEach((field) => { field.disabled = !writable })
+      document.getElementById('add-member').hidden = !writable
+      document.getElementById('new-draft').hidden = selectedIsDraft || readOnly
+      document.getElementById('save-draft').hidden = !writable
+      document.getElementById('reset-policy').hidden = !writable || !policyDirty
+      document.getElementById('save-draft').disabled = !policyDirty
+      document.getElementById('publish').hidden = !writable
+      document.getElementById('action-hint').textContent = readOnly
+        ? '当前身份只能查看团队版本与运行配置。'
+        : writable ? '草稿 v4 · 成员增删会立即保存；策略字段保存后仍需校验并发布。' : '已发布版本为只读。创建草稿后才能保存配置。'
+      document.getElementById('create-team').disabled = readOnly
+      document.querySelectorAll('.member-remove').forEach((button) => { button.hidden = !writable })
+    }
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        tabs.forEach((item) => {
+          item.setAttribute('aria-selected', String(item === tab))
+          item.tabIndex = item === tab ? 0 : -1
+        })
+        panels.forEach((panel) => { panel.hidden = panel.id !== tab.getAttribute('aria-controls') })
+      })
+      tab.addEventListener('keydown', (event) => {
+        const index = tabs.indexOf(tab)
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : index
+        if (next === index) return
+        event.preventDefault()
+        tabs[next].focus()
+        tabs[next].click()
+      })
+    })
+
+    document.querySelectorAll('#panel-policy select, #panel-policy input').forEach((field) => field.addEventListener('change', () => {
+      policyDirty = true
+      setDraft(true)
+    }))
+
+    document.querySelectorAll('.team-item').forEach((button) => button.addEventListener('click', () => {
+      document.querySelectorAll('.team-item').forEach((item) => item.setAttribute('aria-current', String(item === button)))
+      document.getElementById('selected-team-name').textContent = button.dataset.teamName
+      document.getElementById('selected-team-meta').textContent = `团队 ID team-demo · 当前租户配置`
+      selectedVersion = button.dataset.teamName === '产品运营协作组' ? 'v4' : 'v3'
+      setDraft(selectedVersion === 'v4' && selectedVersion !== currentPublishedVersion)
+      notify('已切换团队详情')
+    }))
+
+    search.addEventListener('input', () => {
+      const query = search.value.trim().toLocaleLowerCase()
+      document.querySelectorAll('.team-item').forEach((item) => { item.hidden = !item.dataset.teamName.toLocaleLowerCase().includes(query) })
+    })
+
+    document.getElementById('new-draft').addEventListener('click', () => { setDraft(true); notify('已创建草稿 v4') })
+    document.getElementById('create-team').addEventListener('click', () => createTeamDialog.showModal())
+    document.querySelectorAll('[data-close-create-team]').forEach((button) => button.addEventListener('click', () => createTeamDialog.close()))
+    document.getElementById('new-team-name').addEventListener('input', (event) => { document.getElementById('confirm-create-team').disabled = !event.target.value.trim() })
+    document.getElementById('confirm-create-team').addEventListener('click', () => {
+      const name = document.getElementById('new-team-name').value.trim()
+      if (!name) return
+      createTeamDialog.close()
+      document.getElementById('new-team-name').value = ''
+      document.getElementById('confirm-create-team').disabled = true
+      document.getElementById('workspace').hidden = false
+      document.getElementById('empty-state').hidden = true
+      document.getElementById('selected-team-name').textContent = name
+      document.getElementById('selected-team-meta').textContent = '草稿尚未发布，当前租户可继续添加成员和策略'
+      setDraft(true)
+      notify('新团队草稿已创建')
+    })
+    document.getElementById('empty-create').addEventListener('click', () => createTeamDialog.showModal())
+    document.getElementById('reset-policy').addEventListener('click', () => {
+      policyDirty = false
+      document.getElementById('orchestration').value = 'hybrid'
+      document.getElementById('approval').value = 'confirm'
+      document.getElementById('concurrency').value = '3'
+      document.getElementById('delivery').value = 'confirm'
+      document.getElementById('router').value = 'router'
+      document.getElementById('finalizer').value = 'finalizer'
+      setDraft(true)
+      notify('未保存的策略改动已重置；成员变更仍保留在草稿中')
+    })
+    document.getElementById('save-draft').addEventListener('click', () => { policyDirty = false; setDraft(true); notify('策略更改已保存到草稿') })
+    document.getElementById('publish').addEventListener('click', () => { policyDirty = false; currentPublishedVersion = 'v4'; selectedVersion = 'v4'; setDraft(false); notify('配置校验通过，TeamVersion v4 已发布') })
+    document.getElementById('add-member').addEventListener('click', () => addMemberDialog.showModal())
+    document.querySelectorAll('[data-close-add-member]').forEach((button) => button.addEventListener('click', () => addMemberDialog.close()))
+    document.getElementById('confirm-add-member').addEventListener('click', () => { addMemberDialog.close(); notify('成员已立即添加到当前草稿（演示数据）') })
+    document.querySelectorAll('.member-remove').forEach((button) => button.addEventListener('click', () => { button.closest('tr').remove(); notify('成员已立即从当前草稿移除（演示数据）') }))
+    document.getElementById('team-version').addEventListener('change', (event) => {
+      selectedVersion = event.target.value
+      policyDirty = false
+      setDraft(selectedVersion === 'v4' && selectedVersion !== currentPublishedVersion)
+      notify(`已切换到 ${event.target.value}`)
+    })
+    document.getElementById('where-runtime-config').addEventListener('click', () => runtimeDialog.showModal())
+    document.querySelectorAll('[data-open-runtime]').forEach((button) => button.addEventListener('click', () => runtimeDialog.showModal()))
+    document.querySelectorAll('[data-close-dialog]').forEach((button) => button.addEventListener('click', () => runtimeDialog.close()))
+    document.getElementById('retry').addEventListener('click', () => { document.getElementById('page-error').hidden = true; notify('演示：读取已恢复') })
+    document.getElementById('toggle-loading').addEventListener('click', () => { document.getElementById('workspace').hidden = true; document.getElementById('loading-state').hidden = false; document.getElementById('page-error').hidden = true; document.getElementById('empty-state').hidden = true; notify('演示：正在读取团队与版本…') })
+    document.getElementById('toggle-error').addEventListener('click', () => { document.getElementById('workspace').hidden = false; document.getElementById('loading-state').hidden = true; document.getElementById('page-error').hidden = false; notify('演示：团队列表读取失败') })
+    document.getElementById('toggle-empty').addEventListener('click', () => {
+      document.getElementById('workspace').hidden = true
+      document.getElementById('loading-state').hidden = true
+      document.getElementById('page-error').hidden = true
+      document.getElementById('empty-state').hidden = false
+      document.getElementById('empty-title').textContent = readOnly ? '当前租户还没有可查看的团队' : '当前租户还没有团队'
+      document.getElementById('empty-copy').textContent = readOnly ? '团队管理员发布版本后，会显示在这里。' : '创建团队草稿后，可添加员工部署并设置 Router、Finalizer。'
+      document.getElementById('empty-create').hidden = readOnly
+      notify('演示：当前租户没有团队')
+    })
+    document.getElementById('toggle-readonly').addEventListener('click', () => {
+      readOnly = true
+      setDraft(false)
+      document.getElementById('empty-create').hidden = true
+      notify('已切换为只读成员视图')
+    })
+    document.getElementById('restore-view').addEventListener('click', () => { readOnly = false; setDraft(draft); notify('已恢复管理员视图') })
+  </script>
+</body>
+</html>
