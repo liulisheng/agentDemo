@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="通用团队协作工作台静态原型：需求、方案确认、团队编排、验证和交付">
+  <title>团队协作工作台 · Agent Platform</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #183330; --muted: #647672; --line: #d6e2de; --canvas: #edf3f1;
+      --paper: #fff; --pine: #21645a; --pine-dark: #194f4a; --pine-soft: #e7f2ee;
+      --blue: #1673d1; --good: #348345; --amber: #a86b12; --rust: #9b4c3f;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-synthesis: none; text-rendering: optimizeLegibility;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { min-width: 320px; min-height: 100vh; margin: 0; color: var(--ink); background: var(--canvas); }
+    button, input, textarea, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    :where(button, a, input, textarea, select):focus-visible { outline: 3px solid #538b7c; outline-offset: 2px; }
+    .app { display: grid; min-height: 100vh; grid-template-columns: 220px minmax(0, 1fr); }
+    .sidebar { display: flex; flex-direction: column; gap: 18px; padding: 17px 10px; border-right: 1px solid var(--line); background: var(--paper); }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; font-size: 14px; font-weight: 750; }
+    .brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 8px; color: #fff; background: var(--pine); }
+    .nav-label { padding: 0 9px 6px; color: #77858a; font-size: 10px; font-weight: 700; }
+    .project-list, .nav-list { display: grid; gap: 4px; }
+    .project-choice, .nav-list a { display: flex; width: 100%; min-height: 34px; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid transparent; border-radius: 7px; color: #46575d; background: transparent; text-align: left; text-decoration: none; font-size: 10px; }
+    .project-choice[aria-current="true"], .nav-list a.active { border-color: #d1e3dc; color: var(--pine); background: var(--pine-soft); font-weight: 700; }
+    .project-dot { width: 7px; height: 7px; border-radius: 50%; background: #6ca58d; }
+    .sidebar-foot { margin-top: auto; padding: 11px; border-top: 1px solid #e7efec; color: var(--muted); font-size: 9px; line-height: 1.6; }
+    .main { min-width: 0; }
+    .topbar { display: flex; min-height: 62px; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 25px; border-bottom: 1px solid var(--line); background: #fff; }
+    .tenant { display: grid; gap: 3px; }
+    .tenant span, .identity label { color: var(--muted); font-size: 10px; }
+    .tenant strong { font-size: 12px; }
+    .identity { display: flex; align-items: center; gap: 8px; }
+    .identity select { min-height: 31px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 10px; }
+    main { width: min(1440px, 100%); margin: auto; padding: 24px 26px 40px; }
+    .heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin-bottom: 18px; }
+    .kicker { color: var(--pine); font-size: 10px; font-weight: 700; }
+    h1 { margin: 4px 0 5px; font-size: 25px; font-weight: 680; letter-spacing: -.025em; }
+    .heading p { margin: 0; color: var(--muted); font-size: 12px; }
+    .button { min-height: 35px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 10px; font-weight: 650; }
+    .button:hover { background: #f7faf8; }
+    .button.primary { border-color: var(--pine); color: #fff; background: var(--pine); }
+    .button.primary:hover { background: var(--pine-dark); }
+    .button.link { border-color: transparent; color: var(--blue); background: transparent; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid #d4e0dc; border-radius: 5px; color: #53676a; background: #f8fbfa; font-size: 9px; white-space: nowrap; }
+    .pill.good { border-color: #b8e3bd; color: var(--good); background: #f3fff3; }
+    .pill.warn { border-color: #ead6a5; color: var(--amber); background: #fff9e9; }
+    .pill.locked { color: #7d8985; background: #f4f6f5; }
+    .context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-bottom: 14px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+    .context strong { font-size: 11px; }
+    .context span { color: var(--muted); font-size: 9px; }
+    .context .repo { margin-right: auto; }
+    .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 14px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+    .phase { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; color: #84918c; }
+    .phase:not(:last-child)::after { height: 1px; flex: 1; margin: 0 10px; background: #dce7e3; content: ""; }
+    .phase-mark { display: grid; width: 21px; height: 21px; flex: 0 0 21px; place-items: center; border: 1px solid #d2ddd8; border-radius: 50%; color: #73817c; background: #fff; font-size: 9px; }
+    .phase span:last-child { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+    .phase.done { color: var(--good); }
+    .phase.done .phase-mark { border-color: #b8dfbd; color: #fff; background: var(--good); }
+    .phase.current { color: var(--pine); font-weight: 700; }
+    .phase.current .phase-mark { border-color: var(--pine); color: var(--pine); background: var(--pine-soft); }
+    .columns { display: grid; grid-template-columns: minmax(210px, .72fr) minmax(390px, 1.55fr) minmax(285px, .9fr); align-items: start; gap: 12px; }
+    .stack { display: grid; gap: 14px; min-width: 0; }
+    .panel { min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+    .panel-head { display: flex; min-height: 47px; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #e7efec; }
+    .panel-head h2 { margin: 0; font-size: 12px; font-weight: 700; }
+    .panel-body { padding: 14px; }
+    .requirement { color: #304642; font-size: 11px; line-height: 1.7; }
+    .requirement p { margin: 0 0 9px; }
+    .requirement p:last-child { margin-bottom: 0; }
+    .requirements { display: grid; gap: 7px; margin-top: 11px; }
+    .requirement-row { display: flex; gap: 8px; color: #465b55; font-size: 10px; line-height: 1.5; }
+    .check { color: var(--good); font-weight: 800; }
+    .proposal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+    .proposal-block { padding: 11px; border: 1px solid #e3ebe7; border-radius: 7px; background: #fcfdfd; }
+    .proposal-block h3 { margin: 0 0 7px; color: #304642; font-size: 10px; }
+    .proposal-block p, .proposal-block li { color: var(--muted); font-size: 9px; line-height: 1.6; }
+    .proposal-block p { margin: 0; }
+    .proposal-block ul { margin: 0; padding-left: 15px; }
+    .task-list { display: grid; gap: 8px; }
+    .task-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 10px; border: 1px solid #e4ebe8; border-radius: 7px; }
+    .task-icon { display: grid; width: 23px; height: 23px; place-items: center; border-radius: 6px; color: var(--pine); background: var(--pine-soft); font-size: 9px; font-weight: 700; }
+    .task-copy strong { display: block; font-size: 10px; font-weight: 650; }
+    .task-copy small { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; line-height: 1.45; }
+    .task-owner { display: grid; justify-items: end; gap: 4px; color: var(--muted); font-size: 9px; white-space: nowrap; }
+    .task-row.locked { opacity: .58; background: #fafbfb; }
+    .approval { border-color: #e8d6ad; }
+    .approval .panel-head { background: #fffaf0; }
+    .approval-message { margin: 0 0 12px; color: #59491f; font-size: 10px; line-height: 1.6; }
+    .approval-actions { display: grid; gap: 7px; }
+    .approval-actions .button { width: 100%; }
+    .small-note { margin: 10px 0 0; color: var(--muted); font-size: 9px; line-height: 1.55; }
+    .team-list { display: grid; gap: 9px; }
+    .team-member { display: flex; align-items: center; gap: 8px; }
+    .avatar { display: grid; width: 26px; height: 26px; flex: 0 0 26px; place-items: center; border-radius: 50%; color: var(--pine); background: var(--pine-soft); font-size: 9px; font-weight: 700; }
+    .team-member strong { display: block; font-size: 9px; font-weight: 650; }
+    .team-member small { display: block; margin-top: 2px; color: var(--muted); font-size: 8px; }
+    .test-line { display: flex; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid #edf2f0; font-size: 9px; }
+    .test-line:last-child { border-bottom: 0; }
+    .test-line span:last-child { color: var(--muted); }
+    .delivery { display: grid; gap: 9px; }
+    .delivery-row { display: flex; justify-content: space-between; gap: 10px; color: #465b55; font-size: 9px; }
+    .delivery-row span:last-child { color: var(--muted); text-align: right; }
+    .locked-message { display: flex; align-items: center; gap: 8px; padding: 10px 11px; border: 1px dashed #d3ded9; border-radius: 7px; color: #6f7f79; background: #fafcfb; font-size: 9px; line-height: 1.5; }
+    .conversation-list { display: grid; gap: 5px; padding: 8px; }
+    .conversation { display: grid; width: 100%; gap: 5px; padding: 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; text-align: left; }
+    .conversation[aria-current="true"] { border-color: #c8ddd6; border-left: 3px solid var(--pine); background: var(--pine-soft); }
+    .conversation strong { font-size: 10px; }
+    .conversation small { color: var(--muted); font-size: 8px; line-height: 1.45; }
+    .conversation-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .event-list { display: grid; gap: 0; padding: 12px 14px; }
+    .event { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 9px; padding-bottom: 14px; }
+    .event:not(:last-child)::before { position: absolute; top: 16px; bottom: -1px; left: 7px; width: 1px; background: #dce7e3; content: ""; }
+    .event-mark { z-index: 1; display: grid; width: 15px; height: 15px; place-items: center; border: 1px solid #cad8d2; border-radius: 50%; color: var(--pine); background: #fff; font-size: 8px; }
+    .event.user .event-mark { border-color: #b9d9fa; color: var(--blue); }
+    .event-main { min-width: 0; }
+    .event-meta { display: flex; justify-content: space-between; gap: 8px; margin: 1px 0 5px; color: var(--muted); font-size: 8px; }
+    .event-main p { margin: 0; color: #40554f; font-size: 9px; line-height: 1.6; }
+    .event-plan { margin-top: 8px; padding: 10px; border: 1px solid #e3ebe7; border-radius: 7px; background: #fcfdfd; }
+    .event-plan-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .event-plan-head strong { font-size: 9px; }
+    .event-plan p { color: var(--muted); }
+    .event-plan-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .event-plan-actions .button { min-height: 29px; padding: 5px 8px; font-size: 9px; }
+    .composer { padding: 10px; border-top: 1px solid #e7efec; }
+    .composer label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 9px; }
+    .composer textarea { width: 100%; min-height: 54px; padding: 8px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; font-size: 9px; }
+    .composer-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px; color: var(--muted); font-size: 8px; }
+    .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 10px; border-bottom: 1px solid #e7efec; }
+    .stat { display: grid; gap: 2px; padding: 6px; border-radius: 5px; background: #f6f9f7; text-align: center; }
+    .stat strong { font-size: 12px; }
+    .stat small { color: var(--muted); font-size: 8px; }
+    .side-section { padding: 10px; border-top: 1px solid #e7efec; }
+    .side-section h3 { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 9px; }
+    .member-activity { display: grid; gap: 7px; }
+    .member-mini { display: flex; align-items: center; gap: 7px; }
+    .member-mini .avatar { width: 22px; height: 22px; flex-basis: 22px; font-size: 8px; }
+    .member-mini strong { display: block; font-size: 8px; }
+    .member-mini small { display: block; margin-top: 2px; color: var(--muted); font-size: 7px; }
+    .pool-row { display: flex; justify-content: space-between; gap: 7px; color: var(--muted); font-size: 8px; }
+    .artifact { display: flex; align-items: center; justify-content: space-between; gap: 7px; padding: 6px 0; border-bottom: 1px solid #edf2f0; font-size: 8px; }
+    .artifact:last-child { border-bottom: 0; }
+    .artifact span:last-child { color: var(--good); }
+    .plan-dialog-content { width: min(560px, calc(100vw - 24px)); }
+    .footer-note { margin-top: 14px; color: #84918c; font-size: 9px; line-height: 1.5; }
+    .toast { position: fixed; z-index: 5; top: 74px; right: 18px; max-width: min(380px, calc(100vw - 28px)); padding: 10px 13px; border: 1px solid #b8dfbd; border-radius: 7px; color: #286239; background: #f5fff5; box-shadow: 0 4px 18px rgba(33, 65, 55, .12); font-size: 10px; }
+    .toast[hidden] { display: none; }
+    dialog { width: min(460px, calc(100vw - 24px)); padding: 0; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); box-shadow: 0 18px 60px #162c3638; }
+    dialog::backdrop { background: #19262b66; }
+    .dialog-head { padding: 16px 18px; border-bottom: 1px solid #e7efec; }
+    .dialog-head h2 { margin: 0; font-size: 14px; }
+    .dialog-body { display: grid; gap: 10px; padding: 15px 18px; }
+    .dialog-body textarea { min-height: 90px; padding: 9px; resize: vertical; border: 1px solid var(--line); border-radius: 6px; font-size: 10px; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid #e7efec; }
+    @media (max-width: 1080px) { .columns { grid-template-columns: minmax(200px, .65fr) minmax(360px, 1.35fr); } .columns > .side-stack { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 760px) { .columns { grid-template-columns: 1fr; } .columns > .side-stack { grid-column: auto; grid-template-columns: 1fr; } }
+    @media (max-width: 680px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .topbar { padding: 9px 14px; }
+      main { padding: 18px 13px 30px; }
+      .heading { align-items: flex-start; flex-direction: column; }
+      h1 { font-size: 22px; }
+      .flow { grid-template-columns: 1fr; gap: 8px; }
+      .phase::after { display: none; }
+      .phase { min-height: 25px; }
+      .proposal-grid { grid-template-columns: 1fr; }
+      .context { gap: 7px 12px; }
+      .context .repo { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="项目与导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">A</span><span>Agent Platform</span></div>
+        <div><div class="nav-label">我的团队</div><div class="project-list">
+        <button class="project-choice" type="button" aria-current="true"><span class="project-dot"></span>数据分析与报告团队</button>
+        <button class="project-choice" type="button" aria-current="false"><span class="project-dot" style="background:#7292c5"></span>产品研发团队</button>
+        <button class="project-choice" type="button" aria-current="false"><span class="project-dot" style="background:#bc9a56"></span>业务自动化团队</button>
+      </div></div>
+      <div><div class="nav-label">团队协作</div><nav class="nav-list"><a class="active" href="#requirement" aria-current="page">团队对话</a><a href="#tasks">任务与成员</a><a href="#tests">产物与交付</a></nav></div>
+      <div class="sidebar-foot">示例租户 · 通用团队协作<br>代码开发只是团队可处理的一类任务</div>
+    </aside>
+    <div class="main">
+      <header class="topbar"><div class="tenant"><span>当前租户</span><strong>示例业务团队</strong></div><div class="identity"><label for="role">当前身份</label><select id="role"><option>团队负责人</option><option>只读成员</option></select></div></header>
+      <main>
+        <div class="heading"><div><span class="kicker">团队对话 · 任务编排 · 成果交付</span><h1>团队协作工作台</h1><p>把需求交给合适的团队；先审计划，再执行、验证并交付成果。</p></div><button class="button" id="new-requirement" type="button">＋ 新建团队对话</button></div>
+        <section class="context" aria-label="当前团队和对话"><strong class="repo" id="current-team">数据分析与报告团队 v3</strong><span>团队对话：季度销售下降分析</span><span>计划 v3 · CONFIRM</span><span class="pill warn" id="overall-state">等待确认 Router 计划</span></section>
+
+        <nav class="flow" aria-label="需求交付阶段">
+          <div class="phase done" id="phase-req"><span class="phase-mark">✓</span><span>需求收集</span></div>
+          <div class="phase current" id="phase-plan"><span class="phase-mark">2</span><span>计划确认</span></div>
+          <div class="phase" id="phase-dev"><span class="phase-mark">3</span><span>团队执行</span></div>
+          <div class="phase" id="phase-test"><span class="phase-mark">4</span><span>结果验证</span></div>
+          <div class="phase" id="phase-delivery"><span class="phase-mark">5</span><span>成果交付</span></div>
+        </nav>
+
+        <div class="columns">
+          <nav class="panel" aria-label="团队对话列表">
+            <div class="panel-head"><h2>团队对话</h2><span class="pill" id="team-version">数据分析与报告团队 v3</span></div>
+            <div class="conversation-list">
+              <button class="conversation" type="button" aria-current="true"><strong>季度销售下降分析</strong><small>分析原因、验证数据并交付改进报告</small><span class="conversation-meta"><span class="pill warn" id="conversation-status">等待确认</span><span class="meta">4 个任务</span></span></button>
+              <button class="conversation" type="button" aria-current="false"><strong>员工列表状态筛选</strong><small>产品需求拆分为前后端任务并补充测试</small><span class="conversation-meta"><span class="pill">进行中</span><span class="meta">4 个任务</span></span></button>
+              <button class="conversation" type="button" aria-current="false"><strong>数仓工作流巡检</strong><small>生成检查结果和待处理事项</small><span class="conversation-meta"><span class="pill good">待交付</span><span class="meta">5 个任务</span></span></button>
+            </div>
+            <div class="panel-body"><button class="button" id="new-conversation" type="button">＋ 新团队对话</button><p class="small-note">新需求直接进入团队 Conversation，由当前团队的 Router Agent 拆解。</p></div>
+          </nav>
+
+          <section class="panel" aria-label="团队群聊与运行时间线">
+            <div class="panel-head"><div><h2>季度销售下降分析</h2><span class="small-note">当前编排 · ORCH-20261212-014 · TEAM v3 · 计划 v3</span></div><span class="pill warn" id="timeline-status">等待确认计划</span></div>
+            <div class="event-list" id="event-list">
+              <article class="event user"><span class="event-mark">你</span><div class="event-main"><div class="event-meta"><strong>你 · 需求提交</strong><time>10:23</time></div><p>请分析本季度销售下降的主要原因，结合区域、产品和渠道数据给出可执行的改进建议。需要保留分析数据、趋势图和最终报告。</p><span class="pill">需求已进入团队对话</span></div></article>
+              <article class="event router"><span class="event-mark">R</span><div class="event-main"><div class="event-meta"><strong>Router Agent · DeepSeek Harness</strong><time>10:24</time></div><p>已拆解为 4 个任务。数据准备、趋势分析和外部背景调研可以并行；最终报告依赖前三项结果。</p>
+                <div class="event-plan"><div class="event-plan-head"><strong>任务计划 v3 · DAG 校验通过</strong><span class="pill warn" id="plan-state">等待确认</span></div><p>先核对数据口径，再比较区域、产品和渠道表现，结合外部背景形成改进建议。验收：关键结论可追溯到数据，交付包含分析表、趋势图和报告。</p><div class="event-plan-actions"><button class="button" id="view-plan" type="button">查看完整计划</button><button class="button" id="request-changes" type="button">重新规划</button><button class="button primary" id="approve-plan" type="button">确认计划并继续</button></div></div>
+              </div></article>
+              <article class="event" id="scheduler-event" hidden><span class="event-mark">S</span><div class="event-main"><div class="event-meta"><strong>Team Scheduler · 编排开始</strong><time>10:25</time></div><p>计划已确认。3 个 READY 任务创建 Attempt 并进入对应 Worker Pool；最终报告任务等待依赖完成。</p><span class="pill good">orchestration_started</span></div></article>
+            </div>
+            <form class="composer" id="followup-form"><label for="followup">继续在团队对话中补充信息</label><textarea id="followup" placeholder="补充时间范围、分析口径或交付格式…"></textarea><div class="composer-foot"><span>提交后 Router Agent 重新规划；CONFIRM 模式仍需你确认。</span><button class="button" type="submit">发送</button></div></form>
+          </section>
+
+          <aside class="panel side-stack" aria-label="团队任务与产物">
+            <div class="panel-head"><h2>团队执行</h2><span class="pill" id="task-lock-label">方案待确认</span></div>
+            <div class="stats"><div class="stat"><strong id="stat-total">4</strong><small>全部任务</small></div><div class="stat"><strong id="stat-running">0</strong><small>进行中</small></div><div class="stat"><strong id="stat-done">0</strong><small>已完成</small></div></div>
+            <section class="side-section"><h3><span>任务队列</span><button class="button" id="run-tests" type="button" disabled>成员完成并验证结果</button></h3>
+              <div class="task-list" id="task-list">
+                <div class="task-row locked"><span class="task-icon">T1</span><div class="task-copy"><strong>准备并核对销售数据</strong><small>数据准备成员 · analytics pool · Attempt 0</small></div><span class="task-owner"><span class="pill locked task-status">READY</span></span></div>
+                <div class="task-row locked"><span class="task-icon">T2</span><div class="task-copy"><strong>分析区域与产品趋势</strong><small>数据分析成员 · analytics pool · Attempt 0</small></div><span class="task-owner"><span class="pill locked task-status">READY</span></span></div>
+                <div class="task-row locked"><span class="task-icon">T3</span><div class="task-copy"><strong>整理渠道与市场背景</strong><small>业务研究成员 · research pool · Attempt 0</small></div><span class="task-owner"><span class="pill locked task-status">READY</span></span></div>
+                <div class="task-row locked"><span class="task-icon">T4</span><div class="task-copy"><strong>汇总结论并生成改进报告</strong><small>Finalizer Agent · 依赖 T1、T2、T3</small></div><span class="task-owner"><span class="pill locked task-status">BLOCKED</span></span></div>
+              </div>
+            </section>
+            <section class="side-section"><h3><span>成员活动</span><span class="meta">Worker Pool</span></h3><div class="member-activity"><div class="member-mini"><span class="avatar">数</span><div><strong>数据准备成员 · MEMBER</strong><small class="member-state">等待计划确认 · DeepSeek Harness</small></div></div><div class="member-mini"><span class="avatar">研</span><div><strong>业务研究成员 · MEMBER</strong><small class="member-state">等待计划确认 · Codex app-server</small></div></div><div class="member-mini"><span class="avatar">终</span><div><strong>报告汇总员 · FINALIZER</strong><small class="member-state">等待依赖任务 · DeepSeek Harness</small></div></div></div><div class="pool-row" style="margin-top:9px"><span>analytics pool · 队列 0</span><span>健康</span></div><div class="pool-row"><span>research pool · 队列 0</span><span>健康</span></div></section>
+            <section class="side-section" id="tests"><h3><span>验证与产物</span><span class="pill locked" id="test-state">等待任务完成</span></h3><div class="test-line"><span>数据口径与结论复核</span><span id="test-result">未运行</span></div><div class="artifact"><span>📊 sales-summary.csv</span><span id="diff-artifact-state">待生成</span></div><div class="artifact"><span>📈 sales-trend.png</span><span id="report-artifact-state">待生成</span></div><div class="artifact"><span>📄 improvement-report.md</span><span>待生成</span></div><div class="test-line"><span>Delivery</span><span class="pill locked" id="delivery-state">未创建</span></div><button class="button primary" id="prepare-delivery" type="button" disabled style="margin-top:9px">确认交付团队产物</button></section>
+          </aside>
+        </div>
+        <p class="footer-note">此布局沿用现有 Team Workbench：左侧 Conversation 列表、中间群聊与 Router 计划、右侧 Task / Activity / Worker Pool / Artifact。团队可执行分析、文档、代码、运营自动化等不同任务。</p>
+      </main>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="plan-dialog" class="plan-dialog-content" aria-labelledby="plan-dialog-title"><div class="dialog-head"><h2 id="plan-dialog-title">Router Agent 任务计划 · v3</h2></div><div class="dialog-body"><p>先确认数据来源和口径，再分析区域、产品、渠道趋势并补充市场背景，最后形成可追溯的改进报告。</p><ul><li>T1 准备并核对销售数据 · READY</li><li>T2 分析区域与产品趋势 · READY</li><li>T3 整理渠道与市场背景 · READY</li><li>T4 汇总报告 · 依赖 T1、T2、T3</li></ul><p>交付包括分析数据、趋势图和结论报告；若数据口径不一致，先标注限制并请求补充。</p></div><div class="dialog-actions"><button class="button" type="button" id="close-plan">关闭</button><button class="button primary" type="button" id="dialog-approve">确认计划并继续</button></div></dialog>
+  <dialog id="change-dialog" aria-labelledby="change-title"><form id="change-form"><div class="dialog-head"><h2 id="change-title">提出方案修改</h2></div><div class="dialog-body"><label for="change-text" style="font-size:10px">告诉团队需要调整什么</label><textarea id="change-text" required placeholder="例如：请补充近三个月的数据，并按区域拆分结论"></textarea></div><div class="dialog-actions"><button class="button" type="button" id="close-change">返回方案</button><button class="button primary" type="submit">发送修改意见</button></div></form></dialog>
+  <script>
+    const toast = document.getElementById('toast');
+    const changeDialog = document.getElementById('change-dialog');
+    const planDialog = document.getElementById('plan-dialog');
+    let planApproved = false;
+    function showToast(message) {
+      toast.textContent = message;
+      toast.hidden = false;
+      window.setTimeout(() => { toast.hidden = true; }, 2800);
+    }
+    document.querySelectorAll('.project-choice').forEach((button) => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('.project-choice').forEach((item) => item.setAttribute('aria-current', String(item === button)));
+        document.getElementById('current-team').textContent = `${button.textContent.trim()} · v3`;
+        document.getElementById('team-version').textContent = `${button.textContent.trim()} · v3`;
+        showToast(`已切换团队：${button.textContent.trim()}`);
+      });
+    });
+    document.querySelectorAll('.conversation').forEach((button) => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('.conversation').forEach((item) => item.setAttribute('aria-current', String(item === button)));
+        showToast(`已打开团队对话：${button.querySelector('strong').textContent}`);
+      });
+    });
+    document.getElementById('view-plan').addEventListener('click', () => planDialog.showModal());
+    document.getElementById('close-plan').addEventListener('click', () => planDialog.close());
+    document.getElementById('dialog-approve').addEventListener('click', () => {
+      planDialog.close();
+      document.getElementById('approve-plan').click();
+    });
+    document.getElementById('approve-plan').addEventListener('click', () => {
+      planApproved = true;
+      document.getElementById('phase-plan').className = 'phase done';
+      document.querySelector('#phase-plan .phase-mark').textContent = '✓';
+      document.getElementById('phase-dev').classList.add('current');
+      document.querySelector('#phase-dev .phase-mark').textContent = '3';
+      document.getElementById('overall-state').textContent = '团队开发中';
+      document.getElementById('overall-state').className = 'pill good';
+      document.getElementById('timeline-status').textContent = '进行中';
+      document.getElementById('timeline-status').className = 'pill good';
+      document.getElementById('plan-state').textContent = '已确认';
+      document.getElementById('plan-state').className = 'pill good';
+      document.getElementById('conversation-status').textContent = '进行中';
+      document.getElementById('conversation-status').className = 'pill good';
+      document.getElementById('task-lock-label').textContent = 'RUNNING';
+      document.getElementById('task-lock-label').className = 'pill good';
+      document.getElementById('scheduler-event').hidden = false;
+      document.querySelectorAll('.task-row').forEach((row, index) => {
+        row.classList.remove('locked');
+        const status = row.querySelector('.task-status');
+        if (index < 3) {
+          status.textContent = 'RUNNING'; status.className = 'pill warn task-status';
+        } else {
+          status.textContent = 'BLOCKED'; status.className = 'pill locked task-status';
+        }
+      });
+      document.getElementById('stat-running').textContent = '3';
+      document.querySelectorAll('.member-state')[0].textContent = '进行中 · Attempt 1 · DeepSeek Harness';
+      document.querySelectorAll('.member-state')[1].textContent = '进行中 · Attempt 1 · Codex app-server';
+      document.getElementById('approve-plan').disabled = true;
+      document.getElementById('request-changes').disabled = true;
+      document.getElementById('view-plan').disabled = true;
+      document.getElementById('run-tests').disabled = false;
+      document.getElementById('run-tests').textContent = '模拟成员完成并运行验收';
+      showToast('计划已确认：Scheduler 已派发 READY 任务');
+    });
+    document.getElementById('request-changes').addEventListener('click', () => changeDialog.showModal());
+    document.getElementById('close-change').addEventListener('click', () => changeDialog.close());
+    document.getElementById('change-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      changeDialog.close();
+      document.getElementById('plan-state').textContent = '待重新规划';
+      showToast('补充信息已发回团队对话；Router 重新规划后需再次确认');
+    });
+    document.getElementById('run-tests').addEventListener('click', () => {
+      if (!planApproved) return;
+      document.getElementById('phase-dev').className = 'phase done';
+      document.querySelector('#phase-dev .phase-mark').textContent = '✓';
+      document.getElementById('phase-test').classList.add('current');
+      document.querySelector('#phase-test .phase-mark').textContent = '4';
+      document.getElementById('test-state').textContent = '全部通过';
+      document.getElementById('test-state').className = 'pill good';
+      document.getElementById('test-result').textContent = '通过';
+      document.getElementById('test-result').style.color = 'var(--good)';
+      document.getElementById('stat-running').textContent = '0';
+      document.getElementById('stat-done').textContent = '4';
+      document.querySelectorAll('.task-status').forEach((status) => { status.textContent = 'SUCCEEDED'; status.className = 'pill good task-status'; });
+      document.querySelectorAll('.member-state')[0].textContent = '任务已完成 · Attempt 1';
+      document.querySelectorAll('.member-state')[1].textContent = '任务已完成 · Attempt 1';
+      document.querySelectorAll('.member-state')[2].textContent = '任务已完成 · Attempt 1';
+      document.getElementById('run-tests').textContent = '验收通过';
+      document.getElementById('run-tests').disabled = true;
+      document.getElementById('prepare-delivery').disabled = false;
+      document.getElementById('diff-artifact-state').textContent = '已就绪';
+      document.getElementById('report-artifact-state').textContent = '已就绪';
+      showToast('团队任务完成：验收通过，产物已进入 Artifact 列表');
+    });
+    document.getElementById('prepare-delivery').addEventListener('click', () => {
+      document.getElementById('phase-test').className = 'phase done';
+      document.querySelector('#phase-test .phase-mark').textContent = '✓';
+      document.getElementById('phase-delivery').classList.add('current');
+      document.querySelector('#phase-delivery .phase-mark').textContent = '5';
+      document.getElementById('overall-state').textContent = '待你验收交付';
+      document.getElementById('delivery-state').textContent = '交付包已就绪';
+      document.getElementById('delivery-state').className = 'pill good';
+      document.getElementById('prepare-delivery').textContent = 'Delivery 已创建';
+      document.getElementById('prepare-delivery').disabled = true;
+      showToast('团队产物已通过 Delivery 流程交付');
+    });
+    document.getElementById('followup-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const field = document.getElementById('followup');
+      if (!field.value.trim()) return;
+      showToast(planApproved ? '补充需求已提交到团队对话；Router 将生成新计划版本' : '补充需求已加入团队对话；Router 更新当前待确认计划');
+      field.value = '';
+    });
+    document.getElementById('new-conversation').addEventListener('click', () => showToast('新团队对话会沿用当前团队版本、成员和编排策略'));
+    document.getElementById('new-requirement').addEventListener('click', () => showToast('新需求从当前团队对话提交，由 Router Agent 生成计划'));
+  </script>
+</body>
+</html>

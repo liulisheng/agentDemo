@@ -216,6 +216,8 @@ class ToolRegistry:
         validate_tool_input(tool.input_schema, arguments)
         try:
             return tool.handler(arguments)
+        except ToolError:
+            raise
         except Exception as exc:
             raise ToolExecutionError(f"tool {tool.name!r} failed") from exc
 
@@ -245,4 +247,19 @@ def build_tool_registry(enabled: Iterable[str]) -> ToolRegistry:
     enabled_names = set(registry.allowlist)
     if "echo" in enabled_names and all(tool.name != "echo" for tool in registry.list_tools()):
         registry.register(echo_tool_definition())
+    # 包内文件工具同时作为可信内建项注册，避免本机 editable install 尚未刷新
+    # entry_points metadata 时测试和单机运行出现工具目录空白。
+    workspace_factories = {
+        "workspace_read": ("workspace_tools", "workspace_read_tool_definition"),
+        "workspace_create": ("workspace_tools", "workspace_create_tool_definition"),
+        "workspace_edit": ("workspace_tools", "workspace_edit_tool_definition"),
+        "workspace_delete": ("workspace_tools", "workspace_delete_tool_definition"),
+        "workspace_restore": ("workspace_tools", "workspace_restore_tool_definition"),
+    }
+    registered = {tool.name for tool in registry.list_tools()}
+    for name, (module_name, factory_name) in workspace_factories.items():
+        if name not in enabled_names or name in registered:
+            continue
+        module = __import__(f"harness_engine.{module_name}", fromlist=[factory_name])
+        registry.register(getattr(module, factory_name)())
     return registry

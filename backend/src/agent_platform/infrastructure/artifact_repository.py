@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from agent_platform.domain.artifacts import ArtifactDelivery, ExecutionArtifact
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.identity import IdentityContext
@@ -37,6 +38,22 @@ class InMemoryArtifactRepository:
             and tenant_id == identity.tenant_id
             and value.orchestration_id == orchestration_id
         )
+
+    def list_conversation_artifacts(
+        self,
+        identity: IdentityContext,
+        conversation_id: str,
+        *,
+        cursor: tuple[datetime, str] | None = None,
+        limit: int = 50,
+    ) -> tuple[ExecutionArtifact, ...]:
+        values = [
+            item for (platform, tenant, _), item in self._artifacts.items()
+            if platform == identity.platform_id and tenant == identity.tenant_id
+            and item.conversation_id == conversation_id
+            and (cursor is None or (item.created_at, item.artifact_id) < cursor)
+        ]
+        return tuple(sorted(values, key=lambda item: (item.created_at, item.artifact_id), reverse=True)[:limit])
 
     def save_delivery(self, identity: IdentityContext, value: ArtifactDelivery) -> None:
         if (value.platform_id, value.tenant_id) != (identity.platform_id, identity.tenant_id):

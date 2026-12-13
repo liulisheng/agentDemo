@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from agent_platform.adapters.identity.fake import FakeIdentityProvider
 from agent_platform.api.app import create_app
+from agent_platform.ports.workspaces import WorkspaceProfile
 
 
 def _authorized_route(client: TestClient, headers: dict[str, str]) -> str:
@@ -159,8 +161,64 @@ def test_new_deployment_requires_configuration_and_runtime_revisions_are_concurr
     assert current.json()["runtime_config_version"] == 3
     assert "secret_ref" not in current.text
 
+    workspace_profile = WorkspaceProfile(
+        "workspace-1", mode="persistent", files=True, persistent=True,
+        file_operations=("read", "create", "edit", "delete"),
+    )
+    client.app.state.catalog_service.repository.save_workspace_profile(
+        FakeIdentityProvider().resolve_identity("admin-local"), workspace_profile
+    )
+    workspace_config = client.put(
+        f"/api/v1/deployments/{deployment_id}/runtime-config",
+        headers=admin,
+        json={
+            "expected_config_version": 3,
+            "mode": "OVERRIDE",
+            "execution_profile_id": None,
+            "execution_profile_version": None,
+            "model_route_id": route_id,
+            "workspace_profile_id": workspace_profile.profile_id,
+            "workspace_profile_version": 1,
+        },
+    )
+    assert workspace_config.status_code == 200, workspace_config.text
+    assert workspace_config.json()["revision"]["workspace_profile_id"] == workspace_profile.profile_id
+
+    new_workspace_policy = client.post(
+        f"/api/v1/deployments/{deployment_id}/workspace-profile",
+        headers=admin,
+        json={
+            "files": True,
+            "file_operations": ["read", "create", "edit", "delete"],
+            "allowed_extensions": [".md", ".csv"],
+            "max_file_bytes": 2048,
+            "max_files": 12,
+            "max_total_bytes": 8192,
+            "delete_recovery_days": 7,
+        },
+    )
+    assert new_workspace_policy.status_code == 201, new_workspace_policy.text
+    created_policy = new_workspace_policy.json()
+    assert created_policy["workspace_profile_version"] == 5
+    assert len(created_policy["workspace_profile_id"]) == 26
+    policy_read = client.get(
+        f"/api/v1/workspace-profiles/{created_policy['workspace_profile_id']}/versions/5",
+        headers=member,
+    )
+    assert policy_read.status_code == 200
+    assert policy_read.json()["file_operations"] == ["read", "create", "edit", "delete"]
+    assert policy_read.json()["allowed_extensions"] == [".md", ".csv"]
+    assert client.post(
+        f"/api/v1/deployments/{deployment_id}/workspace-profile",
+        headers=member,
+        json={"files": True},
+    ).status_code == 403
+    assert client.get(
+        f"/api/v1/workspace-profiles/{created_policy['workspace_profile_id']}/versions/5",
+        headers=other_admin,
+    ).status_code == 404
+
     unsupported_environment_overrides = (
-        {"workspace_profile_id": "workspace-1", "workspace_profile_version": 1},
         {"sandbox_profile_id": "sandbox-1", "sandbox_profile_version": 1},
         {"approval_policy": {"require_approval_for": ["all"]}},
     )
@@ -169,7 +227,7 @@ def test_new_deployment_requires_configuration_and_runtime_revisions_are_concurr
             f"/api/v1/deployments/{deployment_id}/runtime-config",
             headers=admin,
             json={
-                "expected_config_version": 3,
+                "expected_config_version": 4,
                 "mode": "OVERRIDE",
                 "execution_profile_id": None,
                 "execution_profile_version": None,
@@ -181,7 +239,7 @@ def test_new_deployment_requires_configuration_and_runtime_revisions_are_concurr
         assert response.json()["code"] == "ENGINE_CAPABILITY_UNSUPPORTED"
     assert client.get(
         f"/api/v1/deployments/{deployment_id}/runtime-config", headers=admin
-    ).json()["runtime_config_version"] == 3
+    ).json()["runtime_config_version"] == 4
     audit_types = {
         event.event_type for event in client.app.state.catalog_service.repository.audit_events
     }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 
 from agent_platform.application.engine_providers import (
@@ -19,6 +20,7 @@ from agent_platform.domain.deployment_runtime import (
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import ModelRouteSnapshot
 from agent_platform.ports.catalog_repository import CatalogRepository, DeploymentRepository
+from agent_platform.ports.workspaces import WorkspaceMode, WorkspaceProfile
 
 
 class DeploymentRuntimeConfigService:
@@ -54,6 +56,41 @@ class DeploymentRuntimeConfigService:
         deployment = self.repository.get_deployment(identity, deployment_id)
         return deployment, self.repository.get_deployment_runtime_config(identity, deployment_id)
 
+    def create_workspace_profile(
+        self, identity: IdentityContext, deployment_id: str, *, files: bool,
+        file_operations: list[str], allowed_extensions: list[str], max_file_bytes: int,
+        max_files: int, max_total_bytes: int, delete_recovery_days: int,
+    ) -> tuple[WorkspaceProfile, int]:
+        """以 Deployment 下一修订号保存策略，旧 Session 继续引用原版本。"""
+        self._require_admin(identity)
+        self.repository.get_deployment(identity, deployment_id)
+        current = self.repository.get_deployment_runtime_config(identity, deployment_id)
+        config_version = (current.config_version if current else 0) + 1
+        profile_id = "ws-" + hashlib.sha256(
+            f"{identity.platform_id}:{identity.tenant_id}:{deployment_id}".encode()
+        ).hexdigest()[:23]
+        version = max(
+            config_version,
+            self.repository.latest_workspace_profile_version(identity, profile_id) + 1,
+        )
+        try:
+            profile = WorkspaceProfile(
+                profile_id=profile_id, mode=WorkspaceMode.PERSISTENT,
+                files=files, persistent=True, file_operations=tuple(file_operations) if files else (),
+                allowed_extensions=tuple(allowed_extensions), max_file_bytes=max_file_bytes,
+                max_files=max_files, max_total_bytes=max_total_bytes,
+                delete_recovery_days=delete_recovery_days,
+            )
+        except ValueError as error:
+            raise DomainError("INVALID_ARGUMENT", f"工作区文件策略无效：{error}") from error
+        self.repository.save_workspace_profile(identity, profile, version=version)
+        return profile, version
+
+    def get_workspace_profile(self, identity: IdentityContext, profile_id: str, version: int) -> WorkspaceProfile:
+        """按租户读取已固定版本的工作区策略，成员只读。"""
+        self._require_member(identity)
+        return self.repository.get_workspace_profile(identity, profile_id, version=version)
+
     def save(
         self,
         identity: IdentityContext,
@@ -81,10 +118,10 @@ class DeploymentRuntimeConfigService:
         except ValueError as error:
             raise DomainError("INVALID_ARGUMENT", "运行配置模式必须为 INHERIT 或 OVERRIDE") from error
 
-        if workspace_profile_id is not None or sandbox_profile_id is not None:
+        if sandbox_profile_id is not None:
             raise DomainError(
                 "ENGINE_CAPABILITY_UNSUPPORTED",
-                "当前 Worker 尚未应用 Deployment 级 Workspace/Sandbox 覆盖；请清除这些字段后保存",
+                "当前 Worker 尚未应用 Deployment 级 Sandbox 覆盖；请清除该字段后保存",
             )
         approval = dict(approval_policy or {})
         unknown_approval_keys = set(approval).difference(self._approval_policy_keys)

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="员工对话文件工作区静态原型，演示隔离工作区与 Artifact 交付状态">
+  <title>员工对话文件工作区 · Agent Platform</title>
+  <style>
+    :root{color-scheme:light;--wb-ink:#183330;--wb-muted:#647672;--wb-line:#d6e2de;--wb-canvas:#edf3f1;--wb-paper:#fff;--wb-pine:#21645a;--wb-pine-soft:#e7f2ee;--wb-amber:#a86b12;--wb-amber-soft:#fff5df;--wb-rust:#9b4c3f;--wb-rust-soft:#fff4f0;--wb-blue:#1673d1;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}*{box-sizing:border-box}body{margin:0;color:var(--wb-ink);background:var(--wb-canvas);font-size:14px;line-height:1.55}button,select{font:inherit;color:inherit}button:focus-visible,select:focus-visible{outline:3px solid #78b4a4;outline-offset:2px}.app{display:grid;min-height:100vh;grid-template-columns:206px minmax(0,1fr)}.nav{display:flex;flex-direction:column;gap:18px;padding:16px 10px;border-right:1px solid var(--wb-line);background:var(--wb-paper)}.brand{display:flex;align-items:center;gap:9px;padding:4px 7px;font-size:13px;font-weight:800}.mark{display:grid;width:29px;height:29px;place-items:center;border-radius:8px;color:#fff;background:var(--wb-pine)}.nav-label{padding:0 8px;color:var(--wb-muted);font-size:10px;font-weight:750}.nav-list{display:grid;gap:4px}.nav-list a{padding:8px 10px;border-radius:7px;color:#46575d;text-decoration:none;font-size:11px;font-weight:650}.nav-list a[aria-current=page]{color:var(--wb-pine);background:var(--wb-pine-soft)}.nav-note{margin-top:auto;padding:10px;color:var(--wb-muted);font-size:10px}.maincol{min-width:0}.topbar{display:flex;align-items:center;justify-content:space-between;min-height:64px;padding:9px 22px;border-bottom:1px solid var(--wb-line);background:var(--wb-paper)}.tenant{display:grid;gap:2px}.tenant span,.identity{color:var(--wb-muted);font-size:10px}.tenant strong{font-size:12px}.identity{display:flex;align-items:center;gap:8px}.identity select{min-height:31px;padding:5px 8px;border:1px solid var(--wb-line);border-radius:7px;background:#fff;font-size:10px}.page{padding:15px 20px 28px}.heading{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:12px}.kicker{color:var(--wb-pine);font-size:10px;font-weight:700;letter-spacing:.05em}.heading h1{margin:3px 0;font-size:23px;font-weight:650;letter-spacing:-.02em}.heading p{margin:0;color:var(--wb-muted);font-size:11px}.actions{display:flex;align-items:center;gap:7px}.button{min-height:32px;padding:6px 10px;border:1px solid var(--wb-line);border-radius:7px;background:#fff;font-size:10px;font-weight:650;cursor:pointer}.button.primary{border-color:var(--wb-pine);color:#fff;background:var(--wb-pine)}.button:disabled{cursor:not-allowed;opacity:.5}.notice{margin-bottom:10px;padding:8px 11px;border:1px solid #d4e4dc;border-radius:8px;color:#315e50;background:#f3f8f5;font-size:10px}.grid{display:grid;min-width:0;min-height:620px;grid-template-columns:minmax(210px,245px) minmax(360px,1fr) minmax(265px,300px);gap:10px}.panel{min-width:0;border:1px solid var(--wb-line);border-radius:11px;background:var(--wb-paper)}.panelhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 12px 10px}.panelhead h2{margin:2px 0 0;font-size:14px;font-weight:650}.small{color:var(--wb-muted);font-size:9px}.conversations{display:flex;flex-direction:column;padding:0 10px 10px}.search{width:100%;min-height:32px;margin-bottom:9px;padding:6px 8px;border:1px solid var(--wb-line);border-radius:7px;background:#fbfdfc;font-size:10px}.conv{display:grid;gap:4px;padding:9px;border:1px solid transparent;border-radius:8px;background:transparent;text-align:left}.conv.active{border-color:#c8ddd6;border-left:3px solid var(--wb-pine);background:var(--wb-pine-soft)}.conv strong{font-size:10px}.conv span{color:var(--wb-muted);font-size:9px}.timeline{display:flex;flex-direction:column;overflow:hidden}.timelinehead{display:flex;align-items:center;justify-content:space-between;min-height:58px;padding:10px 16px;border-bottom:1px solid var(--wb-line)}.timelinehead strong{font-size:13px}.timelinebody{display:grid;flex:1;align-content:start;gap:5px;overflow:auto;padding:18px 17px}.event{display:grid;grid-template-columns:12px minmax(0,1fr);gap:9px;padding:0 0 15px}.dot{width:9px;height:9px;margin-top:4px;border:2px solid #86a89c;border-radius:50%}.event.user .dot{border-color:#d29a3b}.event.tool .dot{border-color:var(--wb-pine);background:var(--wb-pine-soft)}.eventmeta{display:flex;justify-content:space-between;gap:8px;color:var(--wb-muted);font-size:9px}.event p{margin:4px 0;color:var(--wb-ink);font-size:11px;line-height:1.55;white-space:pre-wrap}.filechip{display:inline-flex;align-items:center;gap:7px;margin:4px 0;padding:8px 10px;border:1px solid var(--wb-line);border-radius:8px;background:#fbfdfc;font-size:10px}.filechip b{color:var(--wb-pine)}.composer{display:grid;gap:7px;padding:11px 13px;border-top:1px solid var(--wb-line);background:#fbfdfc}.composer textarea{width:100%;min-height:56px;resize:vertical;padding:8px 9px;border:1px solid var(--wb-line);border-radius:8px;font:inherit;font-size:11px}.composerfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--wb-muted);font-size:9px}.right{display:flex;min-height:0;flex-direction:column;gap:10px;overflow:hidden;padding:12px}.snapshot{display:grid;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--wb-line)}.snapshot h2{margin:0;font-size:13px}.row{display:grid;gap:2px}.row span{color:var(--wb-muted);font-size:9px}.row strong,.row code{font-size:10px;overflow-wrap:anywhere}.badge{width:max-content;padding:3px 6px;border-radius:5px;color:var(--wb-pine);background:var(--wb-pine-soft);font-size:9px}.badge.warn{color:var(--wb-amber);background:var(--wb-amber-soft)}.fileshead{display:flex;align-items:center;justify-content:space-between;gap:5px}.fileshead h2{margin:0;font-size:13px}.filelist{display:grid;max-height:min(38vh,340px);min-height:0;gap:6px;overflow-y:auto;overscroll-behavior:contain;padding:2px 4px 2px 0;scrollbar-gutter:stable}.file{display:grid;gap:5px;padding:8px;border:1px solid var(--wb-line);border-radius:8px;background:#fff}.filetop{display:flex;align-items:center;gap:7px}.ext{display:grid;width:27px;height:27px;place-items:center;border-radius:6px;color:#4562a8;background:#eef3fb;font-size:8px;font-weight:750}.filebody{display:grid;min-width:0;gap:1px}.filebody strong{overflow:hidden;font-size:10px;text-overflow:ellipsis;white-space:nowrap}.filebody span,.filemeta{color:var(--wb-muted);font-size:8px}.filemeta{display:flex;justify-content:space-between;gap:6px}.status{color:var(--wb-pine);font-size:9px;font-weight:650}.status.pending{color:var(--wb-amber)}.status.failed{color:var(--wb-rust)}.fileactions{display:flex;gap:9px}.link{padding:0;border:0;color:var(--wb-blue);background:transparent;font-size:9px;font-weight:650;cursor:pointer}.link:disabled{color:#99a4a1;cursor:not-allowed}.empty,.loading,.error{padding:16px 9px;border:1px dashed var(--wb-line);border-radius:8px;color:var(--wb-muted);text-align:center;font-size:9px}.error{border-color:#e6c2b8;color:var(--wb-rust);background:var(--wb-rust-soft)}.readonly{padding:7px;border-radius:7px;color:#6f5928;background:var(--wb-amber-soft);font-size:9px}.states{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px;padding-top:8px;border-top:1px solid var(--wb-line)}.states button{padding:4px 6px;border:1px solid var(--wb-line);border-radius:6px;background:#fff;font-size:8px;cursor:pointer}.footer{margin-top:9px;color:var(--wb-muted);font-size:8px}@media(max-width:1080px){.grid{grid-template-columns:minmax(195px,230px) minmax(0,1fr)}.right{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;align-content:start}.snapshot{grid-column:1/-1}}@media(max-width:740px){.app{grid-template-columns:1fr}.nav{gap:7px;padding:8px;border-right:0;border-bottom:1px solid var(--wb-line)}.nav-list{display:flex;overflow:auto}.nav-list a{white-space:nowrap}.topbar{padding:8px 12px}.page{padding:11px}.heading{align-items:stretch;flex-direction:column}.actions{flex-wrap:wrap}.grid{grid-template-columns:1fr;min-height:0}.conversations{max-height:260px}.timeline{min-height:430px}.right{grid-column:auto;display:flex}.composerfoot{align-items:stretch;flex-direction:column}.composerfoot button{width:100%}}
+  </style>
+  <style>
+    .config-dialog{width:min(620px,calc(100vw - 24px));max-height:88vh;overflow:auto;padding:0;border:1px solid var(--wb-line);border-radius:12px;background:#fff;color:var(--wb-ink);box-shadow:0 20px 70px rgb(20 42 32 / 24%)}.config-dialog::backdrop{background:rgb(19 35 30 / 38%)}.config-head{padding:15px 18px;border-bottom:1px solid var(--wb-line)}.config-head h2{margin:0;font-size:15px}.config-head p{margin:4px 0 0;color:var(--wb-muted);font-size:10px}.config-form{display:grid;gap:12px;padding:15px 18px}.config-form fieldset{display:grid;gap:8px;margin:0;padding:10px;border:1px solid var(--wb-line);border-radius:8px}.config-form legend,.config-form label{color:#4f6368;font-size:10px;font-weight:650}.config-form input,.config-form select{min-height:31px;padding:5px 8px;border:1px solid var(--wb-line);border-radius:7px;background:#fff;font-size:10px}.config-fields{display:grid;grid-template-columns:1fr 1fr;gap:9px}.config-field{display:grid;gap:4px}.config-checks{display:flex;flex-wrap:wrap;gap:12px}.config-checks label{display:flex;align-items:center;gap:5px}.config-checks input{min-height:auto}.config-note{padding:8px 9px;border-left:3px solid #d7a14a;border-radius:4px;color:#6f5928;background:var(--wb-amber-soft);font-size:9px}.config-actions{display:flex;justify-content:flex-end;gap:7px}@media(max-width:600px){.config-fields{grid-template-columns:1fr}}
+  </style>
+  <style>
+    .history{margin-top:8px;border-top:1px solid var(--wb-line);padding-top:8px}.history summary{color:var(--wb-pine);font-size:9px;font-weight:700;cursor:pointer}.history-list{display:grid;gap:5px;margin-top:7px}.history-list article{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px;border:1px solid var(--wb-line);border-radius:7px;background:#fbfdfc}.history-list article>span{display:grid;min-width:0;gap:2px}.history-list strong{overflow:hidden;font-size:9px;text-overflow:ellipsis;white-space:nowrap}.history-list small{color:var(--wb-muted);font-size:8px}.history-list article>div{display:flex;gap:7px}.preview-dialog{width:min(960px,calc(100vw - 24px));height:min(82vh,760px);max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--wb-line);border-radius:12px;background:#fff;color:var(--wb-ink);box-shadow:0 20px 70px rgb(20 42 32 / 24%)}.preview-dialog::backdrop{background:rgb(19 35 30 / 48%)}.preview-shell{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100%}.preview-head,.preview-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#fff}.preview-head{border-bottom:1px solid var(--wb-line)}.preview-head h2{margin:0;font-size:13px;overflow-wrap:anywhere}.preview-body{min-height:0;overflow:auto;margin:0;padding:20px 22px;color:#253d37;background:#fbfdfc;font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}.preview-foot{justify-content:flex-end;border-top:1px solid var(--wb-line)}.preview-close{min-height:31px;padding:5px 10px;border:1px solid var(--wb-line);border-radius:7px;background:#fff;font-size:10px;cursor:pointer}
+    @media(max-width:740px){.preview-dialog{width:calc(100vw - 20px);height:calc(100dvh - 20px);max-width:calc(100vw - 20px);max-height:calc(100dvh - 20px);border-radius:9px}.preview-head,.preview-foot{padding:10px 12px}.preview-body{padding:14px;font-size:11px}}
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside class="nav">
+    <div class="brand"><span class="mark">A</span><span>Agent Platform</span></div>
+    <div class="nav-label">运行</div>
+    <nav class="nav-list" aria-label="运行导航"><a href="#">运行工作台</a><a href="#" aria-current="page">数字员工对话</a><a href="#">团队协作</a></nav>
+    <div class="nav-label">管理</div>
+    <nav class="nav-list" aria-label="管理导航"><a href="#">数字员工</a><a href="#">资源中心</a><a href="#">模型管理</a></nav>
+    <p class="nav-note">本页为静态演示，文件操作和下载不连接真实服务。</p>
+  </aside>
+  <div class="maincol">
+    <header class="topbar"><div class="tenant"><span>当前租户</span><strong>租户 A · 数仓空间</strong></div><label class="identity">当前身份<select id="identity" aria-label="当前身份"><option value="admin">租户 A · 管理员</option><option value="member">租户 A · 成员（只读）</option></select></label></header>
+    <main class="page">
+      <header class="heading"><div><div class="kicker">员工执行 / 工作台</div><h1>数字员工对话</h1><p>通过对话创建和编辑文件；每个 Conversation 使用隔离工作区。</p></div><div class="actions"><button class="button" id="openConfig">运行配置 · v14</button><button class="button primary" id="newChat">新对话</button></div></header>
+      <div class="notice" role="status">工作区：Conversation 保留 · 仅当前租户和本会话可访问 · 终端与宿主文件访问关闭</div>
+      <div class="grid">
+        <section class="panel conversations" aria-label="对话列表"><div class="panelhead"><div><div class="small">对话</div><h2>最近工作</h2></div><button class="button">＋</button></div><label class="small" for="search">查找对话</label><input class="search" id="search" placeholder="搜索对话"><button class="conv active"><strong>整理月度销售数据</strong><span>刚刚 · 3 个文件 · 已完成</span></button><button class="conv"><strong>产品说明草稿</strong><span>昨天 · 1 个文件 · 已完成</span></button></section>
+        <section class="panel timeline" aria-label="对话消息与运行事件"><header class="timelinehead"><div><div class="small">当前任务</div><strong>整理月度销售数据</strong></div><span class="badge">已完成</span></header><div class="timelinebody" id="timeline">
+          <article class="event user"><span class="dot"></span><div><div class="eventmeta"><strong>你</strong><time>14:32:08</time></div><p>请生成一个月度销售摘要 CSV，再写一份简短的说明。</p></div></article>
+          <article class="event tool"><span class="dot"></span><div><div class="eventmeta"><strong>文件工作区</strong><time>14:32:11</time></div><p>已在当前 Conversation 的隔离工作区创建文件。文件变更会在 Run 完成后收集为交付物。</p></div></article>
+          <article class="event"><span class="dot"></span><div><div class="eventmeta"><strong>数字员工</strong><time>14:32:16</time></div><p>已完成，两个文件正在安全扫描。扫描完成后可在右侧预览和下载。</p><div class="filechip"><b>CSV</b><span>月度销售摘要.csv · 18 KB · 扫描中</span></div><div class="filechip"><b>MD</b><span>月度销售说明.md · 2 KB · 已就绪</span></div></div></article>
+          <article class="event tool" id="deletePreview" hidden><span class="dot"></span><div><div class="eventmeta"><strong>文件删除结果</strong><time>当前 Run</time></div><p>根据用户本轮明确指令，已将当前会话工作区副本：原始销售数据.xlsx 移入 7 天可恢复删除区。原始附件及已交付 Artifact 不受影响。</p></div></article>
+        </div><form class="composer" onsubmit="return false"><label for="prompt">提交任务</label><textarea id="prompt" placeholder="例如：请修改说明文件里的日期，并另存为新版"></textarea><div class="composerfoot"><span>员工只可操作本会话授权工作区内的文件。</span><button class="button primary" id="submit" type="button">提交任务</button></div></form></section>
+        <aside class="panel right" aria-label="本次运行与会话文件">
+          <section aria-labelledby="conversationFilesTitle">
+            <div class="fileshead"><h2 id="conversationFilesTitle">会话文件</h2><span class="small" id="fileCount">3 个文件 · 3 个交付版本</span></div>
+            <p class="small">每个文件只列一次。工作区副本可由员工继续编辑；READY Artifact 是只读交付版本。</p>
+            <div class="filelist" id="files" role="region" aria-label="会话文件列表，可独立滚动" tabindex="0">
+              <article class="file"><div class="filetop"><span class="ext">CSV</span><span class="filebody"><strong>月度销售摘要.csv</strong><span>工作区 · 本次 Run · 18 KB</span></span></div><div class="filemeta"><span>最新 Artifact 正在安全扫描</span><span class="status pending">扫描中</span></div><div class="fileactions"><button class="link" disabled>预览</button><button class="link" disabled>下载</button></div></article>
+              <article class="file"><div class="filetop"><span class="ext">MD</span><span class="filebody"><strong>月度销售说明.md</strong><span>工作区可继续编辑 · 2 KB</span></span></div><div class="filemeta"><span>最新 Artifact · READY</span><span class="status">已就绪</span></div><div class="fileactions"><button class="link" data-preview="月度销售说明.md">预览</button><button class="link" data-action="下载月度销售说明.md">下载</button></div></article>
+              <article class="file"><div class="filetop"><span class="ext">XLSX</span><span class="filebody"><strong>原始销售数据.xlsx</strong><span>工作区副本 · 用户上传 · 86 KB</span></span></div><div class="filemeta"><span>Artifact · READY</span><span class="status">已就绪</span></div><div class="fileactions"><button class="link" data-preview="原始销售数据.xlsx">预览</button><button class="link" data-action="下载原始销售数据.xlsx">下载</button></div></article>
+            </div>
+            <details class="history"><summary>历史交付版本（2）</summary><div class="history-list">
+              <article><span><strong>月度销售说明.md</strong><small>Run #12 · 不可变 Artifact · READY</small></span><div><button class="link" data-preview="旧版月度销售说明.md">预览</button><button class="link" data-action="下载旧版月度销售说明.md">下载</button></div></article>
+              <article><span><strong>月度销售说明.md</strong><small>Run #9 · 不可变 Artifact · READY</small></span><div><button class="link" data-preview="旧版月度销售说明.md">预览</button><button class="link" data-action="下载历史版本">下载</button></div></article>
+            </div></details>
+            <div id="stateBox" aria-live="polite"></div><button class="link" id="restoreDeleted" type="button" hidden>请员工恢复已删除文件</button><div class="states" aria-label="原型状态演示"><button type="button" data-state="success">成功</button><button type="button" data-state="empty">空</button><button type="button" data-state="loading">加载</button><button type="button" data-state="error">错误</button><button type="button" data-state="scanning">扫描中</button><button type="button" id="showDeletePreview">删除演示</button></div>
+          </section>
+          <section class="snapshot"><div class="fileshead"><h2>本次 Run 快照</h2><span class="badge">只读</span></div><div class="row"><span>数字员工</span><strong>数据整理助手 · v3</strong></div><div class="row"><span>Session</span><code>sess-demo-014</code></div><div class="row"><span>工作区配置</span><strong>Conversation Files · v1</strong></div><div class="row"><span>文件权限</span><strong>读取 / 创建 / 编辑 / 删除当前工作区文件</strong></div><div class="row"><span>保留策略</span><strong>Conversation · 配额 100 MB</strong></div></section>
+          <div id="readonlyBox" class="readonly" hidden>成员只读：可以预览和下载 READY 文件；不能提交任务或修改文件权限。</div>
+        </aside>
+      </div>
+      <dialog class="preview-dialog" id="previewDialog" aria-labelledby="previewTitle">
+        <div class="preview-shell">
+          <header class="preview-head"><h2 id="previewTitle">文件预览</h2><button class="link" id="previewDownload" type="button">下载</button><button class="preview-close" id="closePreview" type="button">关闭</button></header>
+          <pre class="preview-body" id="previewBody"></pre>
+          <footer class="preview-foot"><span class="small">只读预览 · 正文独立滚动 · Artifact READY</span><form method="dialog"><button class="preview-close" type="submit">完成</button></form></footer>
+        </div>
+      </dialog>
+      <dialog class="config-dialog" id="configDialog" aria-labelledby="configTitle">
+        <header class="config-head"><h2 id="configTitle">会话文件工作区 · Deployment v15</h2><p>租户 A · 数据整理助手 · 租户管理员配置</p></header>
+        <form method="dialog" class="config-form" id="configForm">
+          <fieldset><legend>工作区能力</legend><div class="config-checks"><label><input type="checkbox" id="filesEnabled" checked> 启用会话文件工作区</label><label><input type="checkbox" checked disabled> 终端保持关闭</label><label><input type="checkbox" checked disabled> 网络访问关闭</label></div><div class="config-checks"><label><input type="checkbox" checked> 读取</label><label><input type="checkbox" checked> 创建</label><label><input type="checkbox" checked> 编辑</label><label><input type="checkbox" id="deleteEnabled" checked> 删除当前会话工作区文件（按用户明确指令）</label></div></fieldset>
+          <div class="config-fields"><label class="config-field">允许的文件类型<input value=".txt, .md, .csv, .json" aria-label="允许的文件类型"></label><label class="config-field">单文件大小上限<select aria-label="单文件大小上限"><option>10 MiB</option><option>5 MiB</option></select></label><label class="config-field">工作区总容量<select aria-label="工作区总容量"><option>100 MiB</option><option>50 MiB</option></select></label><label class="config-field">文件数量上限<select aria-label="文件数量上限"><option>100 个文件</option><option>50 个文件</option></select></label><label class="config-field">保留范围<select aria-label="保留范围"><option>当前 Conversation（推荐）</option><option>当前 Session</option></select></label><label class="config-field">工作区内创建/编辑<select aria-label="工作区内创建和编辑"><option>按用户任务直接执行（受管理员授权限制）</option></select></label></div>
+          <div class="config-note">配置仅对新 Conversation/Session 生效。删除仅响应用户本轮明确指定的当前会话工作区普通文件，并可恢复 7 天；不删除 Artifact、已交付版本或其他会话文件。终端和网络能力保持关闭。普通成员只能查看有效策略。</div>
+          <div class="config-actions"><button class="button" value="cancel">取消</button><button class="button primary" id="saveConfig" value="default">保存并创建 Deployment v15</button></div>
+        </form>
+      </dialog>
+      <p class="footer">演示数据 · 不连接模型、MCP、工作区或 ObjectStore · 对话文件面板是原型验收基线</p>
+    </main>
+  </div>
+</div>
+<script>
+  const files = document.getElementById('files')
+  const stateBox = document.getElementById('stateBox')
+  const prompt = document.getElementById('prompt')
+  const submit = document.getElementById('submit')
+  const identity = document.getElementById('identity')
+  const readonlyBox = document.getElementById('readonlyBox')
+  function showState(state) {
+    files.hidden = false
+    const messages = {
+      success: ['notice', 'Artifact 已保存并扫描完成；现在可以预览和下载。'],
+      empty: ['empty', '这个会话还没有文件。通过对话让员工创建文件，或添加一个已有附件。'],
+      loading: ['loading', '正在读取会话文件与 Artifact 状态…'],
+      error: ['error', '文件列表读取失败。消息时间线仍可用，请稍后重试。'],
+      scanning: ['notice', '文件安全扫描中；扫描完成前预览和下载保持禁用。']
+    }
+    const [klass, message] = messages[state]
+    stateBox.className = klass
+    stateBox.textContent = message
+  }
+  document.querySelectorAll('[data-state]').forEach((button) => button.addEventListener('click', () => showState(button.dataset.state)))
+  document.querySelectorAll('[data-action]').forEach((button) => button.addEventListener('click', () => {
+    stateBox.className = 'notice'
+    stateBox.textContent = `${button.dataset.action}（原型演示，不会访问真实文件）`
+  }))
+  const previewDialog = document.getElementById('previewDialog')
+  const previewTitle = document.getElementById('previewTitle')
+  const previewBody = document.getElementById('previewBody')
+  const previewText = Array.from({length:36},(_,index)=>`第 ${index+1} 段：这是用于验证长内容滚动的演示文本。文件正文保留在预览窗口中，可以独立滚动，窗口标题和关闭按钮始终可用。`).join('\n\n')
+  document.querySelectorAll('[data-preview]').forEach((button) => button.addEventListener('click', () => {
+    previewTitle.textContent = button.dataset.preview
+    previewBody.textContent = previewText
+    previewDialog.showModal()
+  }))
+  document.getElementById('closePreview').addEventListener('click', () => previewDialog.close())
+  document.getElementById('previewDownload').addEventListener('click', () => {
+    stateBox.className = 'notice'
+    stateBox.textContent = '静态演示：Artifact 下载操作会使用已授权的 READY 文件。'
+  })
+  identity.addEventListener('change', () => {
+    const readOnly = identity.value === 'member'
+    readonlyBox.hidden = !readOnly
+    submit.disabled = readOnly
+    prompt.disabled = readOnly
+  })
+  document.getElementById('newChat').addEventListener('click', () => {
+    files.innerHTML = '<div class="empty">新会话尚未生成文件。提交任务后，文件会显示在这里。</div>'
+    document.getElementById('fileCount').textContent = '0 个文件'
+    stateBox.textContent = ''
+    stateBox.className = ''
+  })
+  submit.addEventListener('click', () => {
+    if (identity.value === 'member' || !prompt.value.trim()) return
+    stateBox.className = 'notice'
+    stateBox.textContent = '任务已提交；Run 完成后将自动扫描文件变更并登记 Artifact。'
+    prompt.value = ''
+  })
+
+  const configDialog = document.getElementById('configDialog')
+  document.getElementById('openConfig').addEventListener('click', () => {
+    const isMember = identity.value === 'member'
+    document.querySelectorAll('#configForm input:not([disabled]), #configForm select').forEach((control) => { control.disabled = isMember })
+    document.getElementById('saveConfig').hidden = isMember
+    configDialog.showModal()
+  })
+  document.getElementById('saveConfig').addEventListener('click', (event) => {
+    event.preventDefault()
+    configDialog.close()
+    stateBox.className = 'notice'
+    stateBox.textContent = '静态演示：已保存策略草稿；正式发布后仅新 Conversation/Session 生效。'
+  })
+  const deletePreview = document.getElementById('deletePreview')
+  document.getElementById('showDeletePreview').addEventListener('click', () => {
+    if (!document.getElementById('deleteEnabled').checked) {
+      stateBox.className = 'error'
+      stateBox.textContent = '删除权限未启用；请管理员在 Deployment 文件策略中单独授权。'
+      return
+    }
+    deletePreview.hidden = false
+    deletePreview.scrollIntoView({block:'nearest'})
+    stateBox.className = 'notice'
+    stateBox.textContent = '已根据用户明确指令将当前会话工作区文件移入 7 天可恢复删除区。'
+    document.getElementById('restoreDeleted').hidden = false
+  })
+  document.getElementById('restoreDeleted').addEventListener('click', () => {
+    stateBox.className = 'notice'
+    stateBox.textContent = '已向员工提交恢复当前会话工作区文件的请求；员工会检查恢复期和重名冲突。'
+    document.getElementById('prompt').value = '请在当前会话工作区恢复文件：原始销售数据.xlsx'
+  })
+</script>
+</body>
+</html>

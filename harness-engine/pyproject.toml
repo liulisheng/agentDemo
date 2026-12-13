@@ -24,6 +24,11 @@ harness-mcp-tools = "harness_engine.mcp_server:main"
 
 [project.entry-points."agent_harness.tools"]
 echo = "harness_engine.tools:echo_tool_definition"
+workspace_read = "harness_engine.workspace_tools:workspace_read_tool_definition"
+workspace_create = "harness_engine.workspace_tools:workspace_create_tool_definition"
+workspace_edit = "harness_engine.workspace_tools:workspace_edit_tool_definition"
+workspace_delete = "harness_engine.workspace_tools:workspace_delete_tool_definition"
+workspace_restore = "harness_engine.workspace_tools:workspace_restore_tool_definition"
 
 [tool.setuptools.packages.find]
 where = ["src"]

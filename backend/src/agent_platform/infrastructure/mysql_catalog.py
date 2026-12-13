@@ -2471,6 +2471,12 @@ class MySqlCatalogRepository:
             "network_policy": value.network_policy,
             "quota": dict(value.quota),
             "persistent": value.persistent,
+            "file_operations": list(value.file_operations or ()),
+            "allowed_extensions": list(value.allowed_extensions),
+            "max_file_bytes": value.max_file_bytes,
+            "max_files": value.max_files,
+            "max_total_bytes": value.max_total_bytes,
+            "delete_recovery_days": value.delete_recovery_days,
         }
         with self._transaction() as (_, cursor):
             cursor.execute(
@@ -2512,7 +2518,24 @@ class MySqlCatalogRepository:
             network_policy=str(policy.get("network_policy", "none")),
             quota=policy.get("quota", {}),
             persistent=bool(policy.get("persistent", False)),
+            file_operations=tuple(policy.get("file_operations", ())) or None,
+            allowed_extensions=tuple(policy.get("allowed_extensions", (".txt", ".md", ".csv", ".json"))),
+            max_file_bytes=int(policy.get("max_file_bytes", 10 * 1024 * 1024)),
+            max_files=int(policy.get("max_files", 100)),
+            max_total_bytes=int(policy.get("max_total_bytes", 100 * 1024 * 1024)),
+            delete_recovery_days=int(policy.get("delete_recovery_days", 7)),
         )
+
+    def latest_workspace_profile_version(self, identity: IdentityContext, profile_id: str) -> int:
+        """返回当前租户指定工作区策略的最新不可变版本号。"""
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT COALESCE(MAX(version),0) FROM workspace_profiles "
+                "WHERE platform_id=%s AND tenant_id=%s AND workspace_profile_id=%s",
+                (identity.platform_id, identity.tenant_id, profile_id),
+            )
+            row = cursor.fetchone()
+        return int(row[0]) if row else 0
 
     def save_sandbox_profile(
         self, identity: IdentityContext, value: SandboxProfile, *, version: int = 1

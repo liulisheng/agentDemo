@@ -14,6 +14,7 @@ from .route_modules import (
     skill_files,
     teams,
     tool_approvals,
+    workspaces,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -29,5 +30,6 @@ for route_group in (
     teams.router,
     tool_approvals.router,
     reasoning_debug.router,
+    workspaces.router,
 ):
     router.include_router(route_group)

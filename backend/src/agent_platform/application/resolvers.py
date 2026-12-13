@@ -46,10 +46,12 @@ from agent_platform.ports.model_provider import ModelAuthorizationProvider
 from agent_platform.ports.resource_center import ResourceCenterRepository
 from agent_platform.ports.runtime import RuntimeMcpServer, RuntimeSkillFile, RuntimeToolDefinition
 from agent_platform.ports.storage import ObjectStore, ObjectStoreError
+from agent_platform.ports.workspaces import WorkspaceMode, WorkspaceProfile
 
 _CURRENT_MODEL_ROUTE = object()
 _CURRENT_MODEL_ALIAS = object()
 _CURRENT_RUNTIME_PROFILE = object()
+_CURRENT_WORKSPACE_PROFILE = object()
 _CURRENT_RUNTIME_OPTIONS = object()
 
 
@@ -65,6 +67,7 @@ class ResolvedAgent:
     skill_file_contents: tuple[RuntimeSkillFile, ...] = ()
     tool_definitions: tuple[RuntimeToolDefinition, ...] = ()
     mcp_servers: tuple[RuntimeMcpServer, ...] = ()
+    workspace_profile: WorkspaceProfile | None = None
 
 
 class HubResourceResolver:
@@ -441,6 +444,10 @@ class AgentResolver:
         runtime_profile_source: str | None = None,
         runtime_model_route_source: str | None = None,
         runtime_options: RuntimeOptions | object = _CURRENT_RUNTIME_OPTIONS,
+        runtime_workspace_profile_id: str | None | object = _CURRENT_WORKSPACE_PROFILE,
+        runtime_workspace_profile_version: int | None = None,
+        conversation_id: str | None = None,
+        workspace_id: str | None = None,
         model_route_snapshot_override: ModelRouteSnapshot | None | object = _CURRENT_MODEL_ROUTE,
         model_authorization_identity: IdentityContext | None = None,
         reasoning_policy: ReasoningPolicy | None = None,
@@ -450,6 +457,7 @@ class AgentResolver:
         deployment_config = None
         if runtime_profile is None and (
             runtime_profile_id is _CURRENT_RUNTIME_PROFILE
+            or runtime_workspace_profile_id is _CURRENT_WORKSPACE_PROFILE
             or runtime_model_route_id is _CURRENT_MODEL_ROUTE
         ):
             try:
@@ -473,6 +481,13 @@ class AgentResolver:
                     runtime_profile_id = deployment_config.execution_profile_id
                     runtime_profile_version = deployment_config.execution_profile_version
                     runtime_profile_source = runtime_profile_source or "DEPLOYMENT_OVERRIDE"
+                if runtime_workspace_profile_id is _CURRENT_WORKSPACE_PROFILE:
+                    runtime_workspace_profile_id = deployment_config.workspace_profile_id or version.workspace_profile_id
+                    runtime_workspace_profile_version = (
+                        deployment_config.workspace_profile_version
+                        if deployment_config.workspace_profile_id is not None
+                        else version.workspace_profile_version
+                    )
                 if (
                     runtime_model_route_id is _CURRENT_MODEL_ROUTE
                     and deployment_config.model_route_id is not None
@@ -526,6 +541,23 @@ class AgentResolver:
                 {"profile_id": profile.profile_id, "version": profile.version},
             )
         validate_profile_worker_policy(profile)
+        if runtime_workspace_profile_id is _CURRENT_WORKSPACE_PROFILE:
+            workspace_profile_id = profile.workspace_profile_id
+            workspace_profile_version = profile.workspace_profile_version
+        else:
+            workspace_profile_id = runtime_workspace_profile_id
+            workspace_profile_version = runtime_workspace_profile_version
+        workspace_profile = None
+        if workspace_profile_id is not None:
+            if workspace_profile_version is None:
+                raise DomainError("DEPENDENCY_VALIDATION_ERROR", "WorkspaceProfile 缺少固定版本")
+            workspace_profile = self.catalog.repository.get_workspace_profile(
+                identity, str(workspace_profile_id), version=workspace_profile_version
+            )
+            if not workspace_profile.files or not workspace_profile.file_operations:
+                raise DomainError("DEPENDENCY_VALIDATION_ERROR", "WorkspaceProfile 未启用文件操作")
+            if WorkspaceMode(workspace_profile.mode) is WorkspaceMode.NO_FILES:
+                raise DomainError("DEPENDENCY_VALIDATION_ERROR", "no-files WorkspaceProfile 不能启用文件工具")
         if self.engine_providers is not None:
             # 历史 Profile 可能使用连字符别名；快照与 Session 必须保存注册表稳定 ID。
             provider = self.engine_providers.resolve(profile.engine_name)
@@ -982,6 +1014,22 @@ class AgentResolver:
             reasoning_prompt_private=reasoning_prompt_private,
             hub_resource_refs=tuple(unique_refs.values()),
             skill_file_packages=tuple(skill_file_packages),
+            conversation_id=conversation_id,
+            workspace_profile_id=str(workspace_profile_id) if workspace_profile_id is not None else None,
+            workspace_profile_version=workspace_profile_version,
+            workspace_id=workspace_id,
+            workspace_operations=(
+                tuple(workspace_profile.file_operations or ())
+                if workspace_profile is not None and conversation_id is not None
+                else ()
+            ),
+            workspace_allowed_extensions=(
+                tuple(workspace_profile.allowed_extensions) if workspace_profile is not None else ()
+            ),
+            workspace_max_file_bytes=(workspace_profile.max_file_bytes if workspace_profile is not None else None),
+            workspace_max_files=(workspace_profile.max_files if workspace_profile is not None else None),
+            workspace_max_total_bytes=(workspace_profile.max_total_bytes if workspace_profile is not None else None),
+            workspace_delete_recovery_days=(workspace_profile.delete_recovery_days if workspace_profile is not None else None),
         )
         return ResolvedAgent(
             snapshot=snapshot,
@@ -992,6 +1040,7 @@ class AgentResolver:
             skill_file_contents=tuple(skill_file_contents),
             tool_definitions=tuple(tool_definitions),
             mcp_servers=mcp_servers,
+            workspace_profile=workspace_profile,
         )
 
     def resolve_snapshot(
@@ -1033,6 +1082,10 @@ class AgentResolver:
             model_authorization_identity=authorization_identity,
             reasoning_policy=snapshot.reasoning_policy,
             reasoning_prompt_private=snapshot.reasoning_prompt_private,
+            runtime_workspace_profile_id=snapshot.workspace_profile_id,
+            runtime_workspace_profile_version=snapshot.workspace_profile_version,
+            conversation_id=snapshot.conversation_id,
+            workspace_id=snapshot.workspace_id,
         )
         if resolved.snapshot != snapshot:
             raise DomainError(

@@ -29,6 +29,7 @@ class SpanType(StrEnum):
     MEMORY = "memory"
     APPROVAL = "approval"
     SANDBOX = "sandbox"
+    WORKSPACE = "workspace"
     CHANNEL = "channel"
 
 
@@ -108,6 +109,16 @@ class RunSnapshot:
     reasoning_prompt_private: bool = False
     hub_resource_refs: tuple[HubResourceSnapshot, ...] = ()
     skill_file_packages: tuple[SkillFilePackageSnapshot, ...] = ()
+    conversation_id: str | None = None
+    workspace_id: str | None = None
+    workspace_profile_id: str | None = None
+    workspace_profile_version: int | None = None
+    workspace_operations: tuple[str, ...] = ()
+    workspace_allowed_extensions: tuple[str, ...] = ()
+    workspace_max_file_bytes: int | None = None
+    workspace_max_files: int | None = None
+    workspace_max_total_bytes: int | None = None
+    workspace_delete_recovery_days: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -117,6 +128,22 @@ class RunSnapshot:
             raise ValueError("model_route_snapshot must match model_route_id")
         if self.model_alias is not None and not self.model_alias.strip():
             raise ValueError("model_alias must be nonblank when provided")
+        self._validate_workspace_snapshot()
+
+    def _validate_workspace_snapshot(self) -> None:
+        if (self.workspace_profile_id is None) != (self.workspace_profile_version is None):
+            raise ValueError("workspace profile id and version must be provided together")
+        if self.workspace_profile_version is not None and self.workspace_profile_version < 1:
+            raise ValueError("workspace profile version must be positive")
+        operations = tuple(dict.fromkeys(str(value).strip().lower() for value in self.workspace_operations))
+        if any(value not in {"read", "create", "edit", "delete"} for value in operations):
+            raise ValueError("workspace operation snapshot is invalid")
+        if operations and (self.workspace_profile_id is None or self.conversation_id is None):
+            raise ValueError("workspace operations require a conversation and fixed profile")
+        if self.workspace_id is not None and self.workspace_profile_id is None:
+            raise ValueError("workspace id requires a fixed workspace profile")
+        object.__setattr__(self, "workspace_operations", operations)
+        object.__setattr__(self, "workspace_allowed_extensions", tuple(self.workspace_allowed_extensions))
 
 
 @dataclass(slots=True)
@@ -139,6 +166,9 @@ class SessionRecord:
     runtime_profile_source: str | None = None
     runtime_model_route_source: str | None = None
     runtime_options: RuntimeOptions = field(default_factory=RuntimeOptions.defaults)
+    workspace_profile_id: str | None = None
+    workspace_profile_version: int | None = None
+    workspace_ref: str | None = None
     engine_name: str = ""
     runtime_session_ref: str | None = None
     harness_home_ref: str | None = None

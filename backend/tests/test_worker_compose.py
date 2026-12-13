@@ -18,6 +18,20 @@ def test_control_plane_compose_declares_the_run_worker_service() -> None:
     assert '"127.0.0.1:${HTTP_PORT:-8088}:8080"' not in worker_service
 
 
+def test_workspace_provider_root_is_on_the_shared_worker_volume() -> None:
+    compose = (
+        Path(__file__).parents[2] / "deploy" / "control-plane" / "docker-compose.yml"
+    ).read_text(encoding="utf-8")
+    backend = compose.split("\n  backend:\n", maxsplit=1)[1].split("\n  worker:\n", maxsplit=1)[0]
+    worker = compose.split("\n  worker:\n", maxsplit=1)[1].split("\n  approval-worker:\n", maxsplit=1)[0]
+    assert "AGENT_PLATFORM_DATA_ROOT: /var/lib/agent-platform" in compose
+    assert "control_plane_objects:/var/lib/agent-platform" in backend
+    assert "control_plane_objects:/var/lib/agent-platform" in worker
+    assert 'LocalWorkspaceProvider(data_root / "workspaces")' in (
+        Path(__file__).parents[1] / "src" / "agent_platform" / "api" / "app.py"
+    ).read_text(encoding="utf-8")
+
+
 def test_control_plane_compose_declares_the_approval_action_worker_service() -> None:
     compose = (
         Path(__file__).parents[2] / "deploy" / "control-plane" / "docker-compose.yml"

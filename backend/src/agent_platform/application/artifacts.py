@@ -75,6 +75,8 @@ class ArtifactService:
         source_engine: str | None = None,
         *,
         visibility: ArtifactVisibility | str = ArtifactVisibility.TEAM,
+        artifact_id: str | None = None,
+        status: ArtifactStatus | str = ArtifactStatus.READY,
     ) -> ExecutionArtifact:
         filename = self._safe_filename(filename)
         object_ref = f"artifact:{identity.platform_id}:{identity.tenant_id}:{generate_database_id()}"
@@ -95,7 +97,7 @@ class ArtifactService:
             object_ref = asset.object_ref
             media_asset_id = asset.asset_id
         artifact = ExecutionArtifact(
-            artifact_id=generate_database_id(),
+            artifact_id=artifact_id or generate_database_id(),
             platform_id=identity.platform_id,
             tenant_id=identity.tenant_id,
             conversation_id=conversation_id,
@@ -109,7 +111,7 @@ class ArtifactService:
             orchestration_id=orchestration_id,
             source_engine=source_engine,
             visibility=visibility,
-            status=ArtifactStatus.READY,
+            status=ArtifactStatus(status),
             media_asset_id=media_asset_id,
         )
         self.repository.save_artifact(identity, artifact)
@@ -129,6 +131,10 @@ class ArtifactService:
         """从租户 ObjectStore 恢复正文；内存只作为 Fake 模式的临时回退。"""
 
         artifact = self.repository.get_artifact(identity, artifact_id)
+        if artifact.visibility is ArtifactVisibility.INTERNAL:
+            raise DomainError("AUTHORIZATION_DENIED", "当前身份不能读取该产出物")
+        if artifact.status not in {ArtifactStatus.READY, ArtifactStatus.DELIVERED}:
+            raise DomainError("ARTIFACT_NOT_READY", "产出物尚未通过扫描，当前不可读取")
         if self.object_store is not None:
             try:
                 content = self.object_store.read(

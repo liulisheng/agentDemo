@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
-
 from harness_engine.core import (
     EmployeeContext,
     EngineCapabilities,
@@ -240,9 +239,64 @@ def test_deepseek_engine_generates_mcp_patch_and_disables_sdk_builtin_tools(
     assert '"--enable"' in patch_text
     assert '"echo"' in patch_text
     tool_policy = Path(patch_paths[1]).read_text(encoding="utf-8")
+    assert "id: tool-fs" in tool_policy
+    assert "id: tool-working-directory" in tool_policy
     assert "terminal-bash" in tool_policy
     assert "persistent-bash" in tool_policy
     assert "disabled: true" in tool_policy
+    engine.close()
+
+
+def test_workspace_tools_use_filtered_python_mcp_and_keep_harness_filesystem_disabled(
+    monkeypatch, tmp_path
+):
+    from harness_engine.workspace_tools import (
+        workspace_create_tool_definition,
+        workspace_read_tool_definition,
+    )
+
+    FakeHarness.instances.clear()
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "deepseek_harness",
+        SimpleNamespace(DeepSeekHarness=FakeHarness),
+    )
+    definitions = tuple(
+        EngineToolDefinition(
+            name=item.name,
+            description=item.description,
+            input_schema=item.input_schema,
+            risk_level="WORKSPACE",
+        )
+        for item in (workspace_read_tool_definition(), workspace_create_tool_definition())
+    )
+    engine = DeepSeekHarnessEngine(
+        dsh_home=tmp_path / "session",
+        cwd=tmp_path / "session",
+        tool_definitions=definitions,
+        env={
+            "AGENT_PLATFORM_WORKSPACE_ROOT": str(tmp_path / "workspace"),
+            "AGENT_PLATFORM_WORKSPACE_ID": "workspace-test",
+            "AGENT_PLATFORM_WORKSPACE_LEASE_FILE": str(tmp_path / "lease.json"),
+            "AGENT_PLATFORM_WORKSPACE_FENCING_TOKEN": "9",
+            "AGENT_PLATFORM_WORKSPACE_OPERATIONS": "read,create",
+        },
+    )
+    patch_paths = FakeHarness.instances[0].kwargs["patches"]
+    mcp_patch = Path(patch_paths[0]).read_text(encoding="utf-8")
+    assert '"workspace_read"' in mcp_patch
+    assert '"workspace_create"' in mcp_patch
+    assert "AGENT_PLATFORM_WORKSPACE_ROOT" in mcp_patch
+    assert "AGENT_PLATFORM_WORKSPACE_LEASE_FILE" in mcp_patch
+    assert str(tmp_path / "workspace") not in mcp_patch
+    child_environment = FakeHarness.instances[0].kwargs["env"]
+    assert str((tmp_path / "workspace").resolve()) in child_environment.values()
+    assert str((tmp_path / "lease.json").resolve()) in child_environment.values()
+    policy = Path(patch_paths[-1]).read_text(encoding="utf-8")
+    assert "id: tool-fs" in policy and "disabled: true" in policy
+    assert FakeHarness.instances[0].kwargs["env"]["AGENT_PLATFORM_WORKSPACE_ROOT"] == str(
+        (tmp_path / "workspace").resolve()
+    )
     engine.close()
 
 

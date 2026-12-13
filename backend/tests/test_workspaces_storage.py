@@ -1,3 +1,5 @@
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,75 @@ def test_profiles_reject_unsafe_environment_options() -> None:
         SandboxProfile("unsafe", devices=("/dev/kvm",))
     with pytest.raises(ValueError):
         SandboxSpec("run-1", privileged=True)
+
+
+def test_workspace_file_operations_are_explicit_and_delete_defaults_off() -> None:
+    enabled = WorkspaceProfile("files", mode="persistent", files=True, persistent=True)
+    assert enabled.file_operations == ("read", "create", "edit")
+    assert "delete" not in enabled.file_operations
+    with pytest.raises(ValueError, match="no-files"):
+        WorkspaceProfile("none", mode="no-files", files=True)
+    with pytest.raises(ValueError, match="unsupported operation"):
+        WorkspaceProfile("bad", mode="persistent", files=True, file_operations=("shell",))
+
+
+def test_local_workspace_provider_uses_tenant_scoped_opaque_roots(tmp_path: Path) -> None:
+    from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
+    from agent_platform.domain.workspaces import ConversationWorkspace
+
+    provider = LocalWorkspaceProvider(tmp_path / "workspaces")
+    left = ConversationWorkspace.new(
+        platform_id="platform-a", tenant_id="tenant-a", conversation_id="conversation-a",
+        profile_id="profile-a", profile_version=1, mode="persistent", retention_policy="conversation",
+        storage_ref="workspace:pending", quota_bytes=100, quota_files=10,
+    )
+    left_ref = provider.create(left)
+    left = replace(left, storage_ref=left_ref)
+    left_root = provider.root_for(left)
+    assert left_ref == f"workspace:{left.workspace_id}"
+    assert str(tmp_path) not in left_ref
+    assert left_root.is_dir()
+    (left_root / "notes.txt").write_text("persisted")
+    restarted_provider = LocalWorkspaceProvider(tmp_path / "workspaces")
+    assert restarted_provider.root_for(left).joinpath("notes.txt").read_text() == "persisted"
+
+    right = ConversationWorkspace.new(
+        platform_id="platform-a", tenant_id="tenant-b", conversation_id="conversation-b",
+        profile_id="profile-b", profile_version=1, mode="persistent", retention_policy="conversation",
+        storage_ref="workspace:pending", quota_bytes=100, quota_files=10,
+    )
+    right = replace(right, storage_ref=provider.create(right))
+    assert provider.root_for(right) != left_root
+    assert provider.root_for(right).parent != left_root.parent
+
+    ephemeral = replace(left, retention_policy="session", mode="ephemeral")
+    provider.release(ephemeral)
+    assert not left_root.exists()
+
+
+def test_local_workspace_provider_publishes_fenced_lease_outside_model_root(tmp_path: Path) -> None:
+    import json
+
+    from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
+    from agent_platform.domain.workspaces import ConversationWorkspace
+
+    provider = LocalWorkspaceProvider(tmp_path / "workspaces")
+    workspace = ConversationWorkspace.new(
+        platform_id="platform-a", tenant_id="tenant-a", conversation_id="conversation-a",
+        profile_id="profile-a", profile_version=1, mode="persistent", retention_policy="conversation",
+        storage_ref="workspace:pending", quota_bytes=100, quota_files=10,
+    )
+    workspace = replace(workspace, storage_ref=provider.create(workspace))
+    leased = replace(
+        workspace,
+        status="LEASED", lease_run_id="run-a", lease_worker_id="worker-a",
+        lease_fencing_token=7, lease_expires_at=datetime.now(UTC) + timedelta(seconds=60),
+    )
+    lease_file = provider.write_lease_state(leased)
+    state = json.loads(lease_file.read_text())
+    assert state["workspace_id"] == workspace.workspace_id
+    assert state["fencing_token"] == 7 and state["active"] is True
+    assert workspace.workspace_id not in str(lease_file.parent.parent)
 
 
 def test_fake_providers_enforce_project_scope_and_return_opaque_refs() -> None:

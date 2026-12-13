@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="代码修改工作台静态原型，展示隔离工作区、权限、补丁审批和测试结果">
+  <title>代码修改工作台 · Agent Platform</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #183330;
+      --muted: #647672;
+      --line: #d6e2de;
+      --canvas: #edf3f1;
+      --paper: #fff;
+      --pine: #21645a;
+      --pine-dark: #194f4a;
+      --pine-soft: #e7f2ee;
+      --blue: #1673d1;
+      --good: #348345;
+      --amber: #a86b12;
+      --rust: #9b4c3f;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+    * { box-sizing: border-box; }
+    body { min-width: 320px; min-height: 100vh; margin: 0; color: var(--ink); background: var(--canvas); }
+    button, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    :where(button, a, select):focus-visible { outline: 3px solid #538b7c; outline-offset: 2px; }
+    .app { display: grid; min-height: 100vh; grid-template-columns: 226px minmax(0, 1fr); }
+    .sidebar { display: flex; flex-direction: column; gap: 18px; padding: 17px 10px; border-right: 1px solid var(--line); background: var(--paper); }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; font-size: 14px; font-weight: 750; }
+    .brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 8px; color: #fff; background: var(--pine); }
+    .nav-label { padding: 0 9px; color: #77858a; font-size: 10px; font-weight: 700; }
+    .side-nav { display: grid; gap: 4px; }
+    .side-nav a { min-height: 36px; padding: 9px 11px; border-radius: 7px; color: #46575d; text-decoration: none; font-size: 12px; }
+    .side-nav a.active { color: var(--pine); background: var(--pine-soft); font-weight: 700; }
+    .project-list { display: grid; gap: 4px; }
+    .project-choice { display: flex; width: 100%; align-items: center; gap: 8px; min-height: 34px; padding: 7px 9px; border: 1px solid transparent; border-radius: 7px; color: #46575d; background: transparent; text-align: left; font-size: 10px; }
+    .project-choice:hover { background: #f4f7f6; }
+    .project-choice[aria-current="true"] { border-color: #d1e3dc; color: var(--pine); background: var(--pine-soft); font-weight: 700; }
+    .project-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: #6ca58d; }
+    .add-project { width: 100%; min-height: 32px; margin-top: 5px; padding: 6px 9px; border: 1px dashed #b9cbc4; border-radius: 7px; color: var(--pine); background: #fbfdfc; text-align: left; font-size: 10px; font-weight: 650; }
+    .add-project:hover { border-color: var(--pine); background: var(--pine-soft); }
+    .sidebar-foot { margin-top: auto; padding: 11px; border-top: 1px solid #e7efec; color: var(--muted); font-size: 10px; line-height: 1.6; }
+    .main { min-width: 0; }
+    .topbar { display: flex; min-height: 62px; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 25px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    .tenant { display: grid; gap: 3px; }
+    .tenant span, .identity label { color: var(--muted); font-size: 10px; }
+    .tenant strong { font-size: 12px; }
+    .identity { display: flex; align-items: center; gap: 8px; }
+    .identity select { min-height: 31px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 11px; }
+    main { width: min(1440px, 100%); margin: auto; padding: 24px 26px 40px; }
+    .heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
+    .heading h1 { margin: 3px 0 5px; font-size: 25px; font-weight: 680; letter-spacing: -.025em; }
+    .heading p { margin: 0; color: var(--muted); font-size: 12px; }
+    .kicker { color: var(--pine); font-size: 10px; font-weight: 700; }
+    .button { min-height: 34px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 11px; font-weight: 650; }
+    .button:hover { background: #f7faf8; }
+    .button.primary { border-color: var(--pine); color: #fff; background: var(--pine); }
+    .button.primary:hover { background: var(--pine-dark); }
+    .button.danger { color: var(--rust); }
+    .project-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-bottom: 14px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+    .project-main { display: grid; gap: 3px; min-width: 210px; margin-right: auto; }
+    .project-main strong { font-size: 12px; }
+    .project-main span, .meta { color: var(--muted); font-size: 10px; }
+    .repo-detail { display: grid; gap: 3px; min-width: 150px; }
+    .repo-detail strong { font-size: 10px; font-weight: 650; }
+    .repo-detail span { color: var(--muted); font-size: 9px; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid #d4e0dc; border-radius: 5px; color: #53676a; background: #f8fbfa; font-size: 10px; white-space: nowrap; }
+    .pill.good { border-color: #b8e3bd; color: var(--good); background: #f3fff3; }
+    .pill.warn { border-color: #ead6a5; color: var(--amber); background: #fff9e9; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .8fr); align-items: start; gap: 14px; }
+    .stack { display: grid; gap: 14px; min-width: 0; }
+    .panel { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+    .panel-head { display: flex; min-height: 48px; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #e7efec; }
+    .panel-head h2 { margin: 0; font-size: 12px; font-weight: 700; }
+    .panel-body { padding: 14px; }
+    .task-text { margin: 0; color: #304642; font-size: 12px; line-height: 1.7; }
+    .task-foot { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 12px; padding-top: 11px; border-top: 1px solid #edf2f0; }
+    .timeline { display: grid; gap: 0; }
+    .step { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: start; gap: 9px; min-height: 46px; }
+    .step:not(:last-child)::before { position: absolute; top: 17px; bottom: -1px; left: 8px; width: 1px; background: #dce7e3; content: ""; }
+    .step-mark { z-index: 1; display: grid; width: 17px; height: 17px; place-items: center; border: 1px solid #cbd9d4; border-radius: 50%; color: #70817b; background: #fff; font-size: 9px; }
+    .step.done .step-mark { border-color: #b8dfbd; color: #fff; background: var(--good); }
+    .step.current .step-mark { border-color: var(--pine); color: var(--pine); background: var(--pine-soft); }
+    .step strong { display: block; padding-top: 1px; font-size: 11px; font-weight: 650; }
+    .step small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+    .step time { padding-top: 3px; color: #899692; font-size: 9px; white-space: nowrap; }
+    .diff-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .file-browser { display: grid; min-height: 285px; grid-template-columns: minmax(180px, .42fr) minmax(0, 1fr); }
+    .tree { padding: 10px 8px; border-right: 1px solid #e7efec; background: #fbfcfc; }
+    .tree-heading { display: flex; align-items: center; justify-content: space-between; padding: 2px 7px 8px; color: var(--muted); font-size: 9px; font-weight: 700; }
+    .tree-row { display: flex; width: 100%; min-height: 30px; align-items: center; gap: 7px; padding: 5px 7px; border: 1px solid transparent; border-radius: 5px; color: #465b55; background: transparent; text-align: left; font-size: 9px; }
+    .tree-row:hover { background: #f1f6f3; }
+    .tree-row[aria-current="true"] { border-color: #c8ddd6; color: var(--pine); background: var(--pine-soft); font-weight: 650; }
+    .tree-row.indent { padding-left: 19px; }
+    .tree-row code { min-width: 0; overflow: hidden; font: inherit; text-overflow: ellipsis; white-space: nowrap; }
+    .tree-status { margin-left: auto; color: var(--amber); font-weight: 750; }
+    .tree-status.added { color: var(--good); }
+    .file-view { min-width: 0; }
+    .file-view-head { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #e7efec; }
+    .file-view-head strong { overflow: hidden; font-size: 9px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .view-switch { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: #f6f9f7; }
+    .view-switch button { padding: 4px 7px; border: 0; border-radius: 4px; color: var(--muted); background: transparent; font-size: 9px; }
+    .view-switch button[aria-pressed="true"] { color: var(--pine); background: #fff; box-shadow: 0 1px 2px #18333016; }
+    .diff { overflow-x: auto; padding: 10px 0 12px; background: #fbfcfc; font: 11px/1.8 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .diff-line { display: grid; grid-template-columns: 36px 36px minmax(520px, 1fr); padding: 0 12px; white-space: pre; }
+    .diff-line .num { color: #98a4a0; text-align: right; user-select: none; }
+    .diff-line code { padding-left: 12px; color: #344a44; font: inherit; }
+    .diff-line.add { background: #ecf8ed; }
+    .diff-line.add code { color: #216b32; }
+    .diff-line.remove { background: #fff0ee; }
+    .diff-line.remove code { color: #9b3f34; }
+    .review-note { display: flex; gap: 9px; margin-top: 12px; padding: 10px 11px; border: 1px solid #ead6a5; border-radius: 7px; color: #765819; background: #fff9e9; font-size: 10px; line-height: 1.55; }
+    .review-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px; margin-top: 12px; padding-top: 11px; border-top: 1px solid #e7efec; }
+    .review-actions p { margin: 0; color: var(--muted); font-size: 10px; }
+    .action-group { display: flex; flex-wrap: wrap; gap: 7px; }
+    .permission-list { display: grid; gap: 11px; }
+    .permission-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .permission-row strong { display: block; font-size: 10px; font-weight: 650; }
+    .permission-row small { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; line-height: 1.45; }
+    .divider { height: 1px; margin: 12px 0; background: #e7efec; }
+    .test-result { display: grid; gap: 8px; }
+    .test-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 10px; }
+    .test-row code { color: #53676a; font-size: 9px; }
+    .test-summary { padding: 10px; border-left: 3px solid var(--good); border-radius: 0 6px 6px 0; color: #355b3a; background: #f3fff3; font-size: 10px; line-height: 1.5; }
+    .footer-note { margin-top: 16px; color: #84918c; font-size: 9px; line-height: 1.5; }
+    .toast { position: fixed; z-index: 5; top: 74px; right: 18px; max-width: min(380px, calc(100vw - 28px)); padding: 10px 13px; border: 1px solid #b8dfbd; border-radius: 7px; color: #286239; background: #f5fff5; box-shadow: 0 4px 18px rgba(33, 65, 55, .12); font-size: 11px; }
+    .toast[hidden] { display: none; }
+    dialog { width: min(500px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); box-shadow: 0 18px 60px rgba(22, 44, 54, .22); }
+    dialog::backdrop { background: rgba(25, 38, 43, .38); }
+    .dialog-head { padding: 17px 19px 13px; border-bottom: 1px solid #e0e7e8; }
+    .dialog-head h2 { margin: 0 0 5px; font-size: 15px; }
+    .dialog-head p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+    .dialog-body { display: grid; gap: 12px; padding: 16px 19px; }
+    .field { display: grid; gap: 5px; }
+    .field label { color: #4f6368; font-size: 10px; font-weight: 700; }
+    .field input, .field select { width: 100%; min-height: 35px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 11px; }
+    .field small { color: var(--muted); font-size: 9px; line-height: 1.5; }
+    .dialog-note { padding: 9px 10px; border: 1px solid #d4e0dc; border-radius: 6px; color: #53676a; background: #f8fbfa; font-size: 9px; line-height: 1.55; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 19px 16px; border-top: 1px solid #e7efec; }
+    @media (max-width: 930px) { .layout { grid-template-columns: 1fr; } }
+    @media (max-width: 680px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .topbar { padding: 9px 14px; }
+      main { padding: 18px 13px 30px; }
+      .heading { align-items: flex-start; flex-direction: column; }
+      .heading h1 { font-size: 22px; }
+      .heading > .button { align-self: flex-start; }
+      .project-strip { align-items: flex-start; gap: 8px; }
+      .project-main { width: 100%; }
+      .review-actions { align-items: flex-start; flex-direction: column; }
+      .action-group { width: 100%; }
+      .action-group .button { flex: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">A</span><span>Agent Platform</span></div>
+        <div>
+          <div class="nav-label">我的项目</div>
+          <div class="project-list" id="project-list" aria-label="选择项目">
+            <button class="project-choice" type="button" aria-current="true" data-project="agentDemo"><span class="project-dot"></span>agentDemo</button>
+            <button class="project-choice" type="button" aria-current="false" data-project="adminWeb"><span class="project-dot" style="background:#7292c5"></span>Admin Web</button>
+            <button class="project-choice" type="button" aria-current="false" data-project="staffApi"><span class="project-dot" style="background:#bc9a56"></span>StaffDeck API</button>
+            <button class="add-project" id="open-add-project" type="button">＋ 添加项目仓库</button>
+          </div>
+        </div>
+        <div>
+        <div class="nav-label">工作区</div>
+        <nav class="side-nav">
+          <a href="#task">任务</a>
+          <a class="active" href="#review" aria-current="page">代码修改</a>
+          <a href="#tests">运行记录</a>
+        </nav>
+      </div>
+      <div class="sidebar-foot">演示租户<br>代码修改工作台 · 静态原型</div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="tenant"><span>当前租户</span><strong>示例研发团队</strong></div>
+        <div class="identity"><label for="role">当前身份</label><select id="role"><option>项目维护者</option><option>只读成员</option></select></div>
+      </header>
+
+      <main>
+        <div class="heading">
+          <div><span class="kicker">开发工作区</span><h1>代码修改</h1><p>Agent 在独立工作区里完成修改；应用补丁前，你可以先检查每一处差异。</p></div>
+          <button class="button" id="new-task" type="button">新建任务</button>
+        </div>
+
+        <section class="project-strip" aria-label="任务工作区信息">
+          <div class="project-main"><strong id="project-name">agentDemo</strong><span id="task-summary">修复登录超时问题，并补上回归测试</span></div>
+          <div class="repo-detail"><strong>已关联 Git 仓库</strong><span id="repo-detail">origin · main · 最近同步 14:20</span></div>
+          <span class="pill" id="branch-name">分支 codex/fix-login-timeout</span>
+          <span class="pill good">隔离工作区已就绪</span>
+          <span class="pill">DeepSeek Harness</span>
+          <button class="button" id="pull-repo" type="button">同步代码</button>
+        </section>
+
+        <div class="layout">
+          <div class="stack">
+            <section class="panel" id="task">
+              <div class="panel-head"><h2>任务进度</h2><span class="pill warn" id="run-state">等待审核</span></div>
+              <div class="panel-body timeline" aria-label="任务执行步骤">
+                <div class="step done"><span class="step-mark">✓</span><div><strong>已分析相关代码</strong><small>找到登录超时处理逻辑和对应测试文件。</small></div><time>14:24</time></div>
+                <div class="step done"><span class="step-mark">✓</span><div><strong>已准备代码修改</strong><small>修改 2 个文件，新增 18 行，删除 4 行。</small></div><time>14:25</time></div>
+                <div class="step current" id="approval-step"><span class="step-mark">3</span><div><strong>等待你审核补丁</strong><small>检查下面的 diff，批准后才会写入工作区。</small></div><time>现在</time></div>
+                <div class="step" id="test-step"><span class="step-mark">4</span><div><strong>运行测试</strong><small>仅运行已授权的 pytest 命令。</small></div><time>待开始</time></div>
+              </div>
+            </section>
+
+            <section class="panel" id="review">
+              <div class="panel-head">
+                <div class="diff-head"><h2>修改预览</h2><span class="pill">2 个文件</span><span class="pill good">+18</span><span class="pill" style="color:var(--rust)">−4</span></div>
+                <button class="button" type="button" id="copy-diff">复制 diff</button>
+              </div>
+              <div class="file-browser">
+                <div class="tree" role="tree" aria-label="工作区文件">
+                  <div class="tree-heading"><span>项目文件</span><span>2 处变更</span></div>
+                  <button class="tree-row" type="button"><span aria-hidden="true">▾</span><code>backend</code></button>
+                  <button class="tree-row indent" type="button"><span aria-hidden="true">▾</span><code>auth</code></button>
+                  <button class="tree-row indent file-tab" type="button" aria-current="true" data-file="auth"><span aria-hidden="true">▧</span><code id="file-auth-name">session.py</code><span class="tree-status">M</span></button>
+                  <button class="tree-row" type="button"><span aria-hidden="true">▾</span><code>tests</code></button>
+                  <button class="tree-row indent file-tab" type="button" aria-current="false" data-file="tests"><span aria-hidden="true">▧</span><code id="file-tests-name">test_session.py</code><span class="tree-status">M</span></button>
+                  <button class="tree-row indent file-tab" type="button" aria-current="false" data-file="new"><span aria-hidden="true">＋</span><code id="file-new-name">session_errors.py</code><span class="tree-status added">A</span></button>
+                </div>
+                <div class="file-view">
+                  <div class="file-view-head"><strong id="selected-file">backend/auth/session.py</strong><div class="view-switch" role="group" aria-label="文件查看方式"><button type="button" id="show-original" aria-pressed="false">原文件</button><button type="button" id="show-changes" aria-pressed="true">修改对比</button></div></div>
+                  <div class="diff" id="diff-auth" role="tabpanel" aria-label="session.py 修改差异">
+                <div class="diff-line"><span class="num">42</span><span class="num">42</span><code>def refresh_session(token: str) -&gt; Session:</code></div>
+                <div class="diff-line remove"><span class="num">43</span><span class="num">—</span><code>-    response = client.refresh(token)</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">43</span><code>+    response = client.refresh(token, timeout=5)</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">44</span><code>+    if response.status_code == 504:</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">45</span><code>+        raise SessionRefreshTimeout("会话刷新超时")</code></div>
+                <div class="diff-line"><span class="num">44</span><span class="num">46</span><code>     return Session.from_response(response)</code></div>
+                  </div>
+                  <div class="diff" id="diff-tests" role="tabpanel" aria-label="test_session.py 修改差异" hidden>
+                <div class="diff-line"><span class="num">18</span><span class="num">18</span><code>def test_refresh_session_timeout():</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">19</span><code>+    client = FakeClient(status_code=504)</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">20</span><code>+    with pytest.raises(SessionRefreshTimeout):</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">21</span><code>+        refresh_session("demo-token", client=client)</code></div>
+                  </div>
+                  <div class="diff" id="diff-new" role="tabpanel" aria-label="新增文件内容" hidden>
+                <div class="diff-line add"><span class="num">—</span><span class="num">1</span><code>+ class SessionRefreshTimeout(TimeoutError):</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">2</span><code>+     """会话刷新超过允许时限。"""</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">3</span><code>+</code></div>
+                <div class="diff-line add"><span class="num">—</span><span class="num">4</span><code>+     pass</code></div>
+                  </div>
+                </div>
+              </div>
+              <div class="panel-body" style="padding-top:0">
+                <div class="review-note"><strong aria-hidden="true">!</strong><span>批准后，补丁只会应用到这个隔离分支。拒绝会丢弃本次待应用修改，不影响主分支。</span></div>
+                <div class="review-actions">
+                  <p id="review-message">请先检查文件差异，再选择是否应用。</p>
+                  <div class="action-group">
+                    <button class="button danger" type="button" id="reject">拒绝修改</button>
+                    <button class="button primary" type="button" id="approve">批准并运行测试</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <aside class="stack" aria-label="权限与验证">
+            <section class="panel">
+              <div class="panel-head"><h2>本次任务权限</h2><span class="pill good">已限制</span></div>
+              <div class="panel-body permission-list">
+                <div class="permission-row"><div><strong>读取项目文件</strong><small>仅当前隔离工作区</small></div><span class="pill good">允许</span></div>
+                <div class="permission-row"><div><strong>提出代码补丁</strong><small>应用前需你确认</small></div><span class="pill warn">待批准</span></div>
+                <div class="permission-row"><div><strong>运行测试</strong><small>pytest 白名单命令</small></div><span class="pill good">允许</span></div>
+                <div class="permission-row"><div><strong>访问其他目录或密钥</strong><small>不在当前任务授权范围</small></div><span class="pill">拒绝</span></div>
+              </div>
+            </section>
+            <section class="panel" id="tests">
+              <div class="panel-head"><h2>验证结果</h2><span class="pill" id="test-status">尚未运行</span></div>
+              <div class="panel-body test-result" id="test-output">
+                <span class="meta">批准补丁后，Worker 才会启动测试。</span>
+              </div>
+            </section>
+          </aside>
+        </div>
+        <p class="footer-note">静态演示 · 页面使用演示数据，不连接模型、代码仓库或真实工作区。键盘可操作，窄屏下内容会纵向排列。</p>
+      </main>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="add-project-dialog" aria-labelledby="add-project-title">
+    <form id="add-project-form">
+      <div class="dialog-head"><h2 id="add-project-title">添加项目仓库</h2><p>登记仓库后，平台才能同步代码并为任务创建独立工作区。</p></div>
+      <div class="dialog-body">
+        <div class="field"><label for="new-project-name">项目名称</label><input id="new-project-name" name="projectName" required maxlength="48" placeholder="例如：订单服务"></div>
+        <div class="field"><label for="new-project-url">Git 仓库地址</label><input id="new-project-url" name="repositoryUrl" required inputmode="url" placeholder="https://github.com/团队/仓库.git"><small>支持 HTTPS 或 SSH 仓库地址。请勿把访问令牌直接写进 URL。</small></div>
+        <div class="field"><label for="new-project-branch">默认分支</label><input id="new-project-branch" name="defaultBranch" required value="main" placeholder="main"></div>
+        <div class="field"><label for="new-project-credential">仓库凭据</label><select id="new-project-credential" name="credential"><option value="public">公开仓库，无需凭据</option><option value="secret:github-team">使用已保存凭据：GitHub 团队只读凭据</option><option value="secret:new">稍后配置凭据</option></select><small>凭据由平台安全保存，Agent 不会直接读取。</small></div>
+        <div class="dialog-note">演示模式：保存只会把项目加入本页列表，不会实际连接 Git 或传输凭据。</div>
+      </div>
+      <div class="dialog-actions"><button class="button" type="button" id="cancel-add-project">取消</button><button class="button primary" type="submit">添加项目</button></div>
+    </form>
+  </dialog>
+  <script>
+    const tabs = Array.from(document.querySelectorAll('.file-tab'));
+    const toast = document.getElementById('toast');
+    let currentFile = 'auth';
+    let showOriginal = false;
+    let currentProject = 'agentDemo';
+    const projectData = {
+      agentDemo: {
+        name: 'agentDemo', task: '修复登录超时问题，并补上回归测试', repo: 'origin · main · 最近同步 14:20', branch: 'codex/fix-login-timeout', folder: 'backend / auth', auth: 'session.py', tests: 'test_session.py', added: 'session_errors.py'
+      },
+      adminWeb: {
+        name: 'Admin Web', task: '修复用户列表筛选，并补上组件测试', repo: 'origin · develop · 最近同步 13:52', branch: 'codex/fix-user-filter', folder: 'src / users', auth: 'UserList.tsx', tests: 'UserList.test.tsx', added: 'filter-state.ts'
+      },
+      staffApi: {
+        name: 'StaffDeck API', task: '处理员工详情接口超时，并补上 API 测试', repo: 'origin · main · 最近同步 12:37', branch: 'codex/employee-timeout', folder: 'api / employees', auth: 'detail.py', tests: 'test_employee_detail.py', added: 'timeouts.py'
+      }
+    };
+    const addProjectDialog = document.getElementById('add-project-dialog');
+    function showToast(message) {
+      toast.textContent = message;
+      toast.hidden = false;
+      window.setTimeout(() => { toast.hidden = true; }, 2600);
+    }
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        currentFile = tab.dataset.file;
+        tabs.forEach((item) => item.setAttribute('aria-current', String(item === tab)));
+        document.getElementById('diff-auth').hidden = currentFile !== 'auth';
+        document.getElementById('diff-tests').hidden = currentFile !== 'tests';
+        document.getElementById('diff-new').hidden = currentFile !== 'new';
+        const project = projectData[currentProject];
+        const prefix = currentFile === 'auth' ? `${project.folder.replace(' / ', '/')}/` : currentFile === 'tests' ? 'tests/' : `${project.folder.replace(' / ', '/')}/`;
+        const name = currentFile === 'auth' ? project.auth : currentFile === 'tests' ? project.tests : project.added;
+        document.getElementById('selected-file').textContent = prefix + name;
+        showOriginal = false;
+        document.getElementById('show-original').setAttribute('aria-pressed', 'false');
+        document.getElementById('show-changes').setAttribute('aria-pressed', 'true');
+        renderFileView();
+      });
+    });
+    document.querySelectorAll('.project-choice').forEach((choice) => {
+      choice.addEventListener('click', () => {
+        currentProject = choice.dataset.project;
+        const project = projectData[choice.dataset.project];
+        document.querySelectorAll('.project-choice').forEach((item) => item.setAttribute('aria-current', String(item === choice)));
+        document.getElementById('project-name').textContent = project.name;
+        document.getElementById('task-summary').textContent = project.task;
+        document.getElementById('repo-detail').textContent = project.repo;
+        document.getElementById('branch-name').textContent = `分支 ${project.branch}`;
+        document.querySelector('.tree-heading span').textContent = '项目文件';
+        const dirs = document.querySelectorAll('.tree-row code');
+        dirs[0].textContent = project.folder.split(' / ')[0];
+        dirs[1].textContent = project.folder.split(' / ')[1];
+        document.getElementById('file-auth-name').textContent = project.auth;
+        document.getElementById('file-tests-name').textContent = project.tests;
+        document.getElementById('file-new-name').textContent = project.added;
+        document.getElementById('selected-file').textContent = `${project.folder.replace(' / ', '/')}/${project.auth}`;
+        showToast(`已切换到 ${project.name} 的独立工作区`);
+      });
+    });
+    document.getElementById('open-add-project').addEventListener('click', () => addProjectDialog.showModal());
+    document.getElementById('cancel-add-project').addEventListener('click', () => addProjectDialog.close());
+    document.getElementById('add-project-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const name = String(form.get('projectName')).trim();
+      const url = String(form.get('repositoryUrl')).trim();
+      const branch = String(form.get('defaultBranch')).trim();
+      if (!name || !url || !branch) return;
+      const id = `project-${Date.now()}`;
+      projectData[id] = {
+        name, task: '仓库已添加，可选择文件并创建代码任务', repo: `origin · ${branch} · 尚未同步`, repositoryUrl: url, branch: `codex/${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, folder: '项目 / 文件', auth: 'README.md', tests: '待发现测试文件', added: '新建文件'
+      };
+      const choice = document.createElement('button');
+      choice.className = 'project-choice';
+      choice.type = 'button';
+      choice.setAttribute('aria-current', 'false');
+      choice.dataset.project = id;
+      const dot = document.createElement('span');
+      dot.className = 'project-dot';
+      const title = document.createElement('span');
+      title.textContent = name;
+      choice.append(dot, title);
+      document.getElementById('project-list').insertBefore(choice, document.getElementById('open-add-project'));
+      choice.addEventListener('click', () => selectProject(choice));
+      event.currentTarget.reset();
+      document.getElementById('new-project-branch').value = 'main';
+      addProjectDialog.close();
+      selectProject(choice);
+      showToast(`已添加 ${name}；下一步点击“同步代码”`);
+    });
+    function selectProject(choice) {
+      currentProject = choice.dataset.project;
+      const project = projectData[currentProject];
+      document.querySelectorAll('.project-choice').forEach((item) => item.setAttribute('aria-current', String(item === choice)));
+      document.getElementById('project-name').textContent = project.name;
+      document.getElementById('task-summary').textContent = project.task;
+      document.getElementById('repo-detail').textContent = project.repositoryUrl ? `${project.repositoryUrl} · 尚未同步` : project.repo;
+      document.getElementById('branch-name').textContent = `分支 ${project.branch}`;
+      const dirs = document.querySelectorAll('.tree-row code');
+      dirs[0].textContent = project.folder.split(' / ')[0];
+      dirs[1].textContent = project.folder.split(' / ')[1];
+      document.getElementById('file-auth-name').textContent = project.auth;
+      document.getElementById('file-tests-name').textContent = project.tests;
+      document.getElementById('file-new-name').textContent = project.added;
+      document.getElementById('selected-file').textContent = `${project.folder.replace(' / ', '/')}/${project.auth}`;
+      currentFile = 'auth';
+      tabs.forEach((item) => item.setAttribute('aria-current', String(item === document.querySelector('[data-file="auth"]'))));
+      document.getElementById('diff-auth').hidden = false;
+      document.getElementById('diff-tests').hidden = true;
+      document.getElementById('diff-new').hidden = true;
+    }
+    function renderFileView() {
+      const pane = document.getElementById(`diff-${currentFile}`);
+      if (!pane) return;
+      pane.querySelectorAll('.diff-line').forEach((line) => {
+        line.hidden = showOriginal && line.classList.contains('add');
+        if (showOriginal && line.classList.contains('remove')) line.hidden = true;
+        if (showOriginal && !line.classList.contains('add') && !line.classList.contains('remove')) {
+          line.querySelectorAll('.num')[1].textContent = line.querySelectorAll('.num')[0].textContent;
+        }
+      });
+    }
+    document.getElementById('show-original').addEventListener('click', () => {
+      showOriginal = true;
+      document.getElementById('show-original').setAttribute('aria-pressed', 'true');
+      document.getElementById('show-changes').setAttribute('aria-pressed', 'false');
+      renderFileView();
+    });
+    document.getElementById('show-changes').addEventListener('click', () => {
+      showOriginal = false;
+      document.getElementById('show-original').setAttribute('aria-pressed', 'false');
+      document.getElementById('show-changes').setAttribute('aria-pressed', 'true');
+      renderFileView();
+    });
+    document.getElementById('pull-repo').addEventListener('click', () => {
+      const project = projectData[currentProject];
+      project.repo = `origin · ${project.branch.split('/').pop()} · 最近同步 现在`;
+      project.repositoryUrl = project.repositoryUrl || '';
+      document.getElementById('repo-detail').textContent = project.repo;
+      showToast(`演示原型：已将 ${project.name} 同步到隔离工作区`);
+    });
+    document.getElementById('approve').addEventListener('click', () => {
+      document.getElementById('approval-step').classList.remove('current');
+      document.getElementById('approval-step').classList.add('done');
+      document.querySelector('#approval-step .step-mark').textContent = '✓';
+      document.querySelector('#approval-step strong').textContent = '补丁已批准并应用';
+      document.getElementById('test-step').classList.add('done');
+      document.getElementById('test-step').classList.remove('current');
+      document.querySelector('#test-step .step-mark').textContent = '✓';
+      document.querySelector('#test-step strong').textContent = '测试已通过';
+      document.querySelector('#test-step small').textContent = 'pytest 完成：24 passed';
+      document.querySelector('#test-step time').textContent = '14:27';
+      document.getElementById('run-state').textContent = '已完成';
+      document.getElementById('run-state').className = 'pill good';
+      document.getElementById('test-status').textContent = '通过';
+      document.getElementById('test-status').className = 'pill good';
+      document.getElementById('test-output').innerHTML = '<div class="test-row"><code>pytest tests/test_session.py</code><span class="pill good">通过</span></div><div class="test-summary"><strong>24 passed</strong><br>修改已应用到隔离分支 codex/fix-login-timeout。</div>';
+      document.getElementById('review-message').textContent = '补丁已应用，测试通过。';
+      document.getElementById('approve').disabled = true;
+      document.getElementById('reject').disabled = true;
+      showToast('补丁已应用，测试通过：24 passed');
+    });
+    document.getElementById('reject').addEventListener('click', () => {
+      document.getElementById('run-state').textContent = '已拒绝';
+      document.getElementById('run-state').className = 'pill';
+      document.getElementById('review-message').textContent = '本次补丁已拒绝，隔离工作区中的待应用修改已丢弃。';
+      document.getElementById('approve').disabled = true;
+      document.getElementById('reject').disabled = true;
+      showToast('已拒绝本次修改');
+    });
+    document.getElementById('copy-diff').addEventListener('click', async () => {
+      const text = currentFile === 'auth'
+        ? 'backend/auth/session.py: 登录会话刷新增加 5 秒超时和 504 错误处理。'
+        : currentFile === 'tests'
+          ? 'tests/test_session.py: 新增登录会话刷新超时回归测试。'
+          : 'backend/auth/session_errors.py: 新增登录会话刷新超时异常。';
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('已复制当前文件的修改摘要');
+      } catch {
+        showToast('演示页面无法访问剪贴板');
+      }
+    });
+    document.getElementById('new-task').addEventListener('click', () => showToast('演示原型：新建任务入口未连接服务'));
+  </script>
+</body>
+</html>

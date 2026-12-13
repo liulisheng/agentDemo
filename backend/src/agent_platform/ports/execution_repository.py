@@ -64,6 +64,10 @@ class ExecutionRepository(Protocol):
         harness_home_ref: str | None = None,
     ) -> None: ...
 
+    def save_session_workspace_ref(
+        self, identity: IdentityContext, session_id: str, workspace_ref: str
+    ) -> None: ...
+
     def save_run(self, identity: IdentityContext, run: RunRecord, idempotency_key: str) -> None: ...
 
     def submit_run(

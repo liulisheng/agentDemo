@@ -118,6 +118,16 @@ def _snapshot_data(snapshot: RunSnapshot) -> dict[str, object]:
             }
             for package in snapshot.skill_file_packages
         ],
+        "conversation_id": snapshot.conversation_id,
+        "workspace_id": snapshot.workspace_id,
+        "workspace_profile_id": snapshot.workspace_profile_id,
+        "workspace_profile_version": snapshot.workspace_profile_version,
+        "workspace_operations": list(snapshot.workspace_operations),
+        "workspace_allowed_extensions": list(snapshot.workspace_allowed_extensions),
+        "workspace_max_file_bytes": snapshot.workspace_max_file_bytes,
+        "workspace_max_files": snapshot.workspace_max_files,
+        "workspace_max_total_bytes": snapshot.workspace_max_total_bytes,
+        "workspace_delete_recovery_days": snapshot.workspace_delete_recovery_days,
     }
 
 
@@ -218,9 +228,10 @@ class MySqlExecutionRepository:
                 "employee_version, execution_profile_id, execution_profile_version, model_route_id, "
                 "runtime_config_version, runtime_profile_source, runtime_model_route_source, "
                 "trace_id, composition_snapshot_json) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON DUPLICATE KEY UPDATE status=VALUES(status), "
-                "harness_home_ref=COALESCE(harness_home_ref,VALUES(harness_home_ref))",
+                "harness_home_ref=COALESCE(harness_home_ref,VALUES(harness_home_ref)), "
+                "workspace_ref=COALESCE(workspace_ref,VALUES(workspace_ref))",
                 (
                     identity.platform_id,
                     identity.tenant_id,
@@ -229,6 +240,7 @@ class MySqlExecutionRepository:
                     engine_name,
                     session.runtime_session_ref or session.session_id,
                     session.harness_home_ref,
+                    session.workspace_ref,
                     session.status,
                     _json_dump(
                         {
@@ -241,6 +253,8 @@ class MySqlExecutionRepository:
                                 else None
                             ),
                             "runtime_options": session.runtime_options.to_mapping(include_none=True),
+                            "workspace_profile_id": session.workspace_profile_id,
+                            "workspace_profile_version": session.workspace_profile_version,
                         }
                     ),
                     session.deployment_id,
@@ -304,7 +318,7 @@ class MySqlExecutionRepository:
                 "SELECT session_id, platform_id, tenant_id, deployment_id, employee_id, employee_version, "
                 "execution_profile_id, execution_profile_version, model_route_id, trace_id, engine_session_id, "
                 "status, metadata_json, harness_home_ref, runtime_config_version, runtime_profile_source, "
-                "runtime_model_route_source, engine_name "
+                "runtime_model_route_source, engine_name, workspace_ref "
                 "FROM sessions WHERE platform_id=%s AND tenant_id=%s AND session_id=%s",
                 (identity.platform_id, identity.tenant_id, session_id),
             )
@@ -335,6 +349,17 @@ class MySqlExecutionRepository:
             runtime_profile_source=str(row[15]) if row[15] is not None else None,
             runtime_model_route_source=str(row[16]) if row[16] is not None else None,
             engine_name=str(row[17]) if row[17] is not None else "",
+            workspace_ref=str(row[18]) if row[18] is not None else None,
+            workspace_profile_id=(
+                str(metadata["workspace_profile_id"])
+                if isinstance(metadata, dict) and metadata.get("workspace_profile_id") is not None
+                else None
+            ),
+            workspace_profile_version=(
+                int(metadata["workspace_profile_version"])
+                if isinstance(metadata, dict) and metadata.get("workspace_profile_version") is not None
+                else None
+            ),
             model_route_snapshot=(
                 ModelRouteSnapshot.from_snapshot_dict(metadata["model_route_snapshot"])
                 if isinstance(metadata, dict)
@@ -578,6 +603,7 @@ class MySqlExecutionRepository:
                         conversation_id,
                     ),
                 )
+
                 cursor.execute(
                     "UPDATE sessions SET last_message_sequence=%s WHERE platform_id=%s "
                     "AND tenant_id=%s AND session_id=%s",
@@ -625,6 +651,39 @@ class MySqlExecutionRepository:
         if stored_message is None:
             raise RuntimeError("turn transaction did not return a stored message")
         return self.get_run(identity, existing_run_id), stored_message, created
+
+    def save_session_workspace_ref(
+        self, identity: IdentityContext, session_id: str, workspace_ref: str
+    ) -> None:
+        """将 RunSnapshot 对应的 opaque WorkspaceRef 固定到 Session，禁止保存宿主目录。"""
+
+        if not workspace_ref.startswith("workspace:") or "/" in workspace_ref or "\\" in workspace_ref:
+            raise ValueError("workspace_ref must be an opaque reference")
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "SELECT workspace_ref FROM sessions WHERE platform_id=%s AND tenant_id=%s "
+                "AND session_id=%s FOR UPDATE",
+                (identity.platform_id, identity.tenant_id, session_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise self._not_found("session")
+            current_ref = str(row[0]) if row[0] is not None else None
+            if current_ref is not None:
+                if current_ref != workspace_ref:
+                    raise DomainError(
+                        "WORKSPACE_POLICY_CONFLICT",
+                        "同一 Session 不能切换到另一个 Conversation 工作区",
+                    )
+                # 重试和同 Session 后续 Run 都复用固定工作区；MySQL 对未变化行返回 rowcount=0。
+                return
+            cursor.execute(
+                "UPDATE sessions SET workspace_ref=%s "
+                "WHERE platform_id=%s AND tenant_id=%s AND session_id=%s",
+                (workspace_ref, identity.platform_id, identity.tenant_id, session_id),
+            )
+            if cursor.rowcount != 1:
+                raise self._not_found("session")
 
     def submit_worker_run(
         self,
@@ -2021,6 +2080,16 @@ class MySqlExecutionRepository:
                 for item in snapshot_data.get("skill_file_packages", [])
                 if isinstance(item, dict)
             ),
+            conversation_id=(str(snapshot_data["conversation_id"]) if snapshot_data.get("conversation_id") else None),
+            workspace_id=(str(snapshot_data["workspace_id"]) if snapshot_data.get("workspace_id") else None),
+            workspace_profile_id=(str(snapshot_data["workspace_profile_id"]) if snapshot_data.get("workspace_profile_id") else None),
+            workspace_profile_version=(int(snapshot_data["workspace_profile_version"]) if snapshot_data.get("workspace_profile_version") is not None else None),
+            workspace_operations=tuple(str(value) for value in snapshot_data.get("workspace_operations", [])),
+            workspace_allowed_extensions=tuple(str(value) for value in snapshot_data.get("workspace_allowed_extensions", [])),
+            workspace_max_file_bytes=(int(snapshot_data["workspace_max_file_bytes"]) if snapshot_data.get("workspace_max_file_bytes") is not None else None),
+            workspace_max_files=(int(snapshot_data["workspace_max_files"]) if snapshot_data.get("workspace_max_files") is not None else None),
+            workspace_max_total_bytes=(int(snapshot_data["workspace_max_total_bytes"]) if snapshot_data.get("workspace_max_total_bytes") is not None else None),
+            workspace_delete_recovery_days=(int(snapshot_data["workspace_delete_recovery_days"]) if snapshot_data.get("workspace_delete_recovery_days") is not None else None),
         )
         context_value = _json_load(row[9]) if row[9] is not None else None
         context_snapshot = self._load_context(context_value) if context_value is not None else None

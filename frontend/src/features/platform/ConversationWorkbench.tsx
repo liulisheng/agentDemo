@@ -1,4 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { Modal } from 'antd'
 
 export type WorkbenchRunStatus =
   | 'QUEUED'
@@ -72,6 +73,9 @@ export interface WorkbenchSnapshot {
   modelRouteAlias?: string
   modelName?: string
   runtimeConfigVersion?: number | null
+  workspaceProfileId?: string
+  workspaceProfileVersion?: number
+  workspaceFileOperations?: string[]
   runtimeProfileSource?: string | null
   runtimeModelRouteSource?: string | null
   runtimeOptions?: {
@@ -130,6 +134,28 @@ export interface ConversationWorkbenchProps {
   onContinueAsTeam?: () => void | Promise<unknown>
   onApprove?: (previewSha256: string) => void
   onReject?: () => void
+  workspaceFiles?: Array<{ file_id: string; filename: string; relative_path: string; mime_type?: string; size_bytes: number; state: string; artifact_id?: string | null; source_run_id?: string | null }>
+  workspaceEnabled?: boolean
+  workspaceLoading?: boolean
+  workspaceError?: string | null
+  artifacts?: Array<{ artifact_id: string; filename: string; size_bytes: number; status: string; created_at: string; run_id?: string | null }>
+  artifactsLoading?: boolean
+  artifactsError?: string | null
+  artifactPreview?: { artifact_id: string; filename: string; content: string } | null
+  onRetryWorkspace?: () => void
+  onPreviewArtifact?: (artifactId: string) => void
+  onDownloadArtifact?: (artifactId: string, filename: string) => void
+  workspaceCanRestore?: boolean
+  onRestoreWorkspaceFile?: (relativePath: string) => void
+  hasMoreArtifacts?: boolean
+  artifactsLoadingMore?: boolean
+  onLoadMoreArtifacts?: () => void
+  artifactPreviewLoading?: boolean
+  artifactPreviewError?: string | null
+  artifactPreviewOpen?: boolean
+  currentRunId?: string | null
+  onCloseArtifactPreview?: () => void
+  onRetryArtifactPreview?: () => void
 }
 
 const statusLabels: Record<WorkbenchRunStatus, string> = {
@@ -183,6 +209,34 @@ function StatusPill({ status }: { status?: WorkbenchRunStatus }) {
   )
 }
 
+function renderAssistantText(
+  text: string,
+  artifacts: Array<{ artifact_id: string; filename: string; status: string }>,
+  onDownloadArtifact?: (artifactId: string, filename: string) => void,
+): ReactNode {
+  const markdownLink = /\[([^\]]+)\]\(([^)]+)\)/g
+  const parts: ReactNode[] = []
+  let lastIndex = 0
+  for (const match of text.matchAll(markdownLink)) {
+    const index = match.index ?? 0
+    if (index > lastIndex) parts.push(text.slice(lastIndex, index))
+    const linkLabel = match[1].trim()
+    const targetFilename = match[2].split(/[?#]/, 1)[0].split('/').pop() ?? ''
+    const namedDownload = linkLabel.replace(/^下载[：:]\s*/, '').trim()
+    const filename = (namedDownload.includes('.') ? namedDownload : targetFilename).trim()
+    const artifact = artifacts.find((item) => item.filename === filename && item.status === 'READY')
+    const waitingArtifact = artifacts.find((item) => item.filename === filename)
+    parts.push(artifact && onDownloadArtifact
+      ? <button key={`${artifact.artifact_id}-${index}`} type="button" className="workbench-inline-download" onClick={() => onDownloadArtifact(artifact.artifact_id, artifact.filename)}>下载：{filename}</button>
+      : waitingArtifact
+        ? <span key={`unavailable-${index}`} className="workbench-inline-download-unavailable">{linkLabel}（文件尚未就绪或不可用）</span>
+        : <span key={`plain-${index}`}>{linkLabel}</span>)
+    lastIndex = index + match[0].length
+  }
+  if (lastIndex < text.length || parts.length === 0) parts.push(text.slice(lastIndex))
+  return parts
+}
+
 export function ConversationWorkbench({
   employeeName = '选择一名员工',
   employeeOptions = [],
@@ -220,6 +274,13 @@ export function ConversationWorkbench({
   onContinueAsTeam,
   onApprove,
   onReject,
+  workspaceFiles = [], workspaceEnabled = false, workspaceLoading = false, workspaceError = null,
+  artifacts = [], artifactsLoading = false, artifactsError = null, artifactPreview = null,
+  onRetryWorkspace, onPreviewArtifact, onDownloadArtifact,
+  workspaceCanRestore = false, onRestoreWorkspaceFile,
+  hasMoreArtifacts = false, artifactsLoadingMore = false, onLoadMoreArtifacts,
+  artifactPreviewLoading = false, artifactPreviewError = null, onCloseArtifactPreview,
+  onRetryArtifactPreview, artifactPreviewOpen, currentRunId,
 }: ConversationWorkbenchProps) {
   const [searchText, setSearchText] = useState('')
   const [draft, setDraft] = useState('')
@@ -237,6 +298,26 @@ export function ConversationWorkbench({
   }, [conversations, searchText])
   const visibleTimeline = timeline.filter((event) => !event.internal)
   const internalTimeline = timeline.filter((event) => event.internal)
+  const internalTimelineGroups: Array<{ event: WorkbenchTimelineEvent; count: number }> = []
+  const internalGroupIndexes = new Map<string, number>()
+  for (const event of internalTimeline) {
+    const signature = JSON.stringify([event.label ?? '', event.status ?? '', event.text, event.detail ?? ''])
+    const existingIndex = internalGroupIndexes.get(signature)
+    if (existingIndex === undefined) {
+      internalGroupIndexes.set(signature, internalTimelineGroups.length)
+      internalTimelineGroups.push({ event, count: 1 })
+    } else {
+      internalTimelineGroups[existingIndex].count += 1
+    }
+  }
+  const latestAssistantEventId = [...visibleTimeline].reverse().find((event) => event.role === 'assistant')?.id
+  const currentRunArtifacts = artifacts.filter((artifact) => currentRunId && artifact.run_id === currentRunId)
+  const runIsActive = ['QUEUED', 'STARTING', 'RUNNING', 'CANCELLING'].includes(selectedConversation?.runStatus ?? '')
+  const hasActiveTool = visibleTimeline.some((event) => event.role === 'tool' && ['进行中', '排队中', '准备运行', '正在取消'].includes(event.status ?? ''))
+  const linkedArtifactIds = new Set(
+    workspaceFiles.map((file) => file.artifact_id).filter((artifactId): artifactId is string => Boolean(artifactId)),
+  )
+  const historicalArtifacts = artifacts.filter((artifact) => !linkedArtifactIds.has(artifact.artifact_id))
 
   const reasoningStatusLabel: Record<NonNullable<WorkbenchReasoningPayload>['status'], string> = {
     DISABLED: '未启用思考链',
@@ -264,6 +345,20 @@ export function ConversationWorkbench({
       // 同步失败也保留草稿；错误提示由调用方展示。
     }
   }
+
+  const previewOpen = artifactPreviewOpen ?? Boolean(artifactPreview || artifactPreviewLoading || artifactPreviewError)
+  useEffect(() => {
+    if (!previewOpen || !onCloseArtifactPreview) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onCloseArtifactPreview()
+    }
+    // Ant Design Modal 负责焦点圈定；这个捕获监听确保嵌入工作台和测试环境的 Escape 行为一致。
+    document.addEventListener('keydown', closeOnEscape, true)
+    return () => document.removeEventListener('keydown', closeOnEscape, true)
+  }, [onCloseArtifactPreview, previewOpen])
 
   return (
     <section className="employee-workbench" aria-label="员工运行工作台">
@@ -406,6 +501,12 @@ export function ConversationWorkbench({
                   </div>
                 ) : (
                   <>
+                  {runIsActive && !hasActiveTool && (
+                    <article className="workbench-progress-summary" role="status">
+                      <span className="workbench-progress-indicator" aria-hidden="true" />
+                      <div><strong>员工正在处理任务</strong><span>完成后会在这里显示结果和生成的文件。</span></div>
+                    </article>
+                  )}
                   {visibleTimeline.map((event) => (
                     <article
                       key={event.id}
@@ -422,8 +523,15 @@ export function ConversationWorkbench({
                             <time dateTime={event.createdAt}>{formatTime(event.createdAt)}</time>
                           )}
                         </div>
-                        <p>{event.text}</p>
-                        {event.status && <span className="workbench-event-status">{event.status}</span>}
+                        <p>{event.role === 'assistant' ? renderAssistantText(event.text, artifacts, onDownloadArtifact) : event.text}</p>
+                        {event.status && event.role !== 'tool' && <span className="workbench-event-status">{event.status}</span>}
+                        {event.status && event.role === 'tool' && <span className={`workbench-tool-status ${event.status === '成功' ? 'success' : event.status === '失败' ? 'failure' : ''}`}>{event.status}</span>}
+                        {event.role === 'assistant' && event.id === latestAssistantEventId && currentRunArtifacts.length > 0 && (
+                          <div className="workbench-run-artifacts" aria-label="本轮生成文件">
+                            <div className="workbench-run-artifacts-heading"><strong>本轮交付</strong><span>已完成 · {currentRunArtifacts.length} 个文件</span></div>
+                            <p>文件已登记在右侧“会话文件”清单；扫描状态和预览/下载操作在那里查看。</p>
+                          </div>
+                        )}
                         {event.role === 'run' && (event.label?.includes('思考') || event.detail?.includes('reasoning')) && (
                           <div className="workbench-reasoning-inline">
                             <button
@@ -479,23 +587,57 @@ export function ConversationWorkbench({
                   ))}
                   {internalTimeline.length > 0 && (
                     <details className="workbench-internal-details">
-                      <summary>执行详情（{internalTimeline.length} 条内部事件）</summary>
+                      <summary>查看运行日志（{internalTimeline.length} 条）</summary>
                       <p className="workbench-internal-intro">
-                        以下是会话、上下文和 Harness 引擎的内部步骤；重复状态不代表重复执行任务。
+                        这是本轮的系统运行记录，主要用于排查问题，正常使用无需查看。重复记录不代表员工重复执行任务；工具结果中的详细内容会脱敏显示。
                       </p>
                       <div className="workbench-internal-list">
-                        {internalTimeline.map((event) => (
+                        {internalTimelineGroups.map(({ event, count }) => (
                           <article
                             key={event.id}
                             className="workbench-internal-event"
                             data-event-status={event.status}
                           >
                             <div className="workbench-internal-meta">
-                              <strong>{event.label ?? '内部执行步骤'}</strong>
-                              {event.status && <span>{event.status}</span>}
+                              <strong>{event.label ?? '其他执行步骤'}{count > 1 && <small className="workbench-internal-repeat">重复 {count} 次</small>}</strong>
+                              {event.status
+                                ? <span className="workbench-internal-status">{event.status}</span>
+                                : <span className="workbench-internal-status workbench-internal-status-empty" aria-hidden="true" />}
+                              {event.createdAt
+                                ? <time dateTime={event.createdAt}>{formatTime(event.createdAt)}</time>
+                                : <span className="workbench-internal-time-empty" aria-hidden="true" />}
                             </div>
                             <p>{event.text}</p>
-                            {event.detail && <code>{event.detail}</code>}
+                            {event.detail && event.label === '其他执行步骤' && <code>原始事件：{event.detail}</code>}
+                            {(event.label?.includes('思考') || event.detail?.includes('reasoning')) && (
+                              <div className="workbench-reasoning-inline">
+                                <button
+                                  type="button"
+                                  className="workbench-reasoning-button"
+                                  onClick={() => {
+                                    if (reasoningOpenId === event.id) {
+                                      setReasoningOpenId(null)
+                                      onCloseReasoning?.()
+                                    } else {
+                                      setReasoningOpenId(event.id)
+                                      onOpenReasoning?.()
+                                    }
+                                  }}
+                                  disabled={reasoningLoading}
+                                >
+                                  {reasoningLoading ? '正在读取思考链…' : reasoningOpenId === event.id ? '收起思考链' : '查看思考链'}
+                                </button>
+                                {reasoningError && <div className="workbench-reasoning-error-row" role="alert"><span>思考链读取失败。</span><button type="button" className="workbench-reasoning-button" onClick={onRetryReasoning} disabled={!onRetryReasoning}>重试</button></div>}
+                                {reasoningOpenId === event.id && reasoning && <div className="workbench-reasoning-content">
+                                  <div className="workbench-reasoning-meta"><span>{reasoning.view} · {reasoningStatusLabel[reasoning.status]}</span>{reasoning.engine_name && <code>{reasoning.engine_name}</code>}</div>
+                                  {reasoningError && <p className="workbench-reasoning-error">{reasoningError}</p>}
+                                  {reasoning.content.length ? reasoning.content.map((segment) => <p key={`${segment.sequence}-${segment.event_type}`}><strong>{segment.sequence}.</strong> {segment.text}</p>) : <p className="workbench-reasoning-empty">{reasoningStatusLabel[reasoning.status]}</p>}
+                                  {canManageReasoning && onDeleteReasoning && ['AVAILABLE', 'TRUNCATED'].includes(reasoning.status) && (
+                                    confirmingReasoningDelete ? <div className="workbench-reasoning-confirm" role="alert"><span>删除后该 Run 的思考链无法恢复；消息和 Trace 会保留。</span><div><button type="button" className="workbench-reasoning-button" onClick={() => setConfirmingReasoningDelete(false)}>取消</button><button type="button" className="workbench-reasoning-delete" disabled={reasoningBusy} onClick={() => { void Promise.resolve(onDeleteReasoning()).then(() => setConfirmingReasoningDelete(false), () => setConfirmingReasoningDelete(false)) }}>{reasoningBusy ? '删除中…' : '确认删除思考链'}</button></div></div> : <button type="button" className="workbench-reasoning-delete" onClick={() => setConfirmingReasoningDelete(true)}>删除思考链</button>
+                                  )}
+                                </div>}
+                              </div>
+                            )}
                           </article>
                         ))}
                       </div>
@@ -537,7 +679,7 @@ export function ConversationWorkbench({
           )}
         </main>
 
-        <aside className="workbench-panel workbench-details-panel" aria-label="本次 Run 快照">
+        <aside className="workbench-panel workbench-details-panel" aria-label="Run 快照与会话文件">
           <div className="workbench-panel-heading workbench-details-heading">
             <div>
               <span className="workbench-section-kicker">执行上下文</span>
@@ -545,6 +687,48 @@ export function ConversationWorkbench({
             </div>
             <span className="workbench-lock-mark" aria-label="只读快照">只读</span>
           </div>
+
+          {selectedConversation && <section className="workbench-files" aria-label="会话文件">
+            <div className="workbench-files-heading"><div><span className="workbench-section-kicker">当前会话</span><h3>会话文件</h3></div><span>{workspaceFiles.length} 个工作区文件</span></div>
+            <p className="workbench-files-boundary">每个文件只列一次。工作区副本可由员工继续编辑；Artifact 是只读交付版本。</p>
+            {workspaceLoading && <div className="workbench-details-empty" role="status">正在读取会话文件…</div>}
+            {workspaceError && <div className="workbench-file-error" role="alert">{workspaceError}<button type="button" onClick={onRetryWorkspace}>重试</button></div>}
+            {!workspaceLoading && !workspaceError && !workspaceEnabled && workspaceFiles.length === 0 && historicalArtifacts.length === 0 && <div className="workbench-details-empty">此员工尚未启用会话文件工作区。</div>}
+            {!workspaceLoading && !workspaceError && workspaceEnabled && workspaceFiles.length === 0 && historicalArtifacts.length === 0 && !artifactsLoading && !artifactsError && <div className="workbench-details-empty">当前会话还没有文件。提交任务后，员工生成的文件会显示在这里。</div>}
+            <div className="workbench-file-list" aria-label="会话文件列表">{workspaceFiles.map((file) => {
+              const artifact = artifacts.find((item) => item.artifact_id === file.artifact_id)
+              const extension = file.filename.includes('.') ? file.filename.split('.').pop()?.toUpperCase() ?? 'FILE' : 'FILE'
+              const workspaceState = file.state === 'TOMBSTONED'
+                ? '已删除，可在恢复期内恢复'
+                : file.state === 'GC_PENDING' || file.state === 'DELETED'
+                  ? '已超过恢复期'
+                  : `${file.source_run_id ? `Run ${file.source_run_id.slice(0, 8)}` : (file.mime_type ?? '工作区文件')} · ${(file.size_bytes / 1024).toFixed(1)} KB`
+              return <article key={file.file_id}>
+                <span className="workbench-file-type" aria-hidden="true">{extension.slice(0, 5)}</span>
+                <div className="workbench-file-summary">
+                  <strong title={file.relative_path}>{file.filename}</strong>
+                  <small>{workspaceState}</small>
+                  {artifact && <small>{artifact.status === 'READY' ? 'Artifact · 扫描通过' : artifact.status === 'SCANNING' ? 'Artifact · 安全扫描中' : `Artifact · ${artifact.status === 'FAILED' ? '扫描失败' : artifact.status}`}</small>}
+                  {file.artifact_id && !artifact && <small>Artifact 版本状态读取中</small>}
+                </div>
+                {file.state === 'TOMBSTONED' && workspaceCanRestore && <button type="button" onClick={() => onRestoreWorkspaceFile?.(file.relative_path)}>请员工恢复</button>}
+                {artifact?.status === 'SCANNING' && <span className="workbench-artifact-state">扫描中</span>}
+                {artifact?.status === 'READY' && <><button type="button" onClick={() => onPreviewArtifact?.(artifact.artifact_id)}>预览</button><button type="button" onClick={() => onDownloadArtifact?.(artifact.artifact_id, file.filename)}>下载</button></>}
+                {file.state === 'ACTIVE' && !file.artifact_id && <span className="workbench-artifact-state">等待收集</span>}
+              </article>
+            })}</div>
+            {artifactsLoading && <div className="workbench-details-empty" role="status">正在读取交付版本…</div>}
+            {artifactsError && <div className="workbench-file-error" role="alert">{artifactsError}<button type="button" onClick={onRetryWorkspace}>重试</button></div>}
+            {historicalArtifacts.length > 0 && <details className="workbench-artifact-history">
+              <summary>历史交付版本（{historicalArtifacts.length}）</summary>
+              <div className="workbench-file-list" aria-label="历史交付版本列表">{historicalArtifacts.map((artifact) => <article key={artifact.artifact_id}>
+                <div className="workbench-file-summary"><strong title={artifact.filename}>{artifact.filename}</strong><small>{artifact.run_id ? `Run ${artifact.run_id.slice(0, 8)}` : '会话交付版本'} · {artifact.status === 'READY' ? '扫描通过' : artifact.status === 'FAILED' ? '扫描失败' : artifact.status === 'SCANNING' ? '安全扫描中' : artifact.status}</small></div>
+                <span className={`workbench-artifact-state ${artifact.status.toLowerCase()}`}>{artifact.status === 'READY' ? '可用' : artifact.status === 'FAILED' ? '失败' : '处理中'}</span>
+                {artifact.status === 'READY' && <><button type="button" onClick={() => onPreviewArtifact?.(artifact.artifact_id)}>预览</button><button type="button" onClick={() => onDownloadArtifact?.(artifact.artifact_id, artifact.filename)}>下载</button></>}
+              </article>)}</div>
+            </details>}
+            {hasMoreArtifacts && <button type="button" className="workbench-files-more" onClick={onLoadMoreArtifacts} disabled={artifactsLoadingMore}>{artifactsLoadingMore ? '正在加载…' : '加载更多版本'}</button>}
+          </section>}
           {snapshot ? (
             <div className="workbench-snapshot">
               <div className="workbench-snapshot-employee">
@@ -570,6 +754,11 @@ export function ConversationWorkbench({
                 <strong>{strategyLabel(snapshot)}</strong>
                 <small>推理预算：{snapshot.runtimeOptions?.reasoning_budget_tokens ? `${snapshot.runtimeOptions.reasoning_budget_tokens.toLocaleString()} token` : '自动'} · 最大工具步骤：{snapshot.runtimeOptions?.max_tool_steps ?? 20}</small>
               </div>
+              {snapshot.workspaceProfileId && <div className="workbench-snapshot-row">
+                <span>会话文件策略</span>
+                <strong>{snapshot.workspaceProfileId} · v{snapshot.workspaceProfileVersion ?? 1}</strong>
+                <small>本 Run 权限：{(snapshot.workspaceFileOperations ?? []).map((operation) => ({ read: '读取', create: '创建', edit: '编辑', delete: '删除' })[operation] ?? operation).join(' / ') || '无'}</small>
+              </div>}
               {reasoning && (
                 <div className="workbench-snapshot-row workbench-snapshot-reasoning">
                   <span>思考链</span>
@@ -598,6 +787,10 @@ export function ConversationWorkbench({
               以团队协作继续
             </button>
           )}
+
+
+
+
 
           {approval && selectedConversation?.runStatus === 'AWAITING_APPROVAL' && (
             <section className="workbench-approval" aria-labelledby="workbench-approval-title">
@@ -635,6 +828,26 @@ export function ConversationWorkbench({
           )}
         </aside>
       </div>
+      <Modal
+        className="workbench-artifact-preview-modal"
+        open={previewOpen}
+        title={artifactPreview?.filename ?? 'Artifact 预览'}
+        width={960}
+        centered
+        destroyOnHidden
+        keyboard
+        onCancel={onCloseArtifactPreview}
+        footer={(
+          <div className="workbench-preview-footer">
+            {artifactPreview && <button type="button" onClick={() => onDownloadArtifact?.(artifactPreview.artifact_id, artifactPreview.filename)}>下载</button>}
+            <button type="button" onClick={onCloseArtifactPreview}>关闭</button>
+          </div>
+        )}
+      >
+        {artifactPreviewLoading && <div className="workbench-details-empty" role="status">正在读取只读预览…</div>}
+        {artifactPreviewError && <div className="workbench-file-error" role="alert">{artifactPreviewError}<button type="button" onClick={onRetryArtifactPreview}>重试</button></div>}
+        {artifactPreview && <pre className="workbench-preview-content">{artifactPreview.content}</pre>}
+      </Modal>
     </section>
   )
 }

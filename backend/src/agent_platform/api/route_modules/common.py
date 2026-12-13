@@ -28,6 +28,7 @@ from agent_platform.api.dependencies import (
     team_turn_service,
     tool_approval_service,
     worker_pool_registry,
+    conversation_workspace_service,
 )
 from agent_platform.api.schemas import TenantAwareRequest
 from agent_platform.application.artifacts import ArtifactService
@@ -48,6 +49,7 @@ from agent_platform.application.team_task_execution import TeamTaskExecutionServ
 from agent_platform.application.team_turns import TeamTurnService
 from agent_platform.application.teams import TeamService
 from agent_platform.application.tool_approval import ToolApprovalService
+from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
 from agent_platform.application.worker_pools import WorkerPoolRegistry
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.identity import IdentityContext
@@ -78,6 +80,7 @@ RuntimeDefaults = Annotated[RuntimeDefaultsService, Depends(runtime_defaults_ser
 ResourceCenter = Annotated[ResourceCenterService, Depends(resource_center_service)]
 SkillFiles = Annotated[SkillFilePackageService, Depends(skill_file_package_service)]
 ToolApprovals = Annotated[ToolApprovalService, Depends(tool_approval_service)]
+ConversationWorkspaces = Annotated[ConversationWorkspaceService, Depends(conversation_workspace_service)]
 
 
 def _check_tenant(identity: IdentityContext, request: TenantAwareRequest) -> None:

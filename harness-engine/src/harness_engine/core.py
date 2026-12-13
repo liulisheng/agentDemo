@@ -191,7 +191,7 @@ class EmployeeContext:
 
 @dataclass(frozen=True, slots=True)
 class EngineToolDefinition:
-    """模型可见工具的 JSON Schema；写工具不能进入 EngineRequest。"""
+    """模型可见工具 JSON Schema；WORKSPACE 仅用于固定根目录内的受控文件操作。"""
 
     name: str
     description: str
@@ -209,8 +209,8 @@ class EngineToolDefinition:
         if not isinstance(self.input_schema, Mapping):
             raise TypeError("tool input_schema must be an object")
         risk_level = self.risk_level.upper().strip()
-        if risk_level not in {"READ", "PREVIEW"}:
-            raise ValueError("risk_level must be READ or PREVIEW")
+        if risk_level not in {"READ", "PREVIEW", "WORKSPACE"}:
+            raise ValueError("risk_level must be READ, PREVIEW, or WORKSPACE")
         if (self.tool_id is None) != (self.tool_version is None):
             raise ValueError("Tool id and version must be provided together")
         if self.tool_id is not None and (

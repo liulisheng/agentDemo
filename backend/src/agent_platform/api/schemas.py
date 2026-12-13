@@ -306,6 +306,17 @@ class DeploymentRuntimeConfigRequest(TenantAwareRequest):
     runtime_options: dict[str, object] = Field(default_factory=dict)
 
 
+class DeploymentWorkspaceProfileRequest(TenantAwareRequest):
+    """租户管理员为员工 Deployment 创建不可变的会话文件策略版本。"""
+    files: bool = True
+    file_operations: list[str] = Field(default_factory=lambda: ["read", "create", "edit"])
+    allowed_extensions: list[str] = Field(default_factory=lambda: [".txt", ".md", ".csv", ".json"])
+    max_file_bytes: int = Field(default=10485760, ge=1, le=104857600)
+    max_files: int = Field(default=100, ge=1, le=10000)
+    max_total_bytes: int = Field(default=104857600, ge=1, le=1073741824)
+    delete_recovery_days: int = Field(default=7, ge=1, le=30)
+
+
 class HubPackageCreateRequest(TenantAwareRequest):
     resource_type: HubResourceType
     source_resource_id: str

@@ -540,17 +540,32 @@ def list_orchestration_artifacts(orchestration_id: str, identity: Identity, serv
 
 
 @router.get("/artifacts/{artifact_id}")
-def get_artifact(artifact_id: str, identity: Identity, artifacts: Artifacts) -> dict[str, object]:
-    return _artifact_response(artifacts.get_artifact(identity, artifact_id))
+def get_artifact(
+    artifact_id: str, identity: Identity, artifacts: Artifacts, conversations: Conversations
+) -> dict[str, object]:
+    artifact = artifacts.get_artifact(identity, artifact_id)
+    conversations.get_conversation(identity, artifact.conversation_id)
+    if artifact.visibility.value == "INTERNAL":
+        from agent_platform.domain.common import DomainError
+
+        raise DomainError("AUTHORIZATION_DENIED", "当前身份不能读取该产出物")
+    return _artifact_response(artifact)
 
 
 @router.post("/artifacts/{artifact_id}/download-url")
-def create_artifact_download_url(artifact_id: str, identity: Identity, artifacts: Artifacts) -> dict[str, object]:
+def create_artifact_download_url(
+    artifact_id: str, identity: Identity, artifacts: Artifacts, conversations: Conversations
+) -> dict[str, object]:
     value = artifacts.get_artifact(identity, artifact_id)
+    conversations.get_conversation(identity, value.conversation_id)
     if value.visibility.value == "INTERNAL":
         from agent_platform.domain.common import DomainError
 
         raise DomainError("AUTHORIZATION_DENIED", "当前身份不能下载该产出物")
+    if value.status.value not in {"READY", "DELIVERED"}:
+        from agent_platform.domain.common import DomainError
+
+        raise DomainError("ARTIFACT_NOT_READY", "产出物尚未通过扫描，当前不可下载")
     return {
         "artifact_id": artifact_id,
         "download_url": f"/api/v1/artifacts/{quote(artifact_id, safe='')}/download",
@@ -560,14 +575,20 @@ def create_artifact_download_url(artifact_id: str, identity: Identity, artifacts
 
 
 @router.get("/artifacts/{artifact_id}/preview")
-def preview_artifact(artifact_id: str, identity: Identity, service: ArtifactServices) -> dict[str, object]:
+def preview_artifact(
+    artifact_id: str, identity: Identity, service: ArtifactServices, conversations: Conversations
+) -> dict[str, object]:
     artifact = service.repository.get_artifact(identity, artifact_id)
+    conversations.get_conversation(identity, artifact.conversation_id)
     return {"artifact_id": artifact_id, "filename": artifact.filename, "content": service.read_preview(identity, artifact_id)}
 
 
 @router.get("/artifacts/{artifact_id}/download")
-def download_artifact(artifact_id: str, identity: Identity, service: ArtifactServices) -> Response:
+def download_artifact(
+    artifact_id: str, identity: Identity, service: ArtifactServices, conversations: Conversations
+) -> Response:
     artifact = service.repository.get_artifact(identity, artifact_id)
+    conversations.get_conversation(identity, artifact.conversation_id)
     if artifact.visibility.value == "INTERNAL":
         from agent_platform.domain.common import DomainError
 

@@ -1,11 +1,18 @@
 import hashlib
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
 from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
 from agent_platform.adapters.runtime.harness import HarnessRuntimeAdapter
+from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
+from agent_platform.api.app import _build_runtime_adapter
 from agent_platform.domain.deployment_runtime import RuntimeOptions
 from agent_platform.domain.execution import RuntimeStatus
+from agent_platform.domain.workspaces import ConversationWorkspace
 from agent_platform.ports.runtime import (
     RuntimeEmployeeContext,
     RuntimeRequest,
@@ -170,6 +177,96 @@ def test_runtime_request_rejects_a_raw_harness_home_path() -> None:
             allowed_tools=(),
             harness_home_ref="/var/lib/agent-platform/harness-sessions/tenant-a",
         )
+
+
+def test_harness_adapter_injects_only_fixed_workspace_operations() -> None:
+    context = RuntimeEmployeeContext(
+        employee_id="employee-1", employee_version=1, system_prompt="按请求操作当前会话文件",
+        skill_instructions=(),
+    )
+    adapter = HarnessRuntimeAdapter(lambda _request, _runtime: object(), engine_name="deepseek")
+    request = RuntimeRequest(
+        run_id="run-workspace",
+        session_ref="session-workspace",
+        workspace_ref="workspace-opaque-id",
+        prompt="创建一个文件",
+        skill_instructions=(),
+        allowed_tools=(),
+        employee_context=context,
+        workspace_operations=("read", "create", "edit"),
+        workspace_allowed_extensions=(".txt", ".md"),
+    )
+    engine_request = adapter._engine_request(request, "session-workspace")
+    assert [tool.name for tool in engine_request.tool_definitions] == [
+        "workspace_read", "workspace_create", "workspace_edit"
+    ]
+    assert all(tool.risk_level == "WORKSPACE" for tool in engine_request.tool_definitions)
+    assert all(tool.tool_id is None for tool in engine_request.tool_definitions)
+
+
+def test_deepseek_runtime_receives_only_the_authorized_persistent_workspace_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    class FakeSession:
+        def __init__(self, owner, session_id):
+            self.owner = owner
+            self.session_id = session_id
+
+        def run(self, prompt):
+            return self.owner.run(prompt, session_id=self.session_id)
+
+    class FakeHarness:
+        instances: ClassVar[list[object]] = []
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.patch_texts = [Path(path).read_text(encoding="utf-8") for path in kwargs.get("patches", ())]
+            self.__class__.instances.append(self)
+
+        def start_session(self, session_id):
+            return FakeSession(self, session_id)
+
+        def run(self, prompt, *, session_id=None):
+            return SimpleNamespace(final_response="完成", finish_reason="completed")
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "deepseek_harness", SimpleNamespace(DeepSeekHarness=FakeHarness))
+    provider = LocalWorkspaceProvider(tmp_path / "data" / "workspaces")
+    workspace = ConversationWorkspace.new(
+        platform_id="platform-a", tenant_id="tenant-a", conversation_id="conversation-a",
+        profile_id="profile-a", profile_version=1, mode="persistent", retention_policy="conversation",
+        storage_ref="workspace:pending", quota_bytes=1024, quota_files=10,
+    )
+    storage_ref = provider.create(workspace)
+    from dataclasses import replace
+    workspace = replace(workspace, storage_ref=storage_ref)
+    request = RuntimeRequest(
+        run_id="run-workspace-runtime", session_ref=None,
+        harness_home_ref="harness-session:" + "d" * 64,
+        workspace_ref=workspace.workspace_id, workspace_fencing_token=1,
+        prompt="创建会话说明文件",
+        skill_instructions=(), allowed_tools=(),
+        employee_context=RuntimeEmployeeContext(
+            employee_id="employee-a", employee_version=1, system_prompt="只在本会话工作区操作文件",
+        ),
+        workspace_operations=("read", "create", "edit"),
+        workspace_allowed_extensions=(".txt",),
+        workspace_max_file_bytes=1024,
+        metadata={"platform_id": "platform-a", "tenant_id": "tenant-a"},
+    )
+    runtime = _build_runtime_adapter("deepseek", tmp_path / "harness", provider)
+    result = runtime.run(request)
+
+    assert result.status is RuntimeStatus.SUCCEEDED
+    harness = FakeHarness.instances[-1]
+    assert harness.kwargs["env"]["AGENT_PLATFORM_WORKSPACE_ROOT"] == str(provider.root_for(workspace))
+    assert harness.kwargs["env"]["AGENT_PLATFORM_WORKSPACE_ID"] == workspace.workspace_id
+    assert harness.kwargs["env"]["AGENT_PLATFORM_WORKSPACE_FENCING_TOKEN"] == "1"
+    patch_text = "\n".join(harness.patch_texts)
+    assert "workspace_read" in patch_text and "workspace_create" in patch_text
+    assert str(provider.root_for(workspace)) not in patch_text
 
 
 def test_harness_runtime_reports_cancellation_only_when_engine_can_cancel() -> None:

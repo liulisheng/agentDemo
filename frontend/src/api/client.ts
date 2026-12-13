@@ -369,6 +369,59 @@ export interface DeploymentRuntimeConfigRecord {
   revision: DeploymentRuntimeConfigRevision | null
 }
 
+export interface ConversationWorkspaceSummary {
+  conversation_id: string
+  enabled: boolean
+  workspace_id?: string
+  workspace_profile_id?: string
+  workspace_profile_version?: number
+  status?: string
+  quota_bytes?: number
+  used_bytes?: number
+  quota_files?: number
+  file_operations?: string[]
+  items?: WorkspaceFileSummary[]
+}
+
+export interface WorkspaceFileSummary {
+  file_id: string
+  relative_path: string
+  filename: string
+  mime_type: string
+  size_bytes: number
+  content_sha256: string
+  artifact_id?: string | null
+  source_run_id?: string | null
+  state: 'ACTIVE' | 'DELETED' | string
+  deleted_at?: string | null
+  delete_expires_at?: string | null
+}
+
+export interface ConversationArtifactSummary {
+  artifact_id: string
+  filename: string
+  mime_type: string
+  size_bytes: number
+  content_sha256: string
+  run_id: string | null
+  status: 'SCANNING' | 'READY' | 'FAILED' | string
+  visibility: string
+  created_at: string
+}
+
+export interface WorkspaceProfilePolicy {
+  workspace_profile_id: string
+  version: number
+  mode: string
+  files: boolean
+  file_operations: string[]
+  allowed_extensions: string[]
+  max_file_bytes: number
+  max_files: number
+  max_total_bytes: number
+  delete_recovery_days: number
+}
+
 export interface AuditEvent {
   event_id: string
   actor_type: string
@@ -1132,6 +1185,8 @@ export async function saveDeploymentRuntimeConfig(
     execution_profile_id?: string | null
     execution_profile_version?: number | null
     model_route_id?: string | null
+    workspace_profile_id?: string | null
+    workspace_profile_version?: number | null
     runtime_options?: RuntimeOptions
   },
   fakeUser = DEFAULT_FAKE_USER,
@@ -1141,6 +1196,55 @@ export async function saveDeploymentRuntimeConfig(
     fakeUser,
     { method: 'PUT', body: jsonBody(input) },
   )
+}
+
+export async function createDeploymentWorkspaceProfile(
+  deploymentId: string,
+  input: {
+    files: boolean
+    file_operations: string[]
+    allowed_extensions: string[]
+    max_file_bytes: number
+    max_files: number
+    max_total_bytes: number
+    delete_recovery_days: number
+  },
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<{ workspace_profile_id: string; workspace_profile_version: number; deployment_id: string }> {
+  return request(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/workspace-profile`, fakeUser, {
+    method: 'POST', body: jsonBody(input),
+  })
+}
+
+export async function getWorkspaceProfileVersion(
+  profileId: string,
+  version: number,
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<WorkspaceProfilePolicy> {
+  return request(`/api/v1/workspace-profiles/${encodeURIComponent(profileId)}/versions/${version}`, fakeUser)
+}
+
+export async function getConversationWorkspace(
+  conversationId: string,
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<ConversationWorkspaceSummary> {
+  return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/workspace`, fakeUser)
+}
+
+export async function listConversationWorkspaceFiles(
+  conversationId: string,
+  includeDeleted = false,
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<{ conversation_id: string; workspace_status: string; items: WorkspaceFileSummary[] }> {
+  return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/workspace/files${includeDeleted ? '?include_deleted=true' : ''}`, fakeUser)
+}
+
+export async function listConversationArtifacts(
+  conversationId: string,
+  query: { cursor?: string | null; limit?: number } = {},
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<Page<ConversationArtifactSummary>> {
+  return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/artifacts${queryString(query)}`, fakeUser)
 }
 
 export async function createDeployment(
@@ -1568,6 +1672,9 @@ export interface RunDetails {
     model_route_id?: string | null
     model_alias?: string | null
     runtime_config_version?: number | null
+    workspace_profile_id?: string | null
+    workspace_profile_version?: number | null
+    workspace_file_operations?: string[]
     runtime_profile_source?: string | null
     runtime_model_route_source?: string | null
     runtime_options?: RuntimeOptions

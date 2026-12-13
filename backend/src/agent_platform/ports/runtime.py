@@ -160,6 +160,7 @@ class RuntimeRequest:
     skill_instructions: Sequence[str]
     allowed_tools: Sequence[str]
     workspace_ref: str | None = None
+    workspace_fencing_token: int | None = None
     thread_ref: str | None = None
     metadata: Mapping[str, str] = field(default_factory=dict)
     system_prompt: str = ""
@@ -171,6 +172,12 @@ class RuntimeRequest:
     model_route_snapshot: ModelRouteSnapshot | None = None
     max_tokens: int | None = None
     runtime_options: RuntimeOptions | None = None
+    workspace_operations: Sequence[str] = ()
+    workspace_allowed_extensions: Sequence[str] = ()
+    workspace_max_file_bytes: int | None = None
+    workspace_max_files: int | None = None
+    workspace_max_total_bytes: int | None = None
+    workspace_delete_recovery_days: int | None = None
 
     def __post_init__(self) -> None:
         for field_name in ("run_id", "prompt"):
@@ -178,6 +185,21 @@ class RuntimeRequest:
                 raise ValueError(f"{field_name} must not be blank")
         definitions = tuple(self.tool_definitions)
         mcp_servers = tuple(self.mcp_servers)
+        workspace_operations = tuple(dict.fromkeys(str(value).strip().lower() for value in self.workspace_operations))
+        if any(value not in {"read", "create", "edit", "delete"} for value in workspace_operations):
+            raise ValueError("workspace_operations contain an unsupported capability")
+        if workspace_operations and self.workspace_ref is None:
+            raise ValueError("workspace operations require an opaque workspace_ref")
+        if self.workspace_fencing_token is not None and self.workspace_fencing_token < 1:
+            raise ValueError("workspace_fencing_token must be positive")
+        if self.workspace_max_file_bytes is not None and self.workspace_max_file_bytes < 1:
+            raise ValueError("workspace_max_file_bytes must be positive")
+        if self.workspace_max_files is not None and self.workspace_max_files < 1:
+            raise ValueError("workspace_max_files must be positive")
+        if self.workspace_max_total_bytes is not None and self.workspace_max_total_bytes < 1:
+            raise ValueError("workspace_max_total_bytes must be positive")
+        if self.workspace_delete_recovery_days is not None and not 1 <= self.workspace_delete_recovery_days <= 30:
+            raise ValueError("workspace_delete_recovery_days must be between 1 and 30")
         if any(not isinstance(item, RuntimeToolDefinition) for item in definitions):
             raise TypeError("tool_definitions must contain RuntimeToolDefinition values")
         if len({item.name for item in definitions}) != len(definitions):
@@ -215,6 +237,8 @@ class RuntimeRequest:
             raise ValueError("MCP Profile references must be unique within a Run")
         object.__setattr__(self, "tool_definitions", definitions)
         object.__setattr__(self, "mcp_servers", mcp_servers)
+        object.__setattr__(self, "workspace_operations", workspace_operations)
+        object.__setattr__(self, "workspace_allowed_extensions", tuple(self.workspace_allowed_extensions))
 
 
 @dataclass(frozen=True, slots=True)

@@ -292,6 +292,37 @@ class HarnessRuntimeAdapter:
             )
             for item in request.tool_definitions
         )
+        if request.workspace_ref is not None:
+            from harness_engine.workspace_tools import (
+                workspace_create_tool_definition,
+                workspace_delete_tool_definition,
+                workspace_edit_tool_definition,
+                workspace_read_tool_definition,
+                workspace_restore_tool_definition,
+            )
+
+            workspace_factories = {
+                "read": (workspace_read_tool_definition,),
+                "create": (workspace_create_tool_definition,),
+                "edit": (workspace_edit_tool_definition,),
+                "delete": (workspace_delete_tool_definition, workspace_restore_tool_definition),
+            }
+            internal_definitions = tuple(
+                factory() for operation in request.workspace_operations
+                for factory in workspace_factories[operation]
+            )
+            workspace_names = tuple(item.name for item in internal_definitions)
+            if set(workspace_names).intersection(item.name for item in tool_definitions):
+                raise ValueError("workspace tools conflict with employee ToolVersion names")
+            tool_definitions = (*tool_definitions, *(
+                EngineToolDefinition(
+                    name=item.name,
+                    description=item.description,
+                    input_schema=item.input_schema,
+                    risk_level="WORKSPACE",
+                )
+                for item in internal_definitions
+            ))
         model_config = None
         if request.model_route_snapshot is not None:
             snapshot = request.model_route_snapshot

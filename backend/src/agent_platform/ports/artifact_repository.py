@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol
 
 from agent_platform.domain.artifacts import ArtifactDelivery, ExecutionArtifact
@@ -16,6 +17,15 @@ class ArtifactRepository(Protocol):
     def get_artifact(self, identity: IdentityContext, artifact_id: str) -> ExecutionArtifact: ...
 
     def list_artifacts(self, identity: IdentityContext, orchestration_id: str) -> tuple[ExecutionArtifact, ...]: ...
+
+    def list_conversation_artifacts(
+        self,
+        identity: IdentityContext,
+        conversation_id: str,
+        *,
+        cursor: tuple[datetime, str] | None = None,
+        limit: int = 50,
+    ) -> tuple[ExecutionArtifact, ...]: ...
 
     def save_delivery(self, identity: IdentityContext, value: ArtifactDelivery) -> None: ...
 

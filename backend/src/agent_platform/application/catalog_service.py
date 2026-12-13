@@ -725,6 +725,11 @@ class InMemoryCatalogRepository:
     def get_workspace_profile(self, identity: IdentityContext, profile_id: str, *, version: int = 1) -> WorkspaceProfile:
         return self._get(self.workspace_profiles, (*_key(identity, profile_id), version), "workspace_profile")
 
+    def latest_workspace_profile_version(self, identity: IdentityContext, profile_id: str) -> int:
+        prefix = (*_key(identity, profile_id),)
+        versions = [key[3] for key in self.workspace_profiles if key[:3] == prefix]
+        return max(versions, default=0)
+
     def save_sandbox_profile(self, identity: IdentityContext, value: SandboxProfile, *, version: int = 1) -> None:
         self.sandbox_profiles[(*_key(identity, value.profile_id), version)] = value
 
@@ -1518,10 +1523,10 @@ class CatalogService:
         approval_policy: str = "none",
     ) -> ExecutionProfile:
         self._require_employee_admin(identity)
-        if workspace_profile_id is not None or sandbox_profile_id is not None or approval_policy != "none":
+        if sandbox_profile_id is not None or approval_policy != "none":
             raise DomainError(
                 "ENGINE_CAPABILITY_UNSUPPORTED",
-                "当前 Worker 尚未应用 Profile 的 Workspace/Sandbox/附加审批策略",
+                "当前 Worker 尚未应用 Profile 的 Sandbox/附加审批策略",
             )
         dependencies = []
         if model_route_id is not None:

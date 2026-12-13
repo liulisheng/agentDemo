@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 import type { ComponentType } from 'react'
@@ -67,6 +67,18 @@ type WorkbenchProps = {
   onSubmit?: (text: string) => void
   onApprove?: (previewSha256: string) => void
   onReject?: () => void
+  workspaceFiles?: Array<{ file_id: string; filename: string; relative_path: string; mime_type?: string; size_bytes: number; state: string; artifact_id?: string | null; source_run_id?: string | null }>
+  workspaceEnabled?: boolean
+  workspaceLoading?: boolean
+  workspaceError?: string | null
+  artifacts?: Array<{ artifact_id: string; filename: string; size_bytes: number; status: string; created_at: string; run_id?: string | null }>
+  artifactsLoading?: boolean
+  artifactsError?: string | null
+  onRetryWorkspace?: () => void
+  artifactPreviewOpen?: boolean
+  currentRunId?: string | null
+  onPreviewArtifact?: (artifactId: string) => void
+  onDownloadArtifact?: (artifactId: string, filename: string) => void
 }
 
 const Workbench = ChatWorkspace as unknown as ComponentType<WorkbenchProps>
@@ -111,7 +123,7 @@ test('workbench selects conversations and requests the next stable page', async 
 
   expect(screen.getByRole('navigation', { name: '对话列表' })).toBeInTheDocument()
   expect(screen.getByRole('main', { name: '对话与运行时间线' })).toBeInTheDocument()
-  expect(screen.getByRole('complementary', { name: '本次 Run 快照' })).toBeInTheDocument()
+  expect(screen.getByRole('complementary', { name: 'Run 快照与会话文件' })).toBeInTheDocument()
   expect(screen.getAllByText('ODS 到 DWD 工作流').length).toBeGreaterThanOrEqual(2)
   expect(screen.getByText('版本 3')).toBeInTheDocument()
   expect(screen.getByText('工具 · projects_list')).toBeInTheDocument()
@@ -123,6 +135,79 @@ test('workbench selects conversations and requests the next stable page', async 
   await user.click(screen.getByRole('button', { name: '加载更多对话' }))
   expect(onSelectConversation).toHaveBeenCalledWith('conv-1')
   expect(onLoadMore).toHaveBeenCalledOnce()
+})
+
+test('keeps the conversation usable when workspace lists fail and exposes retry', async () => {
+  const onRetryWorkspace = vi.fn()
+  const user = userEvent.setup()
+  render(<Workbench
+    conversations={[conversation]}
+    selectedConversationId="conv-1"
+    timeline={[{ id: 'message-1', role: 'assistant', text: '对话内容仍然可用。' }]}
+    workspaceEnabled
+    workspaceError="会话工作区读取失败，请重试。"
+    artifactsError="交付产物读取失败，请重试。"
+    onRetryWorkspace={onRetryWorkspace}
+  />)
+
+  expect(screen.getByText('对话内容仍然可用。')).toBeInTheDocument()
+  expect(screen.getByText('会话工作区读取失败，请重试。')).toHaveAttribute('role', 'alert')
+  expect(screen.getByText('交付产物读取失败，请重试。')).toHaveAttribute('role', 'alert')
+  await user.click(screen.getAllByRole('button', { name: '重试' })[0])
+  expect(onRetryWorkspace).toHaveBeenCalledOnce()
+})
+
+test('a read-only participant sees one linked file row and cannot request file restoration', () => {
+  render(<Workbench
+    conversations={[conversation]}
+    selectedConversationId="conv-1"
+    workspaceEnabled
+    workspaceFiles={[{ file_id: 'file-1', filename: 'report.md', relative_path: 'report.md', size_bytes: 128, state: 'TOMBSTONED', artifact_id: 'artifact-1' }]}
+    artifacts={[{ artifact_id: 'artifact-1', filename: 'report.md', size_bytes: 128, status: 'READY', created_at: '2026-12-01T00:00:00Z' }]}
+    onPreviewArtifact={vi.fn()}
+    onDownloadArtifact={vi.fn()}
+  />)
+
+  expect(screen.getAllByText('report.md')).toHaveLength(1)
+  expect(screen.queryByText(/历史交付版本/)).not.toBeInTheDocument()
+  expect(screen.getByText('已删除，可在恢复期内恢复')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '请员工恢复' })).not.toBeInTheDocument()
+  const row = screen.getByText('report.md').closest('article')!
+  expect(within(row).getByRole('button', { name: '预览' })).toBeInTheDocument()
+  expect(within(row).getByRole('button', { name: '下载' })).toBeInTheDocument()
+})
+
+test('shows one current progress summary while a run is active without user-facing tool events', () => {
+  render(<Workbench
+    conversations={[{ ...conversation, runStatus: 'RUNNING' }]}
+    selectedConversationId="conv-1"
+    timeline={[
+      { id: 'model-1', role: 'run', label: '模型处理', text: '员工正在分析任务。', internal: true },
+      { id: 'context-1', role: 'run', label: '上下文准备', text: '正在整理上下文。', internal: true },
+    ]}
+  />)
+
+  expect(screen.getByRole('status')).toHaveTextContent('员工正在处理任务')
+  expect(screen.queryByText('模型处理')).not.toBeVisible()
+  expect(screen.queryByText('上下文准备')).not.toBeVisible()
+  expect(screen.getByText(/执行详情/)).toBeInTheDocument()
+})
+
+test('attaches current Run Artifact summary and actions to the employee result', () => {
+  const onPreviewArtifact = vi.fn()
+  const onDownloadArtifact = vi.fn()
+  render(<Workbench
+    conversations={[conversation]}
+    selectedConversationId="conv-1"
+    currentRunId="run-1"
+    timeline={[{ id: 'answer-1', role: 'assistant', text: '已完成文件整理。' }]}
+    artifacts={[{ artifact_id: 'artifact-1', filename: 'report.md', size_bytes: 2048, status: 'READY', created_at: '2026-12-01T00:00:00Z', run_id: 'run-1' }]}
+    onPreviewArtifact={onPreviewArtifact}
+    onDownloadArtifact={onDownloadArtifact}
+  />)
+  expect(screen.getByText('本轮交付')).toBeInTheDocument()
+  expect(screen.getByText(/1 个文件/)).toBeInTheDocument()
+  expect(screen.getByText('文件已登记在右侧“会话文件”清单；扫描状态和预览/下载操作在那里查看。')).toBeInTheDocument()
 })
 
 test('workbench presents purposeful empty, loading, and failure states', () => {
@@ -165,14 +250,15 @@ test('collapses internal runtime events and explains them in Chinese on demand',
   expect(screen.getByText('帮我列出有哪些工作流')).toBeInTheDocument()
   expect(screen.getByText('已读取 DolphinScheduler 项目列表。')).toBeInTheDocument()
   expect(screen.getByText('项目 AgentDemo Acceptance 有 1 个工作流。')).toBeInTheDocument()
-  const details = screen.getByText('执行详情（2 条内部事件）')
+  const details = screen.getByText('查看运行日志（2 条）')
   expect(screen.getByText('会话已创建或恢复。')).not.toBeVisible()
 
   await user.click(details)
 
   expect(screen.getByText('会话已创建或恢复。')).toBeInTheDocument()
   expect(screen.getByText('Harness 正在整理模型请求上下文。')).toBeInTheDocument()
-  expect(screen.getByText('request/context')).toBeInTheDocument()
+  expect(screen.getByText('模型请求准备')).toBeInTheDocument()
+  expect(screen.queryByText('request/context')).not.toBeInTheDocument()
 })
 
 test('approval preview exposes explicit actions and UNKNOWN never offers retry', async () => {
@@ -298,7 +384,7 @@ test('narrow viewport keeps all three workbench regions available', () => {
     )
     expect(screen.getByRole('navigation', { name: '对话列表' })).toBeInTheDocument()
     expect(screen.getByRole('main', { name: '对话与运行时间线' })).toBeInTheDocument()
-    expect(screen.getByRole('complementary', { name: '本次 Run 快照' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Run 快照与会话文件' })).toBeInTheDocument()
   } finally {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth })
     window.dispatchEvent(new Event('resize'))

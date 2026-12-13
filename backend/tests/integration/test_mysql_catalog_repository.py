@@ -233,6 +233,9 @@ def test_mysql_catalog_repository_round_trips_versioned_resources_and_tenant_sco
     repository.save_workspace_profile(identity, workspace)
     repository.save_sandbox_profile(identity, sandbox)
     assert repository.get_workspace_profile(identity, workspace.profile_id) == workspace
+    assert repository.latest_workspace_profile_version(identity, workspace.profile_id) == 1
+    repository.save_workspace_profile(identity, workspace, version=2)
+    assert repository.latest_workspace_profile_version(identity, workspace.profile_id) == 2
     assert repository.get_sandbox_profile(identity, sandbox.profile_id) == sandbox
 
     routed_profile = ExecutionProfile(

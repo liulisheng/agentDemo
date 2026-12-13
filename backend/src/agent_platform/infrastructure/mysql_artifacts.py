@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from agent_platform.domain.artifacts import ArtifactDelivery, ExecutionArtifact
@@ -102,6 +103,31 @@ class MySqlArtifactRepository(ArtifactRepository):
                 (*self._scope(identity), orchestration_id),
             )
             rows = cursor.fetchall()
+        return tuple(self._artifact(row, identity) for row in rows)
+
+    def list_conversation_artifacts(
+        self,
+        identity: IdentityContext,
+        conversation_id: str,
+        *,
+        cursor: tuple[datetime, str] | None = None,
+        limit: int = 50,
+    ) -> tuple[ExecutionArtifact, ...]:
+        if not 1 <= limit <= 101:
+            raise DomainError("INVALID_ARGUMENT", "Artifact 分页大小必须在 1 到 100 之间")
+        query = (
+            f"SELECT {self._ARTIFACT_COLUMNS} FROM execution_artifacts "
+            "WHERE platform_id=%s AND tenant_id=%s AND conversation_id=%s"
+        )
+        parameters: tuple[object, ...] = (*self._scope(identity), conversation_id)
+        if cursor is not None:
+            query += " AND (created_at < %s OR (created_at=%s AND artifact_id < %s))"
+            parameters += (cursor[0], cursor[0], cursor[1])
+        query += " ORDER BY created_at DESC,artifact_id DESC LIMIT %s"
+        parameters += (limit,)
+        with self._reader() as (_, cursor_handle):
+            cursor_handle.execute(query, parameters)
+            rows = cursor_handle.fetchall()
         return tuple(self._artifact(row, identity) for row in rows)
 
     def save_delivery(self, identity: IdentityContext, value: ArtifactDelivery) -> None:

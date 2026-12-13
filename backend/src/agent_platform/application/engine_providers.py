@@ -98,8 +98,6 @@ def unsupported_profile_runtime_fields(profile: ExecutionProfile) -> tuple[str, 
     """列出当前 Worker 尚未读取的 Profile 环境策略字段。"""
 
     unsupported: list[str] = []
-    if profile.workspace_profile_id is not None:
-        unsupported.append("workspace_profile")
     if profile.sandbox_profile_id is not None:
         unsupported.append("sandbox_profile")
     if profile.approval_policy != "none":
@@ -118,13 +116,13 @@ def normalize_engine_provider_name(engine_name: str) -> str:
 
 
 def validate_profile_worker_policy(profile: ExecutionProfile) -> None:
-    """拒绝 Worker 尚未接线的 Profile 级 Workspace/Sandbox/审批字段。"""
+    """拒绝 Worker 尚未接线的 Profile 级 Sandbox/附加审批字段。"""
 
     unsupported = unsupported_profile_runtime_fields(profile)
     if unsupported:
         raise DomainError(
             "ENGINE_CAPABILITY_UNSUPPORTED",
-            "当前 Worker 尚未应用 Profile 的 Workspace/Sandbox/附加审批策略",
+            "当前 Worker 尚未应用 Profile 的 Sandbox/附加审批策略",
             {"engine_name": profile.engine_name, "unsupported_capabilities": list(unsupported)},
         )
 

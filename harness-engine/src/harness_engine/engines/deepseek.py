@@ -250,12 +250,21 @@ def _write_provider_patch(
     return patch_path
 
 
-def _write_mcp_patch(config_root: Path, enabled_tools: tuple[str, ...]) -> Path | None:
-    """Create a profile patch for the local Python MCP stdio service."""
+def _write_mcp_patch(
+    config_root: Path,
+    enabled_tools: tuple[str, ...],
+    environment: Mapping[str, str] | None = None,
+) -> tuple[Path | None, dict[str, str]]:
+    """为 Run 专属文件 MCP 注入工具 allowlist 和隔离后的工作区环境。"""
 
     if not enabled_tools:
-        return None
+        return None, {}
     command = stdio_command(enabled_tools)
+    workspace_environment = {
+        name: value
+        for name, value in (environment or {}).items()
+        if name.startswith("AGENT_PLATFORM_WORKSPACE_")
+    }
     rows = [
         "- insert:",
         f"  - id: {MCP_SERVER_ID}",
@@ -267,6 +276,17 @@ def _write_mcp_patch(config_root: Path, enabled_tools: tuple[str, ...]) -> Path 
         "      args:",
     ]
     rows.extend(f"        - {_yaml_scalar(argument)}" for argument in command[1:])
+    process_environment: dict[str, str] = {}
+    if workspace_environment:
+        rows.append("      env:")
+        for index, (name, value) in enumerate(sorted(workspace_environment.items())):
+            runtime_name = (
+                "HARNESS_MCP_"
+                + hashlib.sha256(f"{MCP_SERVER_NAME}:{name}".encode()).hexdigest()[:16].upper()
+                + f"_{index}"
+            )
+            process_environment[runtime_name] = value
+            rows.append(f"        {_yaml_scalar(name)}: !!js process.env.{runtime_name}")
     rows.extend(
         [
             "      failOnStartupError: true",
@@ -275,7 +295,8 @@ def _write_mcp_patch(config_root: Path, enabled_tools: tuple[str, ...]) -> Path 
     )
     patch_path = config_root / "mcp-tools.patch.yml"
     patch_path.write_text("\n".join(rows), encoding="utf-8")
-    return patch_path
+    patch_path.chmod(0o600)
+    return patch_path, process_environment
 
 
 def _write_run_tool_policy_patch(config_root: Path) -> Path:
@@ -627,8 +648,8 @@ class DeepSeekHarnessEngine(LifecycleEngine):
             skill_files = tuple(
                 (item.path, item.content) for item in employee_context.skill_files
             )
-        if definitions and any(item.risk_level not in {"READ", "PREVIEW"} for item in definitions):
-            raise DeepSeekConfigurationError("Run tools must be READ or PREVIEW")
+        if definitions and any(item.risk_level not in {"READ", "PREVIEW", "WORKSPACE"} for item in definitions):
+            raise DeepSeekConfigurationError("Run tools must be READ, PREVIEW, or workspace-scoped")
         composed_system_prompt = _compose_system_prompt(
             system_prompt,
             skill_instructions,
@@ -647,7 +668,10 @@ class DeepSeekHarnessEngine(LifecycleEngine):
             api_key_available=bool(resolved_env.get(resolved_api_key_env)),
         )
         mcp_patches: list[Path] = []
-        mcp_patch = _write_mcp_patch(run_config_root, configured_tools)
+        mcp_patch, mcp_environment = _write_mcp_patch(
+            run_config_root, configured_tools, resolved_env
+        )
+        resolved_env.update(mcp_environment)
         if mcp_patch is not None:
             mcp_patches.append(mcp_patch)
         if proxy_launches:

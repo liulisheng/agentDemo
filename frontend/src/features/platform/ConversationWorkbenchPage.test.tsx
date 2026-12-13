@@ -40,19 +40,32 @@ const { api, identity } = vi.hoisted(() => ({
     continueConversationAsTeam: vi.fn(),
     getTeam: vi.fn(),
     listTeamWorkerPools: vi.fn(),
+    getConversationWorkspace: vi.fn(),
+    listConversationWorkspaceFiles: vi.fn(),
+    listConversationArtifacts: vi.fn(),
+    previewArtifact: vi.fn(),
+    downloadArtifact: vi.fn(),
+    getWorkspaceProfileVersion: vi.fn(),
+    createDeploymentWorkspaceProfile: vi.fn(),
   },
-  identity: { fakeUser: 'admin-local' },
+  identity: { fakeUser: 'admin-local', roleName: '管理员' },
 }))
 
 vi.mock('../../api/client', () => api)
 vi.mock('../management/TenantContext', () => ({
-  useTenantContext: () => ({ fakeUser: identity.fakeUser, currentIdentity: { roleName: '管理员', label: '租户 A · 管理员' } }),
+  useTenantContext: () => ({ fakeUser: identity.fakeUser, currentIdentity: { roleName: identity.roleName, label: `租户 A · ${identity.roleName}` } }),
 }))
 
 beforeEach(() => {
   Object.values(api).forEach((mock) => mock.mockReset())
   identity.fakeUser = 'admin-local'
+  identity.roleName = '管理员'
   api.getReasoningPolicy.mockResolvedValue({ enabled: true, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
+  api.getConversationWorkspace.mockResolvedValue({ conversation_id: 'conversation-1', enabled: true, workspace_id: 'workspace-1' })
+  api.listConversationWorkspaceFiles.mockResolvedValue({ conversation_id: 'conversation-1', workspace_status: 'ACTIVE', items: [] })
+  api.listConversationArtifacts.mockResolvedValue({ items: [], next_cursor: null })
+  api.previewArtifact.mockResolvedValue({ artifact_id: 'artifact-1', filename: 'report.md', content: '预览内容' })
+  api.downloadArtifact.mockResolvedValue(new Blob(['file']))
   api.getRunReasoning.mockResolvedValue({ run_id: 'run-1', payload_id: 'payload-1', status: 'AVAILABLE', view: 'ADMIN_DEBUG', engine_name: 'fake', redaction_version: 'USER_SAFE_V1', size_bytes: 24, truncated: false, retention_expires_at: '2026-12-05T00:00:00Z', content: [{ sequence: 1, event_type: 'reasoning/message', text: '正在分析用户请求。' }] })
   api.updateReasoningPolicy.mockResolvedValue({ enabled: true, retention_days: 7, max_bytes: 2097152, redaction_version: 'USER_SAFE_V1', encryption_enabled: true, can_view_reasoning: true, can_manage_reasoning: true })
   api.deleteRunReasoning.mockResolvedValue({ run_id: 'run-1', status: 'DELETED' })
@@ -104,6 +117,9 @@ function baseApiState() {
       engine_name: 'deepseek_harness',
       model_route_id: 'route-1',
       runtime_config_version: 4,
+      workspace_profile_id: 'ws-123',
+      workspace_profile_version: 3,
+      workspace_file_operations: ['read', 'create', 'edit'],
       runtime_profile_source: 'DEPLOYMENT_OVERRIDE',
       runtime_model_route_source: 'TENANT_DEFAULT',
       model_route_snapshot: { route_id: 'route-1', route_version: 3, route_alias: '数仓模型', provider_kind: 'deepseek', model_id: 'deepseek-chat', protocol: 'openai-chat-completions' },
@@ -164,6 +180,7 @@ test('loads tenant scoped Conversation, Run, Trace and exact Approval preview', 
   expect(screen.getByText('DEPLOYMENT_OVERRIDE · Deployment v4')).toBeInTheDocument()
   expect(screen.getByText(/模型 · 数仓模型/)).toBeInTheDocument()
   expect(screen.getByText('TENANT_DEFAULT')).toBeInTheDocument()
+  expect(screen.getByText('ws-123 · v3')).toBeInTheDocument()
   expect(await screen.findByText('将创建 2 节点 OFFLINE 工作流。')).toBeInTheDocument()
   expect(api.listConversations).toHaveBeenCalledWith('employee-1', expect.any(Object), 'admin-local')
   expect(api.listConversationMessages).toHaveBeenCalledWith('conversation-1', 'admin-local')
@@ -177,6 +194,236 @@ test('loads tenant scoped Conversation, Run, Trace and exact Approval preview', 
     { preview_sha256: 'a'.repeat(64), idempotency_key: expect.any(String) },
     'admin-local',
   )
+})
+
+test('summarizes useful tool progress, hides repeated model phases and preserves raw events in execution details', async () => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status: 'SUCCEEDED', result: '共找到 3 个项目。',
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'SUCCEEDED' },
+    spans: [
+      { id: 'context-1', span_type: 'context', status: 'succeeded', sequence: 1, attributes: { event_type: 'context/assembled', created_at: '2026-12-13T13:35:53Z' } },
+      { id: 'model-1', span_type: 'model', status: 'succeeded', sequence: 2, attributes: { event_type: 'step/end', created_at: '2026-12-13T13:36:00Z' } },
+      { id: 'call-1', span_type: 'tool', status: 'succeeded', sequence: 3, attributes: { event_type: 'tool/call', call_id: 'call-a', tool_name: 'dolphinscheduler_projects_list', created_at: '2026-12-13T13:36:01Z' } },
+      { id: 'result-1', span_type: 'tool', status: 'succeeded', sequence: 4, attributes: { event_type: 'tool/result', tool_call_id: 'call-a', tool_name: 'dolphinscheduler_projects_list', result_sha256: 'a'.repeat(64), created_at: '2026-12-13T13:36:02Z' } },
+      { id: 'model-2', span_type: 'model', status: 'succeeded', sequence: 5, attributes: { event_type: 'step/end', created_at: '2026-12-13T13:36:03Z' } },
+      { id: 'summary-1', span_type: 'result', status: 'succeeded', sequence: 6, attributes: { event_type: 'result/summary', created_at: '2026-12-13T13:36:04Z' } },
+    ], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, source: 'test', estimated: false },
+  })
+  const user = userEvent.setup()
+  renderPage()
+
+  expect(await screen.findByText('共找到 3 个项目。')).toBeInTheDocument()
+  expect(screen.getByText('读取 DolphinScheduler 项目列表 · 已完成')).toBeInTheDocument()
+  expect(screen.getAllByText('模型处理')[0]).not.toBeVisible()
+  expect(screen.getByText(/工具结果 · 读取 DolphinScheduler 项目列表/)).not.toBeVisible()
+  const details = screen.getByText('查看运行日志（5 条）')
+  await user.click(details)
+  expect(screen.getByText('重复 2 次')).toBeInTheDocument()
+  expect(screen.getAllByText('模型处理').length).toBeGreaterThan(0)
+  expect(screen.getByText(/工具结果 · 读取 DolphinScheduler 项目列表/)).toBeInTheDocument()
+  expect(screen.getByText('结果已保存')).toBeInTheDocument()
+  expect(screen.queryByText('a'.repeat(64))).not.toBeInTheDocument()
+})
+
+test('translates workspace lifecycle events into readable execution steps', async () => {
+  baseApiState()
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'SUCCEEDED' },
+    spans: [
+      { id: 'workspace-ready', span_type: 'workspace', status: 'ready', sequence: 1, attributes: { created_at: '2026-12-13T13:35:53Z' } },
+      { id: 'workspace-mounted', span_type: 'workspace', status: 'mounted', sequence: 2, attributes: { created_at: '2026-12-13T13:35:54Z' } },
+      { id: 'workspace-collected', span_type: 'workspace', status: 'collected', sequence: 3, attributes: { created_at: '2026-12-13T13:36:05Z' } },
+      { id: 'workspace-released', span_type: 'workspace', status: 'released', sequence: 4, attributes: { created_at: '2026-12-13T13:36:06Z' } },
+      { id: 'collection-complete', span_type: 'runtime', status: 'succeeded', sequence: 5, attributes: { event_type: 'workspace_collection_completed', created_at: '2026-12-13T13:36:06Z' } },
+    ],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, source: 'test', estimated: false },
+  })
+  const user = userEvent.setup()
+  renderPage()
+  const details = await screen.findByText('查看运行日志（5 条）')
+  await user.click(details)
+  expect(screen.getByText('工作区已准备')).toBeInTheDocument()
+  expect(screen.getByText('工作区已挂载')).toBeInTheDocument()
+  expect(screen.getByText('文件已收集')).toBeInTheDocument()
+  expect(screen.getByText('工作区租约已释放')).toBeInTheDocument()
+  expect(screen.getByText('文件收集完成')).toBeInTheDocument()
+})
+
+test('keeps failed tool actions visible while the raw error event stays in execution details', async () => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status: 'FAILED', result: '',
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'FAILED' },
+    spans: [
+      { id: 'call-failed', span_type: 'tool', status: 'failed', sequence: 1, attributes: { event_type: 'tool/call', call_id: 'call-failed-1', tool_name: 'dolphinscheduler_projects_list', created_at: '2026-12-13T13:36:01Z' } },
+      { id: 'result-failed', span_type: 'tool', status: 'failed', sequence: 2, attributes: { event_type: 'tool/result', tool_call_id: 'call-failed-1', tool_name: 'dolphinscheduler_projects_list', is_error: true, result_sha256: 'b'.repeat(64), created_at: '2026-12-13T13:36:02Z' } },
+    ], usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1, source: 'test', estimated: false },
+  })
+  renderPage()
+
+  const failureSummary = '读取 DolphinScheduler 项目列表执行失败；请展开执行详情查看脱敏摘要。'
+  expect(await screen.findByText(failureSummary)).toBeVisible()
+  expect(screen.getByText('查看运行日志（1 条）')).toBeInTheDocument()
+  await userEvent.click(screen.getByText('查看运行日志（1 条）'))
+  expect(screen.getByText('工具返回错误；原始结果正文已隐藏。')).toBeVisible()
+  expect(screen.queryByText('b'.repeat(64))).not.toBeInTheDocument()
+})
+
+test('does not turn a Markdown download href into a request when no READY Artifact matches', async () => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status: 'SUCCEEDED',
+    result: '报告：[下载：report.md](https://attacker.example/file)',
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.listConversationArtifacts.mockResolvedValue({ items: [
+    { artifact_id: 'artifact-pending', filename: 'report.md', size_bytes: 12, status: 'SCANNING', created_at: '2026-12-01T00:00:00Z', run_id: 'run-1' },
+  ], next_cursor: null })
+  renderPage()
+  expect(await screen.findByText('下载：report.md（文件尚未就绪或不可用）')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '下载：report.md' })).not.toBeInTheDocument()
+  expect(api.downloadArtifact).not.toHaveBeenCalled()
+})
+
+test('shows workspace files and only enables preview for ready immutable artifacts', async () => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status: 'SUCCEEDED',
+    result: '文件已创建，您可以点击下载：[report.md](report.md)。',
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.listConversationWorkspaceFiles.mockResolvedValue({ conversation_id: 'conversation-1', workspace_status: 'ACTIVE', items: [
+    { file_id: 'file-1', filename: 'report.md', relative_path: 'report.md', size_bytes: 512, state: 'ACTIVE', artifact_id: 'artifact-1' },
+  ] })
+  api.listConversationArtifacts.mockResolvedValue({ items: [
+    { artifact_id: 'artifact-1', filename: 'report.md', size_bytes: 512, status: 'READY', created_at: '2026-12-01T00:00:00Z', run_id: 'run-1' },
+    { artifact_id: 'artifact-2', filename: 'draft.csv', size_bytes: 0, status: 'SCANNING', created_at: '2026-12-01T00:01:00Z' },
+  ], next_cursor: null })
+  api.previewArtifact.mockResolvedValue({ artifact_id: 'artifact-1', filename: 'report.md', content: Array.from({ length: 160 }, (_, index) => `长文本第 ${index + 1} 行`).join('\n') })
+  const user = userEvent.setup()
+  renderPage()
+  expect(await screen.findByRole('region', { name: '会话文件' })).toBeInTheDocument()
+  expect(screen.getAllByText('report.md')).toHaveLength(1)
+  await user.click(await screen.findByRole('button', { name: '下载：report.md' }))
+  await waitFor(() => expect(api.downloadArtifact).toHaveBeenCalledWith('artifact-1', 'admin-local'))
+  const history = screen.getByText('历史交付版本（1）')
+  expect(history.closest('details')).not.toHaveAttribute('open')
+  await user.click(history)
+  expect(await screen.findByText('draft.csv')).toBeInTheDocument()
+  expect(screen.getByText(/安全扫描中/)).toBeInTheDocument()
+  const scanningRow = screen.getByText('draft.csv').closest('article')!
+  expect(within(scanningRow).queryByRole('button', { name: '预览' })).not.toBeInTheDocument()
+  const row = screen.getAllByText('report.md')[0].closest('article')!
+  await user.click(within(row).getByRole('button', { name: '预览' }))
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.querySelector('pre')).toHaveTextContent('长文本第 160 行')
+  expect(within(dialog).getByRole('button', { name: '下载' })).toBeInTheDocument()
+  expect(api.previewArtifact).toHaveBeenCalledWith('artifact-1', 'admin-local')
+  within(dialog).getByRole('button', { name: '关闭' }).focus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  await user.click(within(row).getByRole('button', { name: '下载' }))
+  await waitFor(() => expect(api.downloadArtifact).toHaveBeenCalledWith('artifact-1', 'admin-local'))
+})
+
+test('retries a failed long Artifact preview inside the reading dialog', async () => {
+  baseApiState()
+  api.listConversationWorkspaceFiles.mockResolvedValue({ conversation_id: 'conversation-1', workspace_status: 'ACTIVE', items: [
+    { file_id: 'file-1', filename: 'report.md', relative_path: 'report.md', size_bytes: 4096, state: 'ACTIVE', artifact_id: 'artifact-1' },
+  ] })
+  api.listConversationArtifacts.mockResolvedValue({ items: [
+    { artifact_id: 'artifact-1', filename: 'report.md', size_bytes: 4096, status: 'READY', created_at: '2026-12-01T00:00:00Z' },
+  ], next_cursor: null })
+  api.previewArtifact.mockRejectedValue(new Error('temporary preview error'))
+  const user = userEvent.setup()
+  renderPage()
+  const fileRow = (await screen.findByText('report.md')).closest('article')!
+  await user.click(within(fileRow).getByRole('button', { name: '预览' }))
+  const dialog = await screen.findByRole('dialog')
+  expect(await within(dialog).findByText('Artifact 预览失败，请重试。', {}, { timeout: 5000 })).toBeInTheDocument()
+  api.previewArtifact.mockResolvedValue({ artifact_id: 'artifact-1', filename: 'report.md', content: '长文预览已恢复。' })
+  await user.click(within(dialog).getByRole('button', { name: '重试' }))
+  expect(await within(await screen.findByRole('dialog')).findByText('长文预览已恢复。')).toBeInTheDocument()
+})
+
+test('sends a restore request through the employee for a tombstoned session file', async () => {
+  baseApiState()
+  const user = userEvent.setup()
+  api.getConversationWorkspace.mockResolvedValue({ conversation_id: 'conversation-1', enabled: true, file_operations: ['read', 'create', 'edit'] })
+  api.listConversationWorkspaceFiles.mockResolvedValue({ conversation_id: 'conversation-1', workspace_status: 'ACTIVE', items: [
+    { file_id: 'file-deleted', filename: 'draft.md', relative_path: 'draft.md', size_bytes: 128, state: 'TOMBSTONED', delete_expires_at: '2026-12-20T00:00:00Z' },
+  ] })
+  api.submitConversationTurn.mockResolvedValue({ conversation_id: 'conversation-1', message_id: 'message-2', run_id: 'run-2', status: 'QUEUED' })
+  renderPage()
+  const row = await screen.findByText('draft.md')
+  expect(screen.getByText('已删除，可在恢复期内恢复')).toBeInTheDocument()
+  await user.click(within(row.closest('article')!).getByRole('button', { name: '请员工恢复' }))
+  await waitFor(() => expect(api.submitConversationTurn).toHaveBeenCalledWith('conversation-1', expect.objectContaining({
+    text: '请在当前会话工作区恢复文件：draft.md', employee_id: 'employee-1',
+  }), 'admin-local'))
+})
+
+test('lets a tenant admin configure session workspace policy and pins it to the next Deployment revision', async () => {
+  const user = userEvent.setup()
+  baseApiState()
+  api.createDeploymentWorkspaceProfile.mockResolvedValue({ workspace_profile_id: 'ws-123', workspace_profile_version: 2, deployment_id: 'deploy-1' })
+  renderPage()
+  await user.click(await screen.findByRole('button', { name: '运行配置' }))
+  await user.click(await screen.findByRole('checkbox', { name: '启用' }))
+  expect(screen.getByText('删除权限仅作用于当前会话工作区')).toBeInTheDocument()
+  await user.click(screen.getByRole('checkbox', { name: '删除（可恢复）' }))
+  await user.click(screen.getByRole('button', { name: '保存配置' }))
+  await waitFor(() => expect(api.createDeploymentWorkspaceProfile).toHaveBeenCalledWith('deploy-1', expect.objectContaining({
+    files: true, file_operations: ['read', 'create', 'edit', 'delete'], delete_recovery_days: 7,
+  }), 'admin-local'))
+  await waitFor(() => expect(api.saveDeploymentRuntimeConfig).toHaveBeenCalledWith('deploy-1', expect.objectContaining({
+    workspace_profile_id: 'ws-123', workspace_profile_version: 2,
+  }), 'admin-local'))
+})
+
+test('keeps the Deployment workspace policy read only for a tenant member', async () => {
+  baseApiState()
+  identity.roleName = '成员'
+  const user = userEvent.setup()
+  renderPage()
+  await user.click(await screen.findByRole('button', { name: '运行配置' }))
+  expect(await screen.findByText('只读运行配置')).toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: '启用' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: '保存配置' })).not.toBeInTheDocument()
+})
+
+test('rejects an invalid workspace extension policy before creating a profile', async () => {
+  baseApiState()
+  const user = userEvent.setup()
+  renderPage()
+  await user.click(await screen.findByRole('button', { name: '运行配置' }))
+  await user.click(await screen.findByRole('checkbox', { name: '启用' }))
+  await user.clear(screen.getByRole('textbox', { name: '允许的扩展名' }))
+  await user.type(screen.getByRole('textbox', { name: '允许的扩展名' }), '../secret')
+  await user.click(screen.getByRole('button', { name: '保存配置' }))
+  expect(await screen.findByText('文件扩展名请使用逗号分隔的 .md、.csv 等后缀。')).toBeInTheDocument()
+  expect(api.createDeploymentWorkspaceProfile).not.toHaveBeenCalled()
+})
+
+test('loads later Artifact pages inside the independently scrollable list', async () => {
+  baseApiState()
+  api.listConversationArtifacts
+    .mockResolvedValueOnce({ items: [{ artifact_id: 'artifact-1', filename: 'one.md', size_bytes: 10, status: 'READY', created_at: '2026-12-01T00:00:00Z' }], next_cursor: 'next' })
+    .mockResolvedValueOnce({ items: [{ artifact_id: 'artifact-2', filename: 'two.md', size_bytes: 20, status: 'READY', created_at: '2026-12-02T00:00:00Z' }], next_cursor: null })
+  const user = userEvent.setup()
+  renderPage()
+  await user.click(await screen.findByText('历史交付版本（1）'))
+  expect(await screen.findByText('one.md')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '加载更多版本' }))
+  expect(await screen.findByText('two.md')).toBeInTheDocument()
+  expect(api.listConversationArtifacts).toHaveBeenCalledWith('conversation-1', { cursor: 'next', limit: 50 }, 'admin-local')
 })
 
 test('shows a participant reasoning chain and lets an admin manage the encrypted retention policy', async () => {
@@ -194,9 +441,13 @@ test('shows a participant reasoning chain and lets an admin manage the encrypted
   })
   renderPage()
 
-  expect(await screen.findByText('上下文准备')).toBeInTheDocument()
-  expect(screen.getByText('结果汇总')).toBeInTheDocument()
+  const detailSummary = await screen.findByText('查看运行日志（3 条）')
+  expect(screen.getByText('上下文已准备')).not.toBeVisible()
+  expect(screen.getByText('结果已保存')).not.toBeVisible()
   expect(api.getRunReasoning).not.toHaveBeenCalled()
+  await user.click(detailSummary)
+  expect(screen.getByText('上下文已准备')).toBeInTheDocument()
+  expect(screen.getByText('结果已保存')).toBeInTheDocument()
   await user.click(await screen.findByRole('button', { name: '查看思考链' }))
   expect(await screen.findByText('正在分析用户请求。')).toBeInTheDocument()
   expect(api.getRunReasoning).toHaveBeenCalledWith('run-1', 'admin-local')
@@ -233,6 +484,7 @@ test('rejects an Approval through the current requester identity', async () => {
   const user = userEvent.setup()
   renderPage()
 
+  await screen.findByText('将创建 2 节点 OFFLINE 工作流。')
   await user.click(await screen.findByRole('button', { name: '拒绝此预览' }))
   expect(api.rejectToolApproval).toHaveBeenCalledWith('approval-1', 'admin-local')
 })
@@ -315,6 +567,31 @@ test('keeps the first assistant answer visible after a second turn completes', a
   expect(screen.getByText('第一轮回答：已找到 AgentDemo Acceptance 项目。')).toBeInTheDocument()
 })
 
+test('refreshes the session file and artifact lists when a Run finishes', async () => {
+  baseApiState()
+  api.getRun.mockImplementation((runId: string) => Promise.resolve({
+    id: runId,
+    session_id: 'session-1',
+    status: runId === 'run-2' ? 'SUCCEEDED' : 'AWAITING_APPROVAL',
+    result: runId === 'run-2' ? '已生成文件。' : '请检查工作流预览。',
+    snapshot: {
+      employee_id: 'employee-1', employee_version: 3, skill_ids: ['skill-1'], tool_ids: [],
+      execution_profile_id: 'profile-1', execution_profile_version: 2, engine_name: 'deepseek_harness',
+      runtime_options: {},
+    },
+  }))
+  api.submitConversationTurn.mockResolvedValue({ conversation_id: 'conversation-1', message_id: 'message-2', run_id: 'run-2', status: 'QUEUED' })
+  const user = userEvent.setup()
+  renderPage()
+  const input = await screen.findByLabelText('提交任务')
+  fireEvent.change(input, { target: { value: '生成一个文件' } })
+  await user.click(screen.getByRole('button', { name: '提交任务' }))
+  await waitFor(() => expect(api.submitConversationTurn).toHaveBeenCalled())
+  await waitFor(() => expect(api.listConversationWorkspaceFiles.mock.calls.length).toBeGreaterThan(1))
+  expect(api.listConversationArtifacts.mock.calls.length).toBeGreaterThan(1)
+  expect(api.getConversationWorkspace.mock.calls.length).toBeGreaterThan(1)
+})
+
 test('creates a new conversation from the selected active employee deployment', async () => {
   baseApiState()
   api.listConversations.mockResolvedValueOnce({ items: [], next_cursor: null })
@@ -374,6 +651,8 @@ test('exposes pending Deployment configuration and saves a model-only override',
       execution_profile_id: null,
       execution_profile_version: null,
       model_route_id: 'route-1',
+      workspace_profile_id: null,
+      workspace_profile_version: null,
     },
     'admin-local',
   ))
@@ -437,6 +716,8 @@ test('clears old field overrides when switching a Deployment revision to inherit
       execution_profile_id: null,
       execution_profile_version: null,
       model_route_id: null,
+      workspace_profile_id: null,
+      workspace_profile_version: null,
     },
     'admin-local',
   ))

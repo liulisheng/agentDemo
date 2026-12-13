@@ -13,6 +13,8 @@ from threading import Event, Lock, Thread, get_ident
 
 from agent_platform.application.catalog_service import CatalogService
 from agent_platform.application.context import BusinessContextAssembler
+from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
+from agent_platform.application.workspace_artifacts import WorkspaceArtifactCollector
 from agent_platform.application.engine_providers import (
     EngineProviderRegistry,
     validate_profile_worker_policy,
@@ -89,6 +91,8 @@ class ControlPlaneService:
         engine_providers: EngineProviderRegistry | None = None,
         reasoning_policy_service: ReasoningPolicyService | None = None,
         reasoning_payload_repository: ReasoningPayloadRepository | None = None,
+        workspace_service: ConversationWorkspaceService | None = None,
+        workspace_artifact_collector: WorkspaceArtifactCollector | None = None,
     ) -> None:
         self.catalog = catalog
         self.runtime = runtime
@@ -96,6 +100,8 @@ class ControlPlaneService:
         self.object_store = object_store
         self.mcp_repository = mcp_repository
         self.conversation_repository = conversation_repository
+        self.workspace_service = workspace_service
+        self.workspace_artifact_collector = workspace_artifact_collector
         self.runtime_defaults = runtime_defaults
         self.engine_providers = engine_providers
         self.reasoning_payload_repository = reasoning_payload_repository or InMemoryReasoningDebugRepository()
@@ -577,6 +583,8 @@ class ControlPlaneService:
         deployment: Deployment,
         *,
         model_authorization_identity: IdentityContext | None = None,
+        conversation_id: str | None = None,
+        workspace_id: str | None = None,
     ) -> ResolvedAgent:
         """Run 使用 Session 固定的员工版本和运行配置，不读取 Deployment 新默认。"""
 
@@ -598,6 +606,10 @@ class ControlPlaneService:
             runtime_profile_source=session.runtime_profile_source,
             runtime_model_route_source=session.runtime_model_route_source,
             runtime_options=session.runtime_options,
+            runtime_workspace_profile_id=session.workspace_profile_id,
+            runtime_workspace_profile_version=session.workspace_profile_version,
+            conversation_id=conversation_id,
+            workspace_id=workspace_id,
             model_authorization_identity=model_authorization_identity,
             **resolver_options,
         )
@@ -696,22 +708,13 @@ class ControlPlaneService:
                 {"profile_id": profile.profile_id, "version": profile.version},
             )
         validate_profile_worker_policy(profile)
-        if (
-            config.workspace_profile_id is not None
-            and (
-                config.workspace_profile_id != profile.workspace_profile_id
-                or config.workspace_profile_version != profile.workspace_profile_version
-            )
-        ) or (
-            config.sandbox_profile_id is not None
-            and (
+        if config.sandbox_profile_id is not None and (
                 config.sandbox_profile_id != profile.sandbox_profile_id
                 or config.sandbox_profile_version != profile.sandbox_profile_version
-            )
         ):
             raise DomainError(
                 "ENGINE_CAPABILITY_UNSUPPORTED",
-                "Deployment 配置含未由 ExecutionProfile/Worker 固定的 Workspace 或 Sandbox 覆盖",
+                "Deployment 配置含未由 ExecutionProfile/Worker 固定的 Sandbox 覆盖",
                 {"deployment_id": deployment.deployment_id},
             )
         required_approvals = config.approval_policy.get("require_approval_for", [])
@@ -822,6 +825,28 @@ class ControlPlaneService:
         else:
             self._validate_engine_model_compatibility(profile, pinned_model_route)
             engine_name = profile.engine_name
+        workspace_profile_id = runtime_config.workspace_profile_id or profile.workspace_profile_id
+        workspace_profile_version = (
+            runtime_config.workspace_profile_version
+            if runtime_config.workspace_profile_id is not None
+            else profile.workspace_profile_version
+        )
+        if workspace_profile_id is not None:
+            if workspace_profile_version is None:
+                raise DomainError("DEPENDENCY_VALIDATION_ERROR", "WorkspaceProfile 缺少固定版本")
+            workspace_profile = self.catalog.repository.get_workspace_profile(
+                identity, workspace_profile_id, version=workspace_profile_version
+            )
+            if not workspace_profile.files or not workspace_profile.file_operations:
+                raise DomainError("DEPENDENCY_VALIDATION_ERROR", "WorkspaceProfile 未启用文件操作")
+            if self.engine_providers is not None:
+                provider = self.engine_providers.resolve(engine_name)
+                if not provider.capabilities.workspace:
+                    raise DomainError(
+                        "ENGINE_CAPABILITY_UNSUPPORTED",
+                        "当前 EngineProvider 不支持会话文件工作区",
+                        {"engine_name": engine_name, "capability": "workspace"},
+                    )
         session_id = self._new_id("session")
         trace_id = self._new_id("trace")
         session = SessionRecord(
@@ -841,6 +866,8 @@ class ControlPlaneService:
             runtime_profile_source=profile_source,
             runtime_model_route_source=model_route_source,
             runtime_options=runtime_options,
+            workspace_profile_id=workspace_profile_id,
+            workspace_profile_version=workspace_profile_version,
             engine_name=engine_name,
             harness_home_ref=(
                 "harness-session:"
@@ -916,6 +943,7 @@ class ControlPlaneService:
 
     def _build_runtime_request(
         self,
+        identity: IdentityContext,
         session: SessionRecord,
         run: RunRecord,
         prompt: str,
@@ -924,11 +952,27 @@ class ControlPlaneService:
         """只用 RunSnapshot 组装 Runtime 输入，不读取当前员工或 Deployment 默认。"""
 
         snapshot = run.snapshot
+        if snapshot.workspace_id is not None:
+            if (
+                self.workspace_service is None
+                or snapshot.conversation_id is None
+                or snapshot.workspace_profile_id is None
+                or snapshot.workspace_profile_version is None
+            ):
+                raise DomainError("WORKSPACE_UNAVAILABLE", "RunSnapshot 缺少工作区固定上下文")
+            self.workspace_service.validate_run_workspace(
+                identity,
+                snapshot.workspace_id,
+                conversation_id=snapshot.conversation_id,
+                workspace_profile_id=snapshot.workspace_profile_id,
+                workspace_profile_version=snapshot.workspace_profile_version,
+            )
         return RuntimeRequest(
             run_id=run.run_id,
             session_ref=session.runtime_session_ref,
             harness_home_ref=session.harness_home_ref,
             prompt=prompt,
+            workspace_ref=snapshot.workspace_id,
             skill_instructions=resolved_agent.skill_instructions,
             allowed_tools=resolved_agent.allowed_tools,
             system_prompt=resolved_agent.system_prompt,
@@ -947,11 +991,90 @@ class ControlPlaneService:
             mcp_servers=resolved_agent.mcp_servers,
             model_route_snapshot=snapshot.model_route_snapshot,
             runtime_options=snapshot.runtime_options,
+            workspace_operations=snapshot.workspace_operations,
+            workspace_allowed_extensions=snapshot.workspace_allowed_extensions,
+            workspace_max_file_bytes=snapshot.workspace_max_file_bytes,
+            workspace_max_files=snapshot.workspace_max_files,
+            workspace_max_total_bytes=snapshot.workspace_max_total_bytes,
+            workspace_delete_recovery_days=snapshot.workspace_delete_recovery_days,
             metadata={
                 "execution_mode": "session_run",
                 "engine_name": snapshot.engine_name or session.engine_name,
                 "runtime_config_version": str(snapshot.runtime_config_version or ""),
+                "platform_id": run.platform_id,
+                "tenant_id": run.tenant_id,
+                **({"conversation_id": snapshot.conversation_id} if snapshot.conversation_id else {}),
             },
+        )
+
+    def _collect_workspace_outputs(
+        self,
+        identity: IdentityContext,
+        session: SessionRecord,
+        run: RunRecord,
+        workspace_lease,
+        worker_id: str | None,
+        result: RuntimeResult | None,
+    ) -> RuntimeResult | None:
+        """在 fencing lease 内收集完整文件，并将收集失败与 Runtime 终态分开记录。"""
+
+        if workspace_lease is None or self.workspace_artifact_collector is None:
+            return result
+        try:
+            collection = self.workspace_artifact_collector.collect(
+                identity,
+                workspace_id=run.snapshot.workspace_id or "",
+                conversation_id=run.snapshot.conversation_id or "",
+                workspace_profile_id=run.snapshot.workspace_profile_id or "",
+                workspace_profile_version=run.snapshot.workspace_profile_version or 1,
+                run_id=run.run_id,
+                worker_id=workspace_lease.lease_worker_id or worker_id or f"sync-{identity.user_id}",
+                fencing_token=workspace_lease.lease_fencing_token,
+                source_engine=run.snapshot.engine_name or session.engine_name,
+            )
+            collection_status = collection.status
+            attributes = {
+                "artifact_count": len(collection.artifacts),
+                "unchanged_file_count": collection.unchanged_files,
+                "tombstoned_file_count": collection.tombstoned_files,
+                "failure_count": len(collection.failures),
+                "error_codes": [failure.error_code for failure in collection.failures],
+                "manifest_revision": collection.manifest_revision,
+            }
+        except Exception as error:  # noqa: BLE001 - Runtime 终态已确定，收集失败单独可见
+            _logger.warning("Workspace Artifact 收集失败: %s", type(error).__name__)
+            collection_status = "FAILED"
+            attributes = {
+                "artifact_count": 0,
+                "unchanged_file_count": 0,
+                "tombstoned_file_count": 0,
+                "failure_count": 1,
+                "error_codes": ["WORKSPACE_COLLECTION_FAILED"],
+            }
+        self._append_span(
+            session.trace_id,
+            run_id=run.run_id,
+            span_type=SpanType.WORKSPACE,
+            status="collection_failed" if collection_status in {"FAILED", "PARTIAL_FAILED"} else "collected",
+            parent_span_id=run.span_id,
+            attributes=attributes,
+        )
+        if result is None:
+            return None
+        return replace(
+            result,
+            events=(
+                *result.events,
+                RuntimeEvent(
+                    "workspace_collection_completed",
+                    "WORKSPACE",
+                    {
+                        "status": collection_status,
+                        "artifact_count": attributes["artifact_count"],
+                        "failure_count": attributes["failure_count"],
+                    },
+                ),
+            ),
         )
 
     def _event_to_span(
@@ -1431,7 +1554,25 @@ class ControlPlaneService:
         if session.status != "ACTIVE":
             raise DomainError("INVALID_STATE", "Session 不是 ACTIVE 状态")
         deployment = self._require_active_deployment(identity, session.deployment_id)
-        resolved_agent = self._resolve_session_agent(identity, session, deployment)
+        resolved_agent = self._resolve_session_agent(
+            identity, session, deployment, conversation_id=conversation_id
+        )
+        if resolved_agent.workspace_profile is not None and conversation_id:
+            if self.workspace_service is None:
+                raise DomainError("WORKSPACE_PROVIDER_UNAVAILABLE", "当前服务没有 Workspace Provider")
+            workspace = self.workspace_service.ensure_workspace(
+                identity,
+                conversation_id,
+                workspace_profile_id=resolved_agent.workspace_profile.profile_id,
+                workspace_profile_version=resolved_agent.snapshot.workspace_profile_version or 1,
+            )
+            session.workspace_ref = workspace.storage_ref
+            resolved_agent = replace(
+                resolved_agent,
+                snapshot=replace(resolved_agent.snapshot, workspace_id=workspace.workspace_id),
+            )
+            if self.persistence is not None and hasattr(self.persistence, "save_session_workspace_ref"):
+                self.persistence.save_session_workspace_ref(identity, session.session_id, workspace.storage_ref)
         snapshot_data = asdict(resolved_agent.snapshot)
         snapshot_data["runtime_options"] = resolved_agent.snapshot.runtime_options.to_mapping(
             include_none=True
@@ -1738,6 +1879,19 @@ class ControlPlaneService:
             attributes={"employee_version": snapshot.employee_version},
         )
         run.span_id = run_span.span_id
+        if snapshot.workspace_id is not None:
+            self._append_span(
+                session.trace_id,
+                run_id=run.run_id,
+                span_type=SpanType.WORKSPACE,
+                status="ready",
+                parent_span_id=run.span_id,
+                attributes={
+                    "workspace_profile_id": snapshot.workspace_profile_id,
+                    "workspace_profile_version": snapshot.workspace_profile_version,
+                    "operation_allowlist": list(snapshot.workspace_operations),
+                },
+            )
         file_package_by_skill = {
             package.skill_id: package for package in snapshot.skill_file_packages
         }
@@ -1813,7 +1967,7 @@ class ControlPlaneService:
 
         try:
             runtime = self._runtime_for_run(session, run)
-            runtime_request = self._build_runtime_request(session, run, prompt, resolved_agent)
+            runtime_request = self._build_runtime_request(identity, session, run, prompt, resolved_agent)
         except DomainError as error:
             # Provider、能力、资源快照和 RuntimeRequest 均在模型 Turn 出站前校验。
             return finish_runtime_error(RuntimeStatus.FAILED, error.code)
@@ -1823,9 +1977,49 @@ class ControlPlaneService:
         except Exception as error:  # noqa: BLE001 - optional debug index cannot fail a Run.
             _logger.warning("reasoning capture index unavailable: %s", type(error).__name__)
 
+        workspace_lease = None
+        if run.snapshot.workspace_id is not None:
+            if self.workspace_service is None or run.snapshot.conversation_id is None:
+                return finish_runtime_error(RuntimeStatus.FAILED, "WORKSPACE_UNAVAILABLE")
+            timeout = (
+                run.snapshot.runtime_options.timeout_seconds
+                or 300
+            )
+            try:
+                workspace_lease = self.workspace_service.acquire_worker_lease(
+                    identity,
+                    run.snapshot.workspace_id,
+                    conversation_id=run.snapshot.conversation_id,
+                    run_id=run.run_id,
+                    worker_id=worker_id or f"sync-{identity.user_id}",
+                    ttl_seconds=min(max(timeout, 1), 3600),
+                )
+                runtime_request = replace(
+                    runtime_request,
+                    workspace_fencing_token=workspace_lease.lease_fencing_token,
+                )
+                self._append_span(
+                    session.trace_id,
+                    run_id=run.run_id,
+                    span_type=SpanType.WORKSPACE,
+                    status="mounted",
+                    parent_span_id=run.span_id,
+                    attributes={
+                        "workspace_id": workspace_lease.workspace_id,
+                        "fencing_token": workspace_lease.lease_fencing_token,
+                        "manifest_revision": workspace_lease.manifest_revision,
+                    },
+                )
+            except DomainError as error:
+                return finish_runtime_error(RuntimeStatus.FAILED, error.code)
+
         try:
             result = runtime.run(runtime_request)
+            result = self._collect_workspace_outputs(
+                identity, session, run, workspace_lease, worker_id, result
+            ) or result
         except DomainError as error:
+            self._collect_workspace_outputs(identity, session, run, workspace_lease, worker_id, None)
             if error.code in {
                 "ENGINE_CONFIGURATION_REQUIRED",
                 "ENGINE_CAPABILITY_UNSUPPORTED",
@@ -1837,8 +2031,33 @@ class ControlPlaneService:
             finish_runtime_error(RuntimeStatus.UNKNOWN, "RUNTIME_RESULT_UNKNOWN")
             raise
         except Exception:
+            self._collect_workspace_outputs(identity, session, run, workspace_lease, worker_id, None)
             finish_runtime_error(RuntimeStatus.UNKNOWN, "RUNTIME_RESULT_UNKNOWN")
             raise
+        finally:
+            if workspace_lease is not None and self.workspace_service is not None:
+                try:
+                    released_workspace = self.workspace_service.release_worker_lease(
+                        identity,
+                        workspace_lease.workspace_id,
+                        run_id=run.run_id,
+                        worker_id=workspace_lease.lease_worker_id or worker_id or f"sync-{identity.user_id}",
+                        fencing_token=workspace_lease.lease_fencing_token,
+                    )
+                    self._append_span(
+                        session.trace_id,
+                        run_id=run.run_id,
+                        span_type=SpanType.WORKSPACE,
+                        status="released",
+                        parent_span_id=run.span_id,
+                        attributes={
+                            "workspace_id": released_workspace.workspace_id,
+                            "fencing_token": released_workspace.lease_fencing_token,
+                            "manifest_revision": released_workspace.manifest_revision,
+                        },
+                    )
+                except Exception as error:  # noqa: BLE001 - lease expiry recovery must stay observable
+                    _logger.warning("释放 Workspace lease 失败: %s", type(error).__name__)
         session.runtime_session_ref = result.runtime_session_ref
         run.status = result.status
         # 失败 Runtime 的 text 可能是供应商诊断正文；错误只走稳定类别和 Trace 白名单。
@@ -1866,6 +2085,7 @@ class ControlPlaneService:
             engine_name=str(getattr(runtime, "engine_name", session.engine_name or "runtime")),
             runtime_session_ref=result.runtime_session_ref,
             runtime_result_ref=result.runtime_result_ref,
+            runtime_workspace_ref=result.runtime_workspace_ref,
         )
         tool_error_category = next(
             (
@@ -2218,7 +2438,7 @@ class ControlPlaneService:
         if session.runtime_session_ref is None:
             try:
                 session.runtime_session_ref = runtime.create_session(
-                    self._build_runtime_request(session, run, prompt, resolved_agent)
+                    self._build_runtime_request(identity, session, run, prompt, resolved_agent)
                 )
                 if hasattr(self.persistence, "save_session_runtime_refs"):
                     self.persistence.save_session_runtime_refs(

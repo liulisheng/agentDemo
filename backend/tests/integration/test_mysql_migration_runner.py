@@ -72,7 +72,7 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
 
     assert first.action is PreflightAction.APPLY_MIGRATIONS
     assert first.applied_migrations == (
-        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015"
+        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016"
     )
     assert second.action is PreflightAction.UP_TO_DATE
     assert second.applied_migrations == ()
@@ -80,9 +80,9 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 16
         cursor.execute("SELECT version FROM schema_migration_history ORDER BY version")
-        assert [row[0] for row in cursor.fetchall()] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        assert [row[0] for row in cursor.fetchall()] == list(range(1, 17))
     finally:
         cursor.close()
         connection.close()
@@ -383,6 +383,71 @@ def test_v015_down_restores_v014_without_deleting_media_assets(tmp_path: Path, d
         connection.close()
 
 
+def test_v016_down_drops_workspace_tables_and_preserves_existing_artifacts(
+    disposable_mysql_database,
+) -> None:
+    from agent_platform.infrastructure.migrations import MigrationRunner, split_sql_statements
+
+    database, config = disposable_mysql_database
+    migration_directory = Path(__file__).parents[3] / "docs" / "migrations"
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    MigrationRunner(connection_factory, migration_directory).apply()
+    connection = connection_factory()
+    cursor = connection.cursor()
+    platform_id, tenant_id = "p" * 26, "t" * 26
+    conversation_id, asset_id, artifact_id = "conversation-rollback", "a" * 26, "x" * 26
+    try:
+        cursor.execute(
+            "INSERT INTO platforms (platform_id,code,name,status) VALUES (%s,'rollback','回滚测试','ACTIVE')",
+            (platform_id,),
+        )
+        cursor.execute(
+            "INSERT INTO tenants (platform_id,tenant_id,code,name,status) VALUES (%s,%s,'rollback','回滚租户','ACTIVE')",
+            (platform_id, tenant_id),
+        )
+        cursor.execute(
+            "INSERT INTO users (platform_id,tenant_id,user_id,external_subject,username,display_name,status) "
+            "VALUES (%s,%s,%s,'subject','rollback-user','回滚用户','ACTIVE')",
+            (platform_id, tenant_id, "u" * 26),
+        )
+        cursor.execute(
+            "INSERT INTO conversations (platform_id,tenant_id,conversation_id,title,is_group,status,created_by,conversation_mode) "
+            "VALUES (%s,%s,%s,'回滚测试对话',FALSE,'ACTIVE',%s,'SINGLE_AGENT')",
+            (platform_id, tenant_id, conversation_id, "u" * 26),
+        )
+        cursor.execute(
+            "INSERT INTO media_assets (platform_id,tenant_id,asset_id,object_ref,filename,mime_type,size_bytes,"
+            "content_sha256,retention_policy,status) VALUES (%s,%s,%s,'object:rollback:asset','report.md',"
+            "'text/markdown',3,%s,'conversation','READY')",
+            (platform_id, tenant_id, asset_id, "a" * 64),
+        )
+        cursor.execute(
+            "INSERT INTO execution_artifacts (platform_id,tenant_id,artifact_id,conversation_id,media_asset_id,"
+            "object_ref,filename,mime_type,size_bytes,content_sha256,visibility,status) "
+            "VALUES (%s,%s,%s,%s,%s,'object:rollback:artifact','report.md','text/markdown',3,%s,'USER','READY')",
+            (platform_id, tenant_id, artifact_id, conversation_id, asset_id, "a" * 64),
+        )
+        connection.commit()
+        rollback = migration_directory.joinpath("V016__conversation_workspaces.down.sql").read_text(encoding="utf-8")
+        for statement in split_sql_statements(rollback):
+            cursor.execute(statement)
+        connection.commit()
+        cursor.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() "
+            "AND table_name IN ('conversation_workspaces','conversation_workspace_files')"
+        )
+        assert cursor.fetchall() == []
+        cursor.execute("SELECT COUNT(*) FROM execution_artifacts WHERE artifact_id=%s", (artifact_id,))
+        assert cursor.fetchone()[0] == 1
+        cursor.execute("SELECT COUNT(*) FROM media_assets WHERE asset_id=%s", (asset_id,))
+        assert cursor.fetchone()[0] == 1
+        cursor.execute("SELECT MAX(version) FROM schema_version")
+        assert cursor.fetchone()[0] == 15
+    finally:
+        cursor.close()
+        connection.close()
+
+
 def test_runner_blocks_checksum_mismatch_before_any_write(disposable_mysql_database) -> None:
     from agent_platform.infrastructure.migrations import MigrationRunner, PreflightAction
 
@@ -410,7 +475,7 @@ def test_runner_blocks_checksum_mismatch_before_any_write(disposable_mysql_datab
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 16
     finally:
         cursor.close()
         connection.close()
@@ -794,7 +859,7 @@ def test_v007_schema_has_tenant_keys_and_chinese_comments(disposable_mysql_datab
             ("fk_session_runtime_lease_run", "session_runtime_leases", "run_id", "runs"),
         } <= references
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 16
     finally:
         cursor.close()
         connection.close()
@@ -989,7 +1054,7 @@ def test_v008_model_management_schema_has_tenant_keys_and_chinese_comments(
         assert ("model_test_records", "connection_id", "model_connections", "connection_id") in foreign_keys
 
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 16
     finally:
         cursor.close()
         connection.close()
@@ -1067,7 +1132,7 @@ def test_v008_backfills_multiple_legacy_routes_to_one_tenant_connection(
         )
         assert [row[0] for row in cursor.fetchall()] == ["chat-model", "reasoning-model"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 16
     finally:
         cursor.close()
         connection.close()
@@ -1178,7 +1243,72 @@ def test_v009_runtime_configuration_schema_has_tenant_keys_and_chinese_comments(
         assert "INHERIT" in checks["ck_runtime_config_mode"]
         assert "OVERRIDE" in checks["ck_runtime_config_mode"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 16
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def test_v016_conversation_workspace_schema_has_chinese_comments_and_tenant_keys(
+    disposable_mysql_database,
+) -> None:
+    from agent_platform.infrastructure.migrations import MigrationRunner
+
+    database, config = disposable_mysql_database
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    MigrationRunner(
+        connection_factory,
+        Path(__file__).parents[3] / "docs" / "migrations",
+    ).apply()
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        expected = {"conversation_workspaces", "conversation_workspace_files"}
+        cursor.execute(
+            "SELECT table_name,table_comment FROM information_schema.tables "
+            "WHERE table_schema=DATABASE() AND table_name IN "
+            "('conversation_workspaces','conversation_workspace_files')"
+        )
+        comments = dict(cursor.fetchall())
+        assert set(comments) == expected
+        assert all(_has_chinese(value) for value in comments.values())
+
+        for table in expected:
+            cursor.execute(
+                "SELECT column_name,column_comment FROM information_schema.columns "
+                "WHERE table_schema=DATABASE() AND table_name=%s",
+                (table,),
+            )
+            columns = dict(cursor.fetchall())
+            assert columns
+            assert all(_has_chinese(comment) for comment in columns.values())
+
+        cursor.execute("SELECT MAX(version) FROM schema_version")
+        assert cursor.fetchone()[0] == 16
+        cursor.execute(
+            "SELECT index_name,non_unique FROM information_schema.statistics "
+            "WHERE table_schema=DATABASE() AND table_name='conversation_workspace_files' "
+            "AND index_name='uk_workspace_active_path'"
+        )
+        index_rows = cursor.fetchall()
+        assert index_rows
+        assert all(name == "uk_workspace_active_path" and non_unique == 0 for name, non_unique in index_rows)
+        cursor.execute(
+            "SELECT table_name,column_name,referenced_table_name,referenced_column_name "
+            "FROM information_schema.key_column_usage WHERE table_schema=DATABASE() "
+            "AND referenced_table_name IS NOT NULL AND table_name IN "
+            "('conversation_workspaces','conversation_workspace_files')"
+        )
+        foreign_keys = set(cursor.fetchall())
+        assert (
+            "conversation_workspaces", "conversation_id", "conversations", "conversation_id"
+        ) in foreign_keys
+        assert (
+            "conversation_workspaces", "workspace_profile_id", "workspace_profiles", "workspace_profile_id"
+        ) in foreign_keys
+        assert (
+            "conversation_workspace_files", "artifact_id", "execution_artifacts", "artifact_id"
+        ) in foreign_keys
     finally:
         cursor.close()
         connection.close()
@@ -1370,7 +1500,7 @@ def test_v009_backfills_independent_route_defaults_and_active_deployments(
         )
         assert cursor.fetchone()[0] == "legacy-gpt-local"
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 16
     finally:
         cursor.close()
         connection.close()
@@ -1394,13 +1524,18 @@ def test_v009_backfills_independent_route_defaults_and_active_deployments(
     assert migrated_session.model_route_snapshot == restored_route_snapshot
 
 
-def test_v009_down_restores_the_v008_schema_boundary(disposable_mysql_database) -> None:
+def test_v009_down_restores_the_v008_schema_boundary(tmp_path: Path, disposable_mysql_database) -> None:
     from agent_platform.infrastructure.migrations import MigrationRunner, split_sql_statements
 
     database, config = disposable_mysql_database
     migration_directory = Path(__file__).parents[3] / "docs" / "migrations"
     connection_factory = lambda: mysql.connect(**config, database=database)
-    MigrationRunner(connection_factory, migration_directory).apply()
+    v009_migrations = tmp_path / "migrations-v009"
+    v009_migrations.mkdir()
+    for version in range(1, 10):
+        migration = next(path for path in migration_directory.glob(f"V{version:03d}__*.sql") if ".down." not in path.name)
+        shutil.copyfile(migration, v009_migrations / migration.name)
+    MigrationRunner(connection_factory, v009_migrations).apply()
     connection = connection_factory()
     cursor = connection.cursor()
     try:
@@ -1411,7 +1546,7 @@ def test_v009_down_restores_the_v008_schema_boundary(disposable_mysql_database) 
             cursor.execute(statement)
         connection.commit()
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 15
+        assert cursor.fetchone()[0] == 8
         cursor.execute(
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
             "AND table_name IN ('model_route_bindings','deployment_runtime_config_versions')"

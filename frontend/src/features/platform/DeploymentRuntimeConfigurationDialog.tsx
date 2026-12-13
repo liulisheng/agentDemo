@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Modal, Space, Spin, Tag, Typography, message } from 'antd'
+import { Alert, Button, Checkbox, Input, InputNumber, Modal, Space, Spin, Tag, Typography, message } from 'antd'
 import { useEffect, useMemo, useState } from 'react'
 
 import {
   getDeploymentRuntimeConfig,
+  getWorkspaceProfileVersion,
+  createDeploymentWorkspaceProfile,
   getEffectiveEngineProfileDefault,
   getEffectiveModelRouteDefault,
   getEffectiveRuntimeStrategyDefault,
@@ -60,11 +62,23 @@ export function DeploymentRuntimeConfigurationDialog({
   const [responseVerbosity, setResponseVerbosity] = useState<RuntimeOptions['response_verbosity'] | 'INHERIT'>('INHERIT')
   const [reasoningBudget, setReasoningBudget] = useState<number | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [workspaceEnabled, setWorkspaceEnabled] = useState(false)
+  const [workspaceOperations, setWorkspaceOperations] = useState<string[]>(['read', 'create', 'edit'])
+  const [workspaceExtensions, setWorkspaceExtensions] = useState('.txt, .md, .csv, .json')
+  const [workspaceMaxFileBytes, setWorkspaceMaxFileBytes] = useState(10 * 1024 * 1024)
+  const [workspaceMaxFiles, setWorkspaceMaxFiles] = useState(100)
+  const [workspaceMaxTotalBytes, setWorkspaceMaxTotalBytes] = useState(100 * 1024 * 1024)
+  const [workspaceRecoveryDays, setWorkspaceRecoveryDays] = useState(7)
 
   const configQuery = useQuery({
     queryKey: ['deployment-runtime-config', fakeUser, deploymentId],
     queryFn: () => getDeploymentRuntimeConfig(deploymentId!, fakeUser),
     enabled: open && Boolean(deploymentId),
+  })
+  const workspacePolicyQuery = useQuery({
+    queryKey: ['workspace-profile-policy', fakeUser, configQuery.data?.revision?.workspace_profile_id, configQuery.data?.revision?.workspace_profile_version],
+    queryFn: () => getWorkspaceProfileVersion(configQuery.data!.revision!.workspace_profile_id!, configQuery.data!.revision!.workspace_profile_version!, fakeUser),
+    enabled: open && Boolean(configQuery.data?.revision?.workspace_profile_id && configQuery.data?.revision?.workspace_profile_version),
   })
   const profilesQuery = useQuery({
     queryKey: ['execution-profiles', fakeUser],
@@ -129,6 +143,7 @@ export function DeploymentRuntimeConfigurationDialog({
       setReasoningEffort('INHERIT')
       setResponseVerbosity('INHERIT')
       setReasoningBudget(null)
+      setWorkspaceEnabled(false)
       return
     }
     setMode(revision.mode)
@@ -143,14 +158,27 @@ export function DeploymentRuntimeConfigurationDialog({
     setReasoningEffort(options.reasoning_effort ?? 'INHERIT')
     setResponseVerbosity(options.response_verbosity ?? 'INHERIT')
     setReasoningBudget(options.reasoning_budget_tokens ?? null)
+    setWorkspaceEnabled(Boolean(revision.workspace_profile_id))
   }, [configQuery.data])
+
+  useEffect(() => {
+    const policy = workspacePolicyQuery.data
+    if (!policy) return
+    setWorkspaceEnabled(policy.files)
+    setWorkspaceOperations(policy.file_operations)
+    setWorkspaceExtensions(policy.allowed_extensions.join(', '))
+    setWorkspaceMaxFileBytes(policy.max_file_bytes)
+    setWorkspaceMaxFiles(policy.max_files)
+    setWorkspaceMaxTotalBytes(policy.max_total_bytes)
+    setWorkspaceRecoveryDays(policy.delete_recovery_days)
+  }, [workspacePolicyQuery.data])
 
   useEffect(() => {
     setFormError(null)
   }, [open, deploymentId])
 
   const saveMutation = useMutation({
-    mutationFn: ({ createAfterSave }: { createAfterSave: boolean }) => {
+    mutationFn: async ({ createAfterSave }: { createAfterSave: boolean }) => {
       if (!deploymentId || !configQuery.data) throw new Error('运行配置尚未读取完成')
       const runtime_options: RuntimeOptions = {
         ...(reasoningMode !== 'INHERIT' ? { reasoning_mode: reasoningMode } : {}),
@@ -174,6 +202,23 @@ export function DeploymentRuntimeConfigurationDialog({
         execution_profile_version: profile.version,
         model_route_id: useModelOverride ? routeValue : null,
         ...(Object.keys(runtime_options).length > 0 ? { runtime_options } : {}),
+      }
+      if (workspaceEnabled) {
+        const extensions = workspaceExtensions.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)
+        if (!extensions.length || extensions.some((item) => !/^\.[a-z0-9]{1,12}$/.test(item))) {
+          throw new Error('文件扩展名请使用逗号分隔的 .md、.csv 等后缀。')
+        }
+        if (!workspaceOperations.includes('read') || !workspaceOperations.some((operation) => ['create', 'edit', 'delete'].includes(operation))) {
+          throw new Error('启用文件工作区时需允许读取，并至少允许创建、编辑或删除其中一项。')
+        }
+        const policy = await createDeploymentWorkspaceProfile(deploymentId, {
+          files: true, file_operations: workspaceOperations, allowed_extensions: extensions,
+          max_file_bytes: workspaceMaxFileBytes, max_files: workspaceMaxFiles,
+          max_total_bytes: workspaceMaxTotalBytes, delete_recovery_days: workspaceRecoveryDays,
+        }, fakeUser)
+        Object.assign(input, { workspace_profile_id: policy.workspace_profile_id, workspace_profile_version: policy.workspace_profile_version })
+      } else {
+        Object.assign(input, { workspace_profile_id: null, workspace_profile_version: null })
       }
       return saveDeploymentRuntimeConfig(deploymentId, input, fakeUser)
     },
@@ -200,11 +245,13 @@ export function DeploymentRuntimeConfigurationDialog({
     effectiveRouteQuery.isPending,
     effectiveStrategyQuery.isPending,
     profileRows.length > 0 && profileVersionsQuery.isPending,
+    Boolean(configQuery.data?.revision?.workspace_profile_id) && workspacePolicyQuery.isPending,
   ].some(Boolean)
   const queryError = [
     configQuery.error,
     profilesQuery.error,
     profileVersionsQuery.error,
+    workspacePolicyQuery.error,
     routesQuery.error,
     providersQuery.error,
     effectiveEngineQuery.error,
@@ -224,7 +271,7 @@ export function DeploymentRuntimeConfigurationDialog({
   const selectedProfileUnsupported = selectedProfile?.runtime_policy_supported === false
   const hasUnsupportedLegacyOverrides = Boolean(
     revision && (
-      revision.workspace_profile_id || revision.sandbox_profile_id
+      revision.sandbox_profile_id
       || (Array.isArray(revision.approval_policy?.require_approval_for)
         && revision.approval_policy.require_approval_for.length > 0)
       || (typeof legacyApprovalName === 'string' && legacyApprovalName !== 'none')
@@ -262,6 +309,7 @@ export function DeploymentRuntimeConfigurationDialog({
         <Alert type="error" showIcon message="无法读取运行配置" description={(queryError as Error).message} action={<Button onClick={() => {
           void Promise.all([
             configQuery.refetch(), profilesQuery.refetch(), profileVersionsQuery.refetch(),
+            workspacePolicyQuery.refetch(),
             routesQuery.refetch(), providersQuery.refetch(), effectiveEngineQuery.refetch(),
             effectiveRouteQuery.refetch(), effectiveStrategyQuery.refetch(),
           ])
@@ -279,11 +327,30 @@ export function DeploymentRuntimeConfigurationDialog({
             <div className="deployment-runtime-current-revision"><Tag color="blue">配置修订 v{configQuery.data.runtime_config_version}</Tag><Text type="secondary">保存只影响新建的 Session；当前对话中的 Session 继续使用原快照。</Text></div>
           )}
           {hasUnsupportedLegacyOverrides && (
-            <Alert type="warning" showIcon message="当前修订包含未接入 Worker 的环境扩展字段" description="Workspace、Sandbox 或附加审批策略不会被本阶段 Runtime 消费；保存本表单会在下一修订中清除这些字段。" />
+            <Alert type="warning" showIcon message="当前修订包含未接入 Worker 的环境扩展字段" description="Sandbox 或附加审批策略不会被本阶段 Runtime 消费；保存本表单会在下一修订中清除这些字段。" />
           )}
           {selectedProfileUnsupported && (
             <Alert type="warning" showIcon message="当前 Profile 含未接入 Worker 的环境策略" description="请改选一个只配置引擎的 Profile，或先在“模型管理 · 默认运行环境”创建同 ID 新版本并清除历史字段。" />
           )}
+
+          <section className="deployment-workspace-policy" aria-labelledby="deployment-workspace-policy-title">
+            <div className="deployment-workspace-policy-heading">
+              <div><Text strong id="deployment-workspace-policy-title">会话文件工作区</Text><Text type="secondary">配置员工可创建、编辑和删除的文件范围。</Text></div>
+              <Checkbox checked={workspaceEnabled} disabled={!canEdit} onChange={(event) => setWorkspaceEnabled(event.target.checked)}>启用</Checkbox>
+            </div>
+            <Alert type="info" showIcon message="删除权限仅作用于当前会话工作区" description="员工仅在用户明确要求时软删除当前会话中的文件；文件可在恢复期内恢复，已交付 Artifact 保持只读。" />
+            <div className="deployment-workspace-policy-grid">
+              <label>允许的文件操作<Checkbox.Group disabled={!canEdit || !workspaceEnabled} options={[
+                { label: '读取', value: 'read' }, { label: '创建', value: 'create' }, { label: '编辑', value: 'edit' }, { label: '删除（可恢复）', value: 'delete' },
+              ]} value={workspaceOperations} onChange={(values) => setWorkspaceOperations(values.map(String))} /></label>
+              <label>允许的扩展名<Input aria-label="允许的扩展名" disabled={!canEdit || !workspaceEnabled} value={workspaceExtensions} onChange={(event) => setWorkspaceExtensions(event.target.value)} /></label>
+              <label>单文件上限（字节）<InputNumber aria-label="单文件上限（字节）" min={1} max={104857600} disabled={!canEdit || !workspaceEnabled} value={workspaceMaxFileBytes} onChange={(value) => setWorkspaceMaxFileBytes(Number(value ?? 1))} /></label>
+              <label>文件数量上限<InputNumber aria-label="文件数量上限" min={1} max={10000} disabled={!canEdit || !workspaceEnabled} value={workspaceMaxFiles} onChange={(value) => setWorkspaceMaxFiles(Number(value ?? 1))} /></label>
+              <label>总空间上限（字节）<InputNumber aria-label="总空间上限（字节）" min={1} max={1073741824} disabled={!canEdit || !workspaceEnabled} value={workspaceMaxTotalBytes} onChange={(value) => setWorkspaceMaxTotalBytes(Number(value ?? 1))} /></label>
+              <label>删除恢复期（天）<InputNumber aria-label="删除恢复期（天）" min={1} max={30} disabled={!canEdit || !workspaceEnabled || !workspaceOperations.includes('delete')} value={workspaceRecoveryDays} onChange={(value) => setWorkspaceRecoveryDays(Number(value ?? 1))} /></label>
+            </div>
+            <Text type="secondary">每次保存会生成新的策略版本，只作用于之后创建的 Session。当前租户成员只能查看。</Text>
+          </section>
 
           {mode === 'OVERRIDE' ? (
             <div className="runtime-resource-card">

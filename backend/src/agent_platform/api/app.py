@@ -25,13 +25,16 @@ from agent_platform.adapters.runtime.codex_app_server import (
 )
 from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
 from agent_platform.adapters.secrets import EnvironmentSecretProvider
+from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
 from agent_platform.api.routes import router
 from agent_platform.application.artifacts import ArtifactService
 from agent_platform.application.catalog_service import CatalogService, InMemoryCatalogRepository
 from agent_platform.application.control_plane import ControlPlaneService
 from agent_platform.application.conversation_turns import ConversationTurnService
+from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
 from agent_platform.application.conversations import ConversationService
 from agent_platform.application.deployment_runtime import DeploymentRuntimeConfigService
+from agent_platform.application.workspace_artifacts import WorkspaceArtifactCollector
 from agent_platform.application.engine_providers import (
     EngineProviderCapabilities,
     EngineProviderRegistry,
@@ -66,7 +69,11 @@ from agent_platform.infrastructure.mysql_orchestration import MySqlOrchestration
 from agent_platform.infrastructure.mysql_reasoning_debug import MySqlReasoningDebugRepository
 from agent_platform.infrastructure.mysql_storage import MySqlMediaAssetRepository
 from agent_platform.infrastructure.mysql_teams import MySqlTeamRepository
+from agent_platform.infrastructure.mysql_workspaces import MySqlConversationWorkspaceRepository
 from agent_platform.infrastructure.orchestration_repository import InMemoryOrchestrationRepository
+from agent_platform.infrastructure.workspace_repository import (
+    InMemoryConversationWorkspaceRepository,
+)
 from agent_platform.ports.catalog_repository import CatalogRepository
 from agent_platform.ports.conversation_repository import ConversationRepository
 from agent_platform.ports.execution_repository import ExecutionRepository
@@ -89,6 +96,8 @@ def create_app(
     team_repository=None,
     orchestration_repository=None,
     artifact_repository=None,
+    workspace_repository=None,
+    workspace_provider=None,
     mcp_repository: McpRepository | None = None,
     resource_center_repository: ResourceCenterRepository | None = None,
     object_store: ObjectStore | None = None,
@@ -162,6 +171,20 @@ def create_app(
     )
     app.state.engine_provider_registry = resolved_engine_providers
     app.state.conversation_service = ConversationService(conversation_repository, object_store)
+    resolved_workspace_repository = workspace_repository
+    if resolved_workspace_repository is None and resolved_mode == "mysql":
+        connection_factory = getattr(execution_repository, "_connection_factory", None)
+        if not callable(connection_factory):
+            raise ValueError("MySQL 模式必须提供 Workspace 仓储 connection factory")
+        resolved_workspace_repository = MySqlConversationWorkspaceRepository(connection_factory)
+    resolved_workspace_repository = resolved_workspace_repository or InMemoryConversationWorkspaceRepository()
+    app.state.workspace_repository = resolved_workspace_repository
+    app.state.workspace_service = ConversationWorkspaceService(
+        resolved_workspace_repository,
+        app.state.conversation_service,
+        catalog.repository.get_workspace_profile,
+        storage_provider=workspace_provider,
+    )
     app.state.team_service = TeamService(team_repository)
     app.state.team_conversation_service = TeamConversationService(
         app.state.conversation_service, app.state.team_service
@@ -172,6 +195,16 @@ def create_app(
     )
     app.state.artifact_repository = artifact_repository or InMemoryArtifactRepository()
     app.state.artifact_service = ArtifactService(app.state.artifact_repository, object_store)
+    app.state.workspace_artifact_collector = (
+        WorkspaceArtifactCollector(
+            app.state.workspace_service,
+            app.state.artifact_service,
+            workspace_provider,
+            catalog.repository.get_workspace_profile,
+        )
+        if workspace_provider is not None
+        else None
+    )
     app.state.worker_pool_registry = WorkerPoolRegistry()
     team_max_workers = int(os.environ.get("AGENT_PLATFORM_TEAM_MAX_WORKERS", "8"))
     from agent_platform.application.engine_providers import normalize_engine_provider_name
@@ -211,6 +244,8 @@ def create_app(
         runtime_defaults=app.state.runtime_defaults_service,
         engine_providers=resolved_engine_providers,
         reasoning_payload_repository=reasoning_debug_repository,
+        workspace_service=app.state.workspace_service,
+        workspace_artifact_collector=app.state.workspace_artifact_collector,
     )
     app.state.conversation_turn_service = ConversationTurnService(
         app.state.conversation_service,
@@ -308,7 +343,21 @@ def create_app_from_environment() -> FastAPI:
     mode = os.environ.get("AGENT_PLATFORM_MODE")
     runtime_engine = _runtime_engine_from_environment(mode)
     if mode == "fake":
-        return create_app(mode="fake")
+        data_root = Path(
+            os.environ.get(
+                "AGENT_PLATFORM_DATA_ROOT",
+                str(Path.home() / ".local" / "share" / "agent-platform-fake"),
+            )
+        ).expanduser().resolve()
+        root = Path(__file__).resolve().parents[4]
+        if data_root == root or root in data_root.parents:
+            raise RuntimeError("AGENT_PLATFORM_DATA_ROOT 必须位于代码仓库和 Web root 之外")
+        # Fake 模式用于本地功能验收，也需要真实的隔离目录和对象文件才能验证工作区交付链。
+        return create_app(
+            mode="fake",
+            workspace_provider=LocalWorkspaceProvider(data_root / "workspaces"),
+            object_store=LocalObjectStore(data_root / "objects"),
+        )
     if mode != "mysql":
         raise RuntimeError("必须显式设置 AGENT_PLATFORM_MODE=mysql 或 AGENT_PLATFORM_MODE=fake")
     if os.environ.get("AGENT_PLATFORM_IDENTITY_PROVIDER") != "fake":
@@ -373,7 +422,8 @@ def create_app_from_environment() -> FastAPI:
             encryption_key_version=key_version,
             key_provider=key_provider,
         )
-        runtime_adapter = _build_runtime_adapter(runtime_engine, data_root)
+        workspace_provider = LocalWorkspaceProvider(data_root / "workspaces")
+        runtime_adapter = _build_runtime_adapter(runtime_engine, data_root, workspace_provider)
         engine_provider_registry = EngineProviderRegistry.for_runtime(runtime_adapter)
         codex_adapter = _register_codex_app_server_provider(
             engine_provider_registry,
@@ -393,6 +443,8 @@ def create_app_from_environment() -> FastAPI:
             team_repository=MySqlTeamRepository(pool.connection),
             orchestration_repository=MySqlOrchestrationRepository(pool.connection),
             artifact_repository=MySqlArtifactRepository(pool.connection),
+            workspace_repository=MySqlConversationWorkspaceRepository(pool.connection),
+            workspace_provider=workspace_provider,
             mcp_repository=MySqlMcpRepository(pool.connection),
             resource_center_repository=MySqlResourceCenterRepository(pool.connection),
             object_store=object_store,
@@ -468,7 +520,9 @@ def _register_codex_app_server_provider(
     return adapter
 
 
-def _build_runtime_adapter(runtime_engine: str, state_root: Path) -> RuntimeAdapter:
+def _build_runtime_adapter(
+    runtime_engine: str, state_root: Path, workspace_provider: LocalWorkspaceProvider | None = None
+) -> RuntimeAdapter:
     """根据明确配置构造 Worker Runtime；缺省保留 Fake，不在 API 启动时猜测凭据。"""
 
     if runtime_engine == "fake":
@@ -533,6 +587,48 @@ def _build_runtime_adapter(runtime_engine: str, state_root: Path) -> RuntimeAdap
                     {"model_route_id": model_snapshot.route_id},
                 ) from error
         proxy_launches = []
+        workspace_environment: dict[str, str] = {}
+        if runtime_request.workspace_ref is not None:
+            platform_id = runtime_request.metadata.get("platform_id")
+            tenant_id = runtime_request.metadata.get("tenant_id")
+            if workspace_provider is None or not platform_id or not tenant_id:
+                raise DomainError("WORKSPACE_UNAVAILABLE", "Run 缺少可信 Workspace Provider 上下文")
+            workspace_root = workspace_provider.root_for_id(
+                platform_id, tenant_id, runtime_request.workspace_ref
+            )
+            workspace_environment = {
+                "AGENT_PLATFORM_WORKSPACE_ROOT": str(workspace_root),
+                "AGENT_PLATFORM_WORKSPACE_ID": runtime_request.workspace_ref,
+                "AGENT_PLATFORM_WORKSPACE_LEASE_FILE": str(
+                    workspace_provider.lease_file_for(platform_id, tenant_id, runtime_request.workspace_ref)
+                ),
+                "AGENT_PLATFORM_WORKSPACE_TRASH_ROOT": str(
+                    workspace_provider.trash_root_for(platform_id, tenant_id, runtime_request.workspace_ref)
+                ),
+                "AGENT_PLATFORM_WORKSPACE_OPERATIONS": ",".join(runtime_request.workspace_operations),
+                "AGENT_PLATFORM_WORKSPACE_FENCING_TOKEN": str(
+                    runtime_request.workspace_fencing_token or 0
+                ),
+                "AGENT_PLATFORM_WORKSPACE_EXTENSIONS": json.dumps(
+                    runtime_request.workspace_allowed_extensions, ensure_ascii=False
+                ),
+            }
+            if runtime_request.workspace_max_file_bytes is not None:
+                workspace_environment["AGENT_PLATFORM_WORKSPACE_MAX_FILE_BYTES"] = str(
+                    runtime_request.workspace_max_file_bytes
+                )
+            if runtime_request.workspace_max_files is not None:
+                workspace_environment["AGENT_PLATFORM_WORKSPACE_MAX_FILES"] = str(
+                    runtime_request.workspace_max_files
+                )
+            if runtime_request.workspace_max_total_bytes is not None:
+                workspace_environment["AGENT_PLATFORM_WORKSPACE_MAX_TOTAL_BYTES"] = str(
+                    runtime_request.workspace_max_total_bytes
+                )
+            if runtime_request.workspace_delete_recovery_days is not None:
+                workspace_environment["AGENT_PLATFORM_WORKSPACE_DELETE_RECOVERY_DAYS"] = str(
+                    runtime_request.workspace_delete_recovery_days
+                )
         for runtime_server in mcp_servers:
             server_profile = runtime_server.profile
             host = McpStdioHost(
@@ -577,7 +673,7 @@ def _build_runtime_adapter(runtime_engine: str, state_root: Path) -> RuntimeAdap
                 and runtime_request.employee_context.model_alias
                 else model
             ),
-            env=model_environment,
+            env={**model_environment, **workspace_environment},
             mcp_proxy_launches=tuple(proxy_launches),
             local_config=local_config,
         )

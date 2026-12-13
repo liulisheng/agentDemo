@@ -7,6 +7,7 @@ from agent_platform.application.artifacts import ArtifactService
 from agent_platform.application.catalog_service import CatalogService
 from agent_platform.application.control_plane import ControlPlaneService
 from agent_platform.application.conversation_turns import ConversationTurnService
+from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
 from agent_platform.application.conversations import ConversationService
 from agent_platform.application.deployment_runtime import DeploymentRuntimeConfigService
 from agent_platform.application.engine_providers import EngineProviderRegistry
@@ -63,6 +64,12 @@ def conversation_turn_service(request: Request) -> ConversationTurnService:
     """读取串联员工快照、消息对象和 Run 联合事务的 turn 服务。"""
 
     return request.app.state.conversation_turn_service
+
+
+def conversation_workspace_service(request: Request) -> ConversationWorkspaceService:
+    """读取 Conversation 文件工作区的租户授权、租约与清单服务。"""
+
+    return request.app.state.workspace_service
 
 
 def team_service(request: Request) -> TeamService:

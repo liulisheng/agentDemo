@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 from agent_platform.api.app import create_app, create_app_from_environment
 from agent_platform.application.catalog_service import InMemoryCatalogRepository
 from agent_platform.application.reasoning_debug import InMemoryReasoningDebugRepository
+from agent_platform.infrastructure.workspace_repository import (
+    InMemoryConversationWorkspaceRepository,
+)
 
 
 def test_mysql_mode_fails_closed_without_all_persistent_adapters() -> None:
@@ -19,12 +22,81 @@ def test_environment_entrypoint_requires_explicit_mode(monkeypatch) -> None:
         create_app_from_environment()
 
 
-def test_environment_fake_mode_is_explicit_and_needs_no_mysql(monkeypatch) -> None:
+def test_environment_fake_mode_is_explicit_and_provisions_workspace_storage(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("AGENT_PLATFORM_MODE", "fake")
+    monkeypatch.setenv("AGENT_PLATFORM_DATA_ROOT", str(tmp_path / "agent-platform-data"))
     monkeypatch.delenv("AGENT_PLATFORM_RUNTIME_ENGINE", raising=False)
     monkeypatch.delenv("MYSQL_HOST", raising=False)
     with TestClient(create_app_from_environment()) as client:
         assert client.get("/api/health").json() == {"status": "ok"}
+        assert client.app.state.workspace_artifact_collector is not None
+        assert client.app.state.workspace_service._storage_provider is not None
+        assert client.app.state.artifact_service.object_store is not None
+
+
+def test_fake_single_agent_turn_creates_workspace_and_exposes_its_pinned_policy(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("AGENT_PLATFORM_MODE", "fake")
+    monkeypatch.setenv("AGENT_PLATFORM_DATA_ROOT", str(tmp_path / "agent-platform-data"))
+    headers = {"X-Fake-User": "admin-local"}
+    with TestClient(create_app_from_environment()) as client:
+        skill = client.post(
+            "/api/v1/skills", headers=headers,
+            json={"name": "文件验收 Skill", "skill_type": "instruction", "instruction": "按授权在当前会话工作区处理文件"},
+        ).json()
+        assert client.post(f"/api/v1/skills/{skill['id']}/publish", headers=headers).status_code == 200
+        employee = client.post(
+            "/api/v1/digital-employees", headers=headers,
+            json={"name": "文件验收员工", "role_name": "文件助手", "description": "Fake 模式文件工作区验收"},
+        ).json()
+        assert client.post(
+            f"/api/v1/digital-employees/{employee['id']}/versions", headers=headers,
+            json={"system_prompt": "按用户请求处理文件", "skill_ids": [skill["id"]]},
+        ).status_code == 201
+        assert client.post(
+            f"/api/v1/digital-employees/{employee['id']}/versions/1/publish", headers=headers
+        ).status_code == 200
+        profile = client.post(
+            "/api/v1/execution-profiles", headers=headers, json={"engine_name": "codex_cli"}
+        ).json()
+        deployment = client.post(
+            "/api/v1/deployments", headers=headers,
+            json={"employee_id": employee["id"], "version": 1},
+        ).json()
+        policy = client.post(
+            f"/api/v1/deployments/{deployment['id']}/workspace-profile", headers=headers,
+            json={"files": True, "file_operations": ["read", "create", "edit"], "allowed_extensions": [".txt"],
+                  "max_file_bytes": 1024, "max_files": 10, "max_total_bytes": 4096, "delete_recovery_days": 7},
+        ).json()
+        config = client.put(
+            f"/api/v1/deployments/{deployment['id']}/runtime-config", headers=headers,
+            json={"expected_config_version": None, "mode": "OVERRIDE",
+                  "execution_profile_id": profile["id"], "execution_profile_version": profile["version"],
+                  "workspace_profile_id": policy["workspace_profile_id"],
+                  "workspace_profile_version": policy["workspace_profile_version"]},
+        )
+        assert config.status_code == 200, config.text
+        session = client.post("/api/v1/sessions", headers=headers, json={"deployment_id": deployment["id"]}).json()
+        conversation = client.post(
+            "/api/v1/conversations", headers=headers,
+            json={"title": "Fake 文件验收", "conversation_mode": "SINGLE_AGENT"},
+        ).json()
+        assert client.post(
+            f"/api/v1/conversations/{conversation['id']}/bindings", headers=headers,
+            json={"employee_id": employee["id"], "employee_name": employee["name"], "session_id": session["id"]},
+        ).status_code == 201
+        turn = client.post(
+            f"/api/v1/conversations/{conversation['id']}/turns", headers=headers,
+            json={"text": "生成一个测试文本文件", "idempotency_key": "fake-workspace-turn", "employee_id": employee["id"]},
+        )
+        assert turn.status_code == 202, turn.text
+        workspace = client.get(f"/api/v1/conversations/{conversation['id']}/workspace", headers=headers)
+        assert workspace.status_code == 200
+        assert workspace.json()["enabled"] is True
+        assert workspace.json()["workspace_profile_version"] == 1
+        run = client.get(f"/api/v1/runs/{turn.json()['run_id']}", headers=headers).json()
+        assert run["snapshot"]["workspace_profile_id"] == policy["workspace_profile_id"]
+        assert run["snapshot"]["workspace_profile_version"] == 1
+        assert run["snapshot"]["workspace_file_operations"] == ["read", "create", "edit"]
 
 
 def test_mysql_runtime_defaults_to_deepseek_harness(monkeypatch) -> None:
@@ -483,6 +555,7 @@ def test_mysql_application_closes_resources_on_shutdown() -> None:
         mcp_repository=object(),
         resource_center_repository=object(),
         object_store=object(),
+            workspace_repository=InMemoryConversationWorkspaceRepository(),
         reasoning_debug_repository=InMemoryReasoningDebugRepository(),
         lifecycle_resources=(resource,),
     )

@@ -22,6 +22,11 @@ import {
   submitConversationTurn,
   deleteRunReasoning,
   updateReasoningPolicy,
+  getConversationWorkspace,
+  listConversationWorkspaceFiles,
+  listConversationArtifacts,
+  previewArtifact,
+  downloadArtifact,
 } from '../../api/client'
 import type {
   ConversationApiSummary,
@@ -159,28 +164,42 @@ function attributeText(attributes: Record<string, unknown>, ...keys: string[]): 
   return undefined
 }
 
-function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
+function mapTrace(trace: RunTrace | undefined, currentRunStatus?: WorkbenchRunStatus): WorkbenchTimelineEvent[] {
   if (!trace) return []
   const toolNameByCallId = new Map<string, string>()
+  const toolResultByCallId = new Map<string, RunTrace['spans'][number]>()
   for (const span of trace.spans) {
-    if (span.attributes.event_type !== 'tool/call') continue
-    const callId = attributeText(span.attributes, 'call_id')
-    const toolName = attributeText(span.attributes, 'tool_name', 'remote_tool_name', 'name')
-    if (callId && toolName) toolNameByCallId.set(callId, toolName)
+    const eventType = attributeText(span.attributes, 'event_type')
+    const callId = attributeText(span.attributes, 'tool_call_id', 'call_id')
+    if (!callId) continue
+    if (eventType === 'tool/call') {
+      const toolName = attributeText(span.attributes, 'tool_name', 'remote_tool_name', 'name')
+      if (toolName) toolNameByCallId.set(callId, toolName)
+    } else if (eventType === 'tool/result') {
+      toolResultByCallId.set(callId, span)
+    }
   }
 
   return trace.spans.map((span) => {
     const eventType = attributeText(span.attributes, 'event_type')
-    const toolCallId = attributeText(span.attributes, 'tool_call_id')
+    const toolCallId = attributeText(span.attributes, 'tool_call_id', 'call_id')
     const toolName = attributeText(span.attributes, 'tool_name', 'remote_tool_name', 'name')
       ?? (toolCallId ? toolNameByCallId.get(toolCallId) : undefined)
     const status = traceStatusLabel(span.status)
+    // 根 Run span 只在启动时写入 running；展示时以 Run 查询的最新状态为准，避免结束后仍显示进行中。
+    const displayStatus = span.span_type === 'run'
+      ? runStatusLabel(currentRunStatus) ?? status
+      : status
     const createdAt = attributeText(span.attributes, 'created_at')
+    const actionableRunStatus = span.span_type === 'run' && currentRunStatus
+      ? currentRunStatus.toLowerCase()
+      : span.status.toLowerCase()
+    const actionableState = ['awaiting_approval', 'failed', 'rejected', 'cancelled', 'unknown'].includes(actionableRunStatus)
     const phaseExplanation: Record<string, { label: string; text: string; status: string }> = {
-      reasoning_started: { label: '思考中', text: '员工正在整理任务约束和执行计划。可按权限查看脱敏思考链。', status: '进行中' },
-      'reasoning/start': { label: '思考中', text: '员工正在整理任务约束和执行计划。可按权限查看脱敏思考链。', status: '进行中' },
-      reasoning_completed: { label: '思考完成', text: '推理阶段已完成，准备生成答复或调用工具。', status: '已完成' },
-      'reasoning/end': { label: '思考完成', text: '推理阶段已完成，准备生成答复或调用工具。', status: '已完成' },
+      reasoning_started: { label: '模型处理', text: '员工正在分析任务。', status: '进行中' },
+      'reasoning/start': { label: '模型处理', text: '员工正在分析任务。', status: '进行中' },
+      reasoning_completed: { label: '模型处理', text: '模型分析阶段已完成。', status: '已完成' },
+      'reasoning/end': { label: '模型处理', text: '模型分析阶段已完成。', status: '已完成' },
     }
     const phase = eventType ? phaseExplanation[eventType] : undefined
     if (phase) {
@@ -191,14 +210,15 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
         status: phase.status,
         text: phase.text,
         detail: eventType,
+        internal: true,
         createdAt,
       }
     }
     const visibleSpanPhase: Record<string, { label: string; text: string }> = {
-      context: { label: '上下文准备', text: '已整理本次 Run 固定的员工指令、Skill 和可用工具权限摘要。' },
-      model: { label: '模型处理', text: '员工正在分析任务或生成答复。' },
       approval: { label: '等待审批', text: '当前步骤需要授权确认后继续。' },
-      result: { label: '结果汇总', text: '本轮运行结果已整理并固定。' },
+      context: { label: '上下文已准备', text: '员工指令、Skill 和工具权限已为本次 Run 固定。' },
+      model: { label: '模型处理', text: '模型正在分析任务或生成答复。' },
+      result: { label: '结果已保存', text: '本轮 Run 的最终结果已记录。' },
     }
     const visiblePhase = visibleSpanPhase[span.span_type]
     if (visiblePhase) {
@@ -209,6 +229,7 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
         status,
         text: visiblePhase.text,
         detail: eventType,
+        internal: span.span_type !== 'approval' && !actionableState,
         createdAt,
       }
     }
@@ -216,30 +237,44 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
       const toolLabel = readableToolName(toolName)
       if (eventType === 'tool/result') {
         const failed = span.attributes.is_error === true
+        const matchingCall = trace.spans.find((candidate) =>
+          attributeText(candidate.attributes, 'event_type') === 'tool/call'
+          && attributeText(candidate.attributes, 'call_id', 'tool_call_id') === toolCallId,
+        )
         return {
           id: `span-${span.id}`,
           role: 'tool',
-          label: '工具结果',
+          label: `工具结果 · ${toolLabel}`,
           toolName,
           status: failed ? '失败' : '成功',
           text: failed
-            ? `${toolLabel}返回错误；请查看 Trace 和错误信息。`
-            : `${toolLabel}返回结果。`,
+            ? matchingCall ? '工具返回错误；原始结果正文已隐藏。' : `${toolLabel}执行失败；请查看安全错误摘要。`
+            : matchingCall ? '工具结果已记录；原始结果正文未写入 Trace。' : `${toolLabel}已完成。`,
           detail: toolName,
+          internal: Boolean(matchingCall),
           createdAt,
         }
       }
       if (eventType === 'tool/call') {
         const awaitingApproval = span.status === 'awaiting_approval'
+        const callId = attributeText(span.attributes, 'call_id', 'tool_call_id')
+        const result = callId ? toolResultByCallId.get(callId) : undefined
+        const failed = result?.attributes.is_error === true
         return {
           id: `span-${span.id}`,
           role: 'tool',
-          label: awaitingApproval ? '审批预览' : '工具调用',
+          label: awaitingApproval ? '审批预览' : '工具操作',
           toolName,
-          status: awaitingApproval ? '等待你确认' : status,
+          status: awaitingApproval ? '等待你确认' : failed ? '失败' : result ? '成功' : status,
           text: awaitingApproval
             ? `${toolLabel}的预览已生成，等待 Run 发起人确认。`
-            : `${toolLabel}。`,
+            : failed
+              ? `${toolLabel}执行失败；请展开执行详情查看脱敏摘要。`
+              : result
+                ? `${toolLabel} · 已完成`
+                : span.status === 'running'
+                  ? `${toolLabel}正在执行。`
+                  : `执行${toolLabel}。`,
           detail: toolName,
           createdAt,
         }
@@ -256,41 +291,60 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
       }
     }
 
-    const eventExplanation: Record<string, string> = {
-      'agent/inbox/spliced': 'Harness 整理当前会话中与本轮有关的消息。',
-      'turn/start': '开始处理这一轮任务。',
-      'step/start': '开始一个模型或内部执行步骤。',
-      'system/message': '员工指令和系统规则已装入本轮上下文。',
-      'user/message': '当前用户请求已传给 Harness。',
-      'request/header': '正在准备模型请求。',
-      'request/context': '正在整理发送给模型的上下文。',
-      'session/title': '更新 Harness 内部会话标题。',
-      'assistant/message': '模型生成了一条阶段性消息。',
-      'step/end': '一个内部执行步骤结束。',
-      'turn/end': '本轮模型处理结束。',
+    const eventExplanation: Record<string, { label: string; text: string }> = {
+      'agent/inbox/spliced': { label: '整理本轮对话信息', text: '已从当前会话中整理出本轮要处理的消息。' },
+      'turn/start': { label: '开始处理任务', text: '员工开始处理这一轮任务。' },
+      'step/start': { label: '模型步骤开始', text: '开始一个模型处理步骤。' },
+      'system/message': { label: '加载员工指令', text: '本次 Run 使用的员工指令已载入。' },
+      'user/message': { label: '接收任务', text: '已将你的请求交给员工处理。' },
+      'request/header': { label: '准备模型请求', text: '正在准备模型调用所需的请求信息。' },
+      'request/context': { label: '整理模型输入', text: '正在整理本次模型调用需要的上下文。' },
+      'session/title': { label: '更新会话标题', text: '已更新 Harness 会话标题。' },
+      'assistant/message': { label: '模型阶段答复', text: '模型返回一个阶段性结果。' },
+      'step/end': { label: '模型步骤完成', text: '一个模型处理步骤已经完成。' },
+      'turn/end': { label: '模型处理完成', text: '本轮模型处理已经结束。' },
+      workspace_collection_completed: { label: '文件收集完成', text: '工作区文件已检查并登记交付状态。' },
     }
     const spanExplanation: Record<string, { label: string; text: string }> = {
-      session: { label: '会话准备', text: '创建或恢复员工会话。' },
-      run: { label: '任务生命周期', text: '记录本轮 Run 的启动与结束状态。' },
-      skill: { label: 'Skill 加载', text: '选择本次 Run 固定版本的 Skill。' },
-      context: { label: '上下文准备', text: '整理员工指令、Skill 和工具权限。' },
+      session: { label: '会话已准备', text: '员工会话已创建或恢复。' },
+      run: { label: '任务运行状态', text: `本轮任务状态：${status}。` },
+      skill: { label: 'Skill 已加载', text: '本次 Run 固定版本的 Skill 已选定。' },
+      context: { label: '上下文已准备', text: '员工指令、Skill 和工具权限已为本次 Run 固定。' },
       model: { label: '模型处理', text: '模型正在分析任务或生成答复。' },
-      result: { label: '结果收尾', text: '保存本轮 Run 的最终结果。' },
-      runtime: { label: 'Harness 内部事件', text: 'Harness 执行过程中的内部状态。' },
+      result: { label: '结果已保存', text: '本轮 Run 的最终结果已记录。' },
+      runtime: { label: '其他执行步骤', text: '运行时完成一个内部步骤。' },
     }
-    const explanation = spanExplanation[span.span_type] ?? {
-      label: '执行详情',
-      text: '运行时内部状态。',
+    const workspaceExplanation: Record<string, { label: string; text: string }> = {
+      ready: { label: '工作区已准备', text: '已为本次对话分配隔离的文件工作区。' },
+      mounted: { label: '工作区已挂载', text: '当前 Run 已获得本会话工作区租约。' },
+      collected: { label: '文件已收集', text: 'Run 完成后已检查文件变更并登记交付状态。' },
+      released: { label: '工作区租约已释放', text: '当前 Run 已释放文件操作租约。' },
+      failed: { label: '工作区准备失败', text: '文件工作区未能准备完成。' },
     }
-    const rawEventText = eventType ? eventExplanation[eventType] : undefined
+    const explanation = span.span_type === 'workspace'
+      ? workspaceExplanation[span.status.toLowerCase()] ?? { label: '工作区状态', text: `工作区状态：${status}。` }
+      : spanExplanation[span.span_type] ?? { label: '其他执行步骤', text: '运行时完成一个内部步骤。' }
+    const eventExplanationForSpan = eventType ? eventExplanation[eventType] : undefined
+    const isUnknownRuntimeEvent = span.span_type === 'runtime' && !eventExplanationForSpan
+    const actionableRunLabel: Record<string, string> = {
+      failed: '运行失败',
+      rejected: '运行已拒绝',
+      cancelled: '运行已取消',
+      unknown: '结果待对账',
+      awaiting_approval: '等待审批',
+    }
     return {
       id: `span-${span.id}`,
       role: 'run',
-      label: explanation.label,
-      status,
-      text: rawEventText ?? explanation.text,
-      detail: eventType,
-      internal: true,
+      label: actionableState
+        ? (actionableRunLabel[actionableRunStatus] ?? explanation.label)
+        : eventExplanationForSpan?.label ?? explanation.label,
+      status: displayStatus,
+      text: actionableState
+        ? (eventExplanationForSpan?.text ?? `运行状态：${displayStatus}。请查看可用的错误摘要或下一步操作。`)
+        : (eventExplanationForSpan?.text ?? (span.span_type === 'run' ? `本轮任务状态：${displayStatus}。` : explanation.text)),
+      detail: isUnknownRuntimeEvent ? eventType : undefined,
+      internal: !actionableState,
       createdAt,
     }
   })
@@ -299,6 +353,10 @@ function mapTrace(trace: RunTrace | undefined): WorkbenchTimelineEvent[] {
 function traceStatusLabel(status: string): string {
   const labels: Record<string, string> = {
     started: '已启动',
+    ready: '已准备',
+    mounted: '已挂载',
+    collected: '已收集',
+    released: '已释放',
     running: '进行中',
     selected: '已选择',
     assembled: '已准备',
@@ -309,6 +367,22 @@ function traceStatusLabel(status: string): string {
     unknown: '结果待对账',
   }
   return labels[status.toLowerCase()] ?? status
+}
+
+function runStatusLabel(status: WorkbenchRunStatus | undefined): string | undefined {
+  if (!status) return undefined
+  const labels: Partial<Record<WorkbenchRunStatus, string>> = {
+    QUEUED: '排队中',
+    STARTING: '准备运行',
+    RUNNING: '进行中',
+    CANCELLING: '正在取消',
+    AWAITING_APPROVAL: '等待审批',
+    SUCCEEDED: '已完成',
+    FAILED: '失败',
+    CANCELLED: '已取消',
+    UNKNOWN: '结果待对账',
+  }
+  return labels[status]
 }
 
 function readableToolName(toolName: string | undefined): string {
@@ -340,6 +414,9 @@ function snapshotFromRun(
     modelRouteAlias: run.snapshot.model_route_snapshot?.route_alias,
     modelName: run.snapshot.model_route_snapshot?.model_id ?? run.snapshot.model_alias ?? undefined,
     runtimeConfigVersion: run.snapshot.runtime_config_version,
+    workspaceProfileId: run.snapshot.workspace_profile_id ?? undefined,
+    workspaceProfileVersion: run.snapshot.workspace_profile_version ?? undefined,
+    workspaceFileOperations: run.snapshot.workspace_file_operations ?? [],
     runtimeProfileSource: run.snapshot.runtime_profile_source,
     runtimeModelRouteSource: run.snapshot.runtime_model_route_source,
     runtimeOptions: run.snapshot.runtime_options,
@@ -465,6 +542,44 @@ export function ConversationWorkbenchPage() {
       const state = query.state.data?.state.toUpperCase()
       return state && terminalApprovalStates.has(state) ? false : 3000
     },
+  })
+  const workspaceQuery = useQuery({
+    queryKey: ['conversation-workspace', fakeUser, selectedConversation?.id],
+    queryFn: () => getConversationWorkspace(selectedConversation!.id, fakeUser),
+    enabled: Boolean(selectedConversation),
+    retry: 1,
+  })
+  const workspaceFilesQuery = useQuery({
+    queryKey: ['conversation-workspace-files', fakeUser, selectedConversation?.id],
+    queryFn: () => listConversationWorkspaceFiles(selectedConversation!.id, true, fakeUser),
+    enabled: Boolean(selectedConversation),
+    retry: 1,
+  })
+  const artifactsQuery = useInfiniteQuery({
+    queryKey: ['conversation-artifacts', fakeUser, selectedConversation?.id],
+    queryFn: ({ pageParam }) => listConversationArtifacts(selectedConversation!.id, { cursor: pageParam as string | null, limit: 50 }, fakeUser),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    enabled: Boolean(selectedConversation),
+    refetchInterval: (query) => query.state.data?.pages.some((page) => page.items.some((artifact) => artifact.status === 'SCANNING')) ? 2500 : false,
+    retry: 1,
+  })
+  useEffect(() => {
+    const status = runQuery.data?.status.toUpperCase()
+    if (!selectedConversation || !runId || !status || !terminalRunStates.has(status)) return
+    // Worker 收集 Artifact 后才将 Run 标记为 terminal；此时刷新清单，确保新文件不用手动重载页面即可出现。
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['conversation-workspace', fakeUser, selectedConversation.id] }),
+      queryClient.invalidateQueries({ queryKey: ['conversation-workspace-files', fakeUser, selectedConversation.id] }),
+      queryClient.invalidateQueries({ queryKey: ['conversation-artifacts', fakeUser, selectedConversation.id] }),
+    ])
+  }, [fakeUser, queryClient, runId, runQuery.data?.status, selectedConversation?.id])
+  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null)
+  const artifactPreviewQuery = useQuery({
+    queryKey: ['conversation-artifact-preview', fakeUser, previewArtifactId],
+    queryFn: () => previewArtifact(previewArtifactId!, fakeUser),
+    enabled: Boolean(previewArtifactId),
+    retry: 1,
   })
 
   useEffect(() => {
@@ -610,7 +725,7 @@ export function ConversationWorkbenchPage() {
     pendingApprovalCount: item.pendingApprovalCount,
   }))
   const messages: WorkbenchTimelineEvent[] = (messagesQuery.data?.items ?? []).map(mapMessage)
-  const traceEvents = mapTrace(traceQuery.data)
+  const traceEvents = mapTrace(traceQuery.data, runStatus)
   const persistedAssistantTexts = new Set(
     messages.filter((event) => event.role === 'assistant').map((event) => event.text),
   )
@@ -721,6 +836,41 @@ export function ConversationWorkbenchPage() {
       reasoningPolicy={reasoningPolicyQuery.data ?? null}
       onOpenReasoningPolicy={reasoningPolicyQuery.data?.can_manage_reasoning ? () => setReasoningPolicyOpen(true) : undefined}
       snapshot={snapshot}
+      workspaceFiles={workspaceFilesQuery.data?.items ?? []}
+      workspaceEnabled={workspaceQuery.data?.enabled ?? false}
+      workspaceCanRestore={(workspaceQuery.data?.file_operations ?? []).some((operation) => ['create', 'edit'].includes(operation))}
+      onRestoreWorkspaceFile={(path) => { void submitTurn(`请在当前会话工作区恢复文件：${path}`) }}
+      workspaceLoading={workspaceQuery.isLoading || workspaceFilesQuery.isLoading}
+      workspaceError={workspaceQuery.error || workspaceFilesQuery.error ? '会话工作区读取失败，请重试。' : null}
+      artifacts={artifactsQuery.data?.pages.flatMap((page) => page.items) ?? []}
+      artifactsLoading={artifactsQuery.isLoading}
+      artifactsError={artifactsQuery.isError ? '交付产物读取失败，请重试。' : null}
+      hasMoreArtifacts={Boolean(artifactsQuery.hasNextPage)}
+      artifactsLoadingMore={artifactsQuery.isFetchingNextPage}
+      onLoadMoreArtifacts={() => { void artifactsQuery.fetchNextPage() }}
+      artifactPreview={artifactPreviewQuery.data ?? null}
+      artifactPreviewLoading={artifactPreviewQuery.isLoading}
+      artifactPreviewError={artifactPreviewQuery.error ? 'Artifact 预览失败，请重试。' : null}
+      artifactPreviewOpen={Boolean(previewArtifactId)}
+      currentRunId={runId}
+      onCloseArtifactPreview={() => setPreviewArtifactId(null)}
+      onRetryArtifactPreview={() => { void artifactPreviewQuery.refetch() }}
+      onRetryWorkspace={() => {
+        void workspaceQuery.refetch()
+        void workspaceFilesQuery.refetch()
+        void artifactsQuery.refetch()
+      }}
+      onPreviewArtifact={(artifactId) => setPreviewArtifactId(artifactId)}
+      onDownloadArtifact={(artifactId, filename) => {
+        void downloadArtifact(artifactId, fakeUser).then((blob) => {
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = url
+          link.download = filename
+          link.click()
+          URL.revokeObjectURL(url)
+        }).catch(() => setActionError('产物下载失败，请稍后重试。'))
+      }}
       approval={authorizedApproval && runStatus === 'AWAITING_APPROVAL' ? {
         toolName: approvalToolName ?? authorizedApproval.tool_id,
         preview: authorizedApproval.preview,

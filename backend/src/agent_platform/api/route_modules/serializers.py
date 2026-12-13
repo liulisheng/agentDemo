@@ -168,6 +168,9 @@ def _run_response(value: RunRecord) -> dict[str, object]:
             "runtime_profile_source": value.snapshot.runtime_profile_source,
             "runtime_model_route_source": value.snapshot.runtime_model_route_source,
             "runtime_options": value.snapshot.runtime_options.to_mapping(),
+            "workspace_profile_id": value.snapshot.workspace_profile_id,
+            "workspace_profile_version": value.snapshot.workspace_profile_version,
+            "workspace_file_operations": list(value.snapshot.workspace_operations),
             "model_route_snapshot": (
                 {
                     "route_id": value.snapshot.model_route_snapshot.route_id,

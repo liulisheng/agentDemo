@@ -70,7 +70,7 @@ def test_repository_migration_catalog_plans_forward_migrations_after_v003() -> N
     )
 
     assert result.action is PreflightAction.APPLY_MIGRATIONS
-    assert result.migrations_to_apply == ("V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015")
+    assert result.migrations_to_apply == ("V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016")
 
 
 def test_v010_database_plans_team_and_worker_heartbeat_migrations() -> None:
@@ -168,6 +168,74 @@ def test_schema_version_15_requires_reasoning_tables_and_columns() -> None:
     )
     assert result.action is PreflightAction.BLOCK_PARTIAL_MIGRATION
     assert any("run_debug_reasoning_payloads.object_ref" in error for error in result.errors)
+
+
+def test_schema_version_16_requires_conversation_workspace_tables_and_columns() -> None:
+    from agent_platform.infrastructure.migrations import (
+        V001_SENTINEL_OBJECTS,
+        V002_SENTINEL_OBJECTS,
+        V004_SENTINEL_OBJECTS,
+        V005_SENTINEL_OBJECTS,
+        V005_SKILL_COLUMNS,
+        V006_APPROVAL_COLUMNS,
+        V006_RUN_COLUMNS,
+        V006_SENTINEL_OBJECTS,
+        V006_TOOL_COLUMNS,
+        V007_LEASE_COLUMNS,
+        V007_SENTINEL_OBJECTS,
+        V008_MODEL_ROUTE_COLUMNS,
+        V008_SENTINEL_OBJECTS,
+        V009_DEPLOYMENT_COLUMNS,
+        V009_SENTINEL_OBJECTS,
+        V009_SESSION_COLUMNS,
+        V010_SENTINEL_OBJECTS,
+        V011_AGENT_BINDING_COLUMNS,
+        V011_CONVERSATION_COLUMNS,
+        V011_RUN_COLUMNS,
+        V011_SENTINEL_OBJECTS,
+        V014_SENTINEL_OBJECTS,
+        V014_WORKER_HEARTBEAT_COLUMNS,
+        V015_PAYLOAD_COLUMNS,
+        V015_POLICY_COLUMNS,
+        V015_SENTINEL_OBJECTS,
+        V016_FILE_COLUMNS,
+        V016_SENTINEL_OBJECTS,
+        V016_WORKSPACE_COLUMNS,
+    )
+
+    result = MigrationPreflight().assess(
+        MigrationBaseline(
+            schema_version=16,
+            schema_objects=(
+                V001_SENTINEL_OBJECTS | V002_SENTINEL_OBJECTS | V003_OBJECTS | V004_SENTINEL_OBJECTS
+                | V005_SENTINEL_OBJECTS | V006_SENTINEL_OBJECTS | V007_SENTINEL_OBJECTS
+                | V008_SENTINEL_OBJECTS | V009_SENTINEL_OBJECTS | V010_SENTINEL_OBJECTS
+                | V011_SENTINEL_OBJECTS | V014_SENTINEL_OBJECTS | V015_SENTINEL_OBJECTS
+                | V016_SENTINEL_OBJECTS
+            ),
+            schema_columns={
+                "sessions": frozenset({"last_message_sequence"}) | V009_SESSION_COLUMNS,
+                "skill_versions": V005_SKILL_COLUMNS,
+                "tool_versions": V006_TOOL_COLUMNS,
+                "tool_approval_requests": V006_APPROVAL_COLUMNS,
+                "runs": V006_RUN_COLUMNS | V011_RUN_COLUMNS,
+                "session_runtime_leases": V007_LEASE_COLUMNS,
+                "model_routes": V008_MODEL_ROUTE_COLUMNS,
+                "deployments": V009_DEPLOYMENT_COLUMNS,
+                "conversations": V011_CONVERSATION_COLUMNS,
+                "agent_bindings": V011_AGENT_BINDING_COLUMNS,
+                "runtime_worker_heartbeats": V014_WORKER_HEARTBEAT_COLUMNS,
+                "debug_reasoning_policies": V015_POLICY_COLUMNS,
+                "run_debug_reasoning_payloads": V015_PAYLOAD_COLUMNS,
+                "conversation_workspaces": V016_WORKSPACE_COLUMNS,
+                "conversation_workspace_files": V016_FILE_COLUMNS.difference({"delete_expires_at"}),
+            },
+            introspection_available=True,
+        )
+    )
+
+    assert result.action is PreflightAction.BLOCK_PARTIAL_MIGRATION
+    assert any("conversation_workspace_files.delete_expires_at" in error for error in result.errors)
 
 
 def test_complete_v003_marker_without_checksum_requires_forward_v004() -> None:

@@ -10,6 +10,7 @@ from agent_platform.api.schemas import (
     DeploymentCreateRequest,
     DeploymentRollbackRequest,
     DeploymentRuntimeConfigRequest,
+    DeploymentWorkspaceProfileRequest,
     RunCreateRequest,
     SessionCreateRequest,
 )
@@ -32,6 +33,51 @@ from .serializers import (
 )
 
 router = APIRouter()
+
+
+@router.post("/deployments/{deployment_id}/workspace-profile", status_code=201)
+def create_deployment_workspace_profile(
+    deployment_id: str,
+    request: DeploymentWorkspaceProfileRequest,
+    identity: Identity,
+    service: DeploymentRuntimeConfigManagement,
+) -> dict[str, object]:
+    """管理员保存本 Deployment 下一修订使用的文件策略。"""
+    _check_tenant(identity, request)
+    profile, version = service.create_workspace_profile(
+        identity, deployment_id, files=request.files,
+        file_operations=request.file_operations,
+        allowed_extensions=request.allowed_extensions,
+        max_file_bytes=request.max_file_bytes, max_files=request.max_files,
+        max_total_bytes=request.max_total_bytes,
+        delete_recovery_days=request.delete_recovery_days,
+    )
+    return {
+        "workspace_profile_id": profile.profile_id,
+        "workspace_profile_version": version,
+        "deployment_id": deployment_id,
+    }
+
+
+@router.get("/workspace-profiles/{profile_id}/versions/{version}")
+def get_workspace_profile_version(
+    profile_id: str, version: int, identity: Identity,
+    service: DeploymentRuntimeConfigManagement,
+) -> dict[str, object]:
+    """返回当前租户有权读取的不可变文件策略版本。"""
+    profile = service.get_workspace_profile(identity, profile_id, version)
+    return {
+        "workspace_profile_id": profile.profile_id,
+        "version": version,
+        "mode": str(profile.mode),
+        "files": profile.files,
+        "file_operations": list(profile.file_operations or ()),
+        "allowed_extensions": list(profile.allowed_extensions),
+        "max_file_bytes": profile.max_file_bytes,
+        "max_files": profile.max_files,
+        "max_total_bytes": profile.max_total_bytes,
+        "delete_recovery_days": profile.delete_recovery_days,
+    }
 
 @router.post("/deployments", status_code=201)
 def create_deployment(
