@@ -188,16 +188,30 @@
 
 ### Requirement: Conversation mode is exposed consistently in the workbench
 
-系统 SHALL 在同一执行工作台提供“数字员工对话”和“团队协作”两个互斥模式，并让右上角只显示当前模式对应的上下文选择器。
+系统 SHALL 将“数字员工对话”和“团队协作”作为管理台中的独立同级运行入口；“运行工作台”作为轻量入口链接到两种运行方式，不再通过模式切换承载两种 Conversation 工作台。
 
-#### Scenario: Team workbench context
-- **WHEN** 用户切换到团队协作模式
-- **THEN** 右上角显示当前团队和团队配置入口，左侧只显示团队 Conversation，不显示当前数字员工选择器
+#### Scenario: Workbench navigation exposes peer entries
+- **WHEN** 用户打开管理台导航
+- **THEN** 用户可以从与“运行工作台”同级的入口分别打开“数字员工对话”和“团队协作”
+- **AND** 当前入口以选中状态标识
+
+#### Scenario: Runtime workbench is a lightweight launcher
+- **WHEN** 用户打开“运行工作台”
+- **THEN** 页面提供“数字员工对话”和“团队协作”的入口说明与链接，不调用或假设存在统一 Run/Orchestration 聚合列表 API
 
 #### Scenario: Single-agent workbench context
-- **WHEN** 用户切换到数字员工对话模式
-- **THEN** 右上角显示当前数字员工和运行配置入口，左侧只显示单员工 Conversation，不显示当前团队选择器
+- **WHEN** 用户打开“数字员工对话”
+- **THEN** 页面只显示 `SINGLE_AGENT` Conversation、当前数字员工和该模式运行信息，不显示团队任务面板
 - **AND** 员工会话列表只返回 `SINGLE_AGENT` Conversation，不混入同一员工作为 TeamMember 参与的团队对话
+
+#### Scenario: Team workbench context
+- **WHEN** 用户打开“团队协作”
+- **THEN** 页面只显示 `TEAM` Conversation、已发布 TeamVersion 选择器、团队任务和成员活动，不显示单个数字员工选择器
+- **AND** 用户可从该页进入团队管理，但不能在运行会话页面编辑或发布 TeamVersion
+
+#### Scenario: Legacy workbench route remains compatible
+- **WHEN** 用户打开旧的运行工作台单聊/团队模式路径
+- **THEN** 系统将其导航到对应独立入口并保留 Conversation 标识，不改变 Conversation 模式、Session 或历史记录
 
 ### Requirement: Continue as team creates a new Conversation
 
@@ -309,12 +323,136 @@
 - **THEN** 系统恢复消息顺序、Run 状态和该审批的预览入口
 
 ### Requirement: Workbench distinguishes internal execution events
-系统 SHALL 在工作台主时间线优先展示用户消息、实际工具调用与结果、审批状态和员工答复；Session、上下文和 Runtime/Model 内部事件 SHALL 默认收起，并在展开时提供中文说明。
+系统 SHALL 在员工工作台主时间线清楚呈现用户消息、员工答复、实际工具动作/有用结果摘要和需用户处理的审批或失败；重复的 Runtime/Model 内部阶段 SHALL 合并或默认收起。工作台 SHALL 提供默认收起且明确标注排查用途的“运行日志”入口，按时间顺序显示脱敏内部步骤；不得将包含会话消息的时间跨度标成 Run 执行耗时。
+
+#### Scenario: Hide repetitive model phases by default
+- **WHEN** 一个 Run 含多个上下文准备、模型处理或结果汇总内部事件，但没有不同的用户可理解结果
+- **THEN** 主时间线不逐条显示这些重复阶段，以单个有意义的当前进展/最终答复呈现，并提供带记录数的折叠“运行日志”入口
 
 #### Scenario: Hide implementation details by default
 - **WHEN** 一个 Run 含有多个 Harness Runtime/Model 内部事件
-- **THEN** 主时间线显示用户可理解的消息、工具活动和最终答复，并提供包含内部事件数量的折叠入口
+- **THEN** 主时间线显示用户可理解的消息、有效工具活动和最终答复，并提供默认收起的运行日志入口
+
+#### Scenario: Show a useful tool action and result summary
+- **WHEN** Run 调用 DolphinScheduler 或其他受控工具并获得有用结果
+- **THEN** 主时间线用工具可识别名称、简短动作/结果摘要和成功状态展示，不重复渲染底层 request/result/model 事件
+
+#### Scenario: Keep actionable failure and approval visible
+- **WHEN** Run 发生需要用户决定的审批、失败、取消或不确定结果
+- **THEN** 主时间线直接展示稳定状态和用户可采取的下一步，不将其隐藏在运行日志中
 
 #### Scenario: Inspect internal event details
-- **WHEN** 用户展开 Run 的执行详情
-- **THEN** 系统按时间顺序显示内部事件的中文含义和状态，同时保留必要的原始事件类型用于诊断
+- **WHEN** 用户主动展开“运行日志”
+- **THEN** 系统按时间顺序显示内部步骤的中文含义、工具名、状态、时间和脱敏错误/结果摘要，并保留必要的原始事件类型用于诊断
+
+#### Scenario: Understand diagnostic logs
+- **WHEN** 用户查看“运行日志”入口
+- **THEN** 系统说明这些记录主要用于故障排查、正常使用无需查看；重复记录不表示重复执行任务
+
+#### Scenario: Run status reflects the latest Run state
+- **WHEN** Run 的 Trace 根事件仍记录启动时的 `running`，而 Run 查询已返回终态
+- **THEN** 运行日志中的任务运行状态显示当前 Run 查询的终态；不得把历史启动状态显示为“进行中”
+
+#### Scenario: Execution details respect conversation authorization
+- **WHEN** 用户没有当前 Conversation 的参与者读取权限
+- **THEN** 系统不返回主时间线和运行日志；有权 Viewer 可查看脱敏只读详情但不能获得写入控件
+
+#### Scenario: Loading or failed trace query
+- **WHEN** Trace/运行日志仍在加载或查询失败
+- **THEN** 工作台显示可重试状态，不伪造工具成功记录，已加载的用户消息和最终答复继续可见
+
+### Requirement: Tenant administrators configure employee conversation file policy
+系统 SHALL 在员工专属 Deployment 运行配置中向租户管理员提供工作区文件策略；配置按租户隔离，只有启用并发布的策略才能影响新建 Conversation/Session。
+
+#### Scenario: Administrator enables bounded file workspace
+- **WHEN** 租户管理员为员工 Deployment 启用文件工作区并保存有效策略
+- **THEN** 系统固定 WorkspaceProfile 版本、允许的读取/创建/编辑/删除操作、文件类型与大小配额和保留策略，并提示仅新 Conversation/Session 生效
+
+#### Scenario: Member views runtime file policy
+- **WHEN** 普通成员查看员工 Deployment 或当前 Run 配置
+- **THEN** 系统以只读方式显示已授权文件范围、保留策略和配额，不显示配置保存操作或 Secret 明文
+
+#### Scenario: Policy is invalid or worker unsupported
+- **WHEN** 管理员选择不支持的配置、超出租户上限的配额或尚未接通的 Workspace/Sandbox Provider
+- **THEN** 系统拒绝保存/发布并显示可定位原因，不显示为已启用，也不为新 Session 创建空工作区
+
+### Requirement: Single-agent workbench presents workspace files and Run artifacts
+系统 SHALL 在单员工 Conversation 工作台显示当前 Conversation 的工作区文件状态和 Run 产出 Artifact，并提供符合用户权限的预览、下载和变更来源信息。
+
+#### Scenario: Employee creates a file in the current conversation
+- **WHEN** 员工 Run 在工作区创建或更新文件
+- **THEN** 工作台显示文件名、类型、大小、Run 来源、扫描/同步状态，并在 READY 后提供预览和下载操作
+
+#### Scenario: User uploads a file for editing
+- **WHEN** 用户将有权访问的附件加入当前 Conversation 并要求员工编辑
+- **THEN** 工作台显示该附件进入工作区的状态；Run 完成后可查看原始文件和编辑后 Artifact 的关联
+
+#### Scenario: Workspace file list is empty
+- **WHEN** 当前 Conversation 工作区没有文件且没有待处理 Artifact
+- **THEN** 工作台显示空状态和可理解的使用提示，不显示不可用的下载操作
+
+#### Scenario: Workspace or artifact query is loading or fails
+- **WHEN** 文件清单或 Artifact 查询处于加载、超时或失败状态
+- **THEN** 工作台显示加载或错误反馈、保留消息时间线，并提供有界重试入口
+
+#### Scenario: Read-only member views conversation files
+- **WHEN** 具有 Conversation 读取权限但无运行操作权限的成员打开文件面板
+- **THEN** 成员可预览和下载授权 READY Artifact，但不能发起新的员工 Run、删除工作区文件或修改权限
+
+#### Scenario: Conversation contains many files
+- **WHEN** 当前 Conversation 的文件和 Artifact 数量超过文件面板可视高度
+- **THEN** 文件列表在自身滚动容器中显示全部条目，滚动文件列表不移动消息时间线或 Run 快照，且滚动容器可通过键盘访问
+
+#### Scenario: Employee deletes a current conversation file
+- **WHEN** 用户在对话中明确要求删除当前 Conversation 工作区内指定文件
+- **THEN** 工作台显示该文件移入 7 天可恢复删除区的结果，其他文件和不可变 Artifact 保持不变
+
+#### Scenario: User restores a deleted workspace file
+- **WHEN** 用户在保留期内要求员工恢复当前 Conversation 删除区中的文件
+- **THEN** 工作台显示恢复结果；存在同名文件时保留两者并要求用户选择目标名称，不覆盖现有内容
+
+#### Scenario: User switches tenant or opens an unrelated conversation
+- **WHEN** 用户切换租户或打开未授权的 Conversation
+- **THEN** 工作台清除前一 Conversation 的工作区文件并只加载当前租户和 Conversation 授权结果
+
+### Requirement: Conversation files and delivery versions use one file entry
+单员工工作台 SHALL 以 WorkspaceFile 和其精确 `artifact_id` 关联的最新 Artifact 合并为一个主条目；未关联到活动 WorkspaceFile 的不可变 Artifact SHALL 放入单独折叠的历史交付版本区，不得仅凭 basename 猜测文件关系。
+
+#### Scenario: Workspace file has a ready Artifact
+- **WHEN** 当前 Conversation 中一个活动工作区文件已登记 READY Artifact
+- **THEN** 工作台只显示一个主文件条目，标记工作区副本和 READY 版本，并在该条目提供预览与下载操作
+
+#### Scenario: Workspace file has no ready Artifact
+- **WHEN** 当前工作区文件还没有 Artifact，或其 Artifact 仍在扫描或已失败
+- **THEN** 工作台仍显示一个工作区文件条目及收集/扫描/失败状态，且在 READY 前不显示可用的预览和下载操作
+
+#### Scenario: Historical Artifact is not linked to the current workspace row
+- **WHEN** Conversation 含有未被任一活动 WorkspaceFile.artifact_id 引用的历史 Artifact
+- **THEN** 工作台将其放在默认折叠的历史交付版本区，并为每个独立 Artifact 显示文件名、来源 Run、扫描状态和 READY 预览/下载操作
+
+#### Scenario: Artifact has no current workspace copy
+- **WHEN** 一个历史或已删除工作区文件仅剩保留 Artifact
+- **THEN** 工作台仍显示该 Artifact 条目或版本历史，标记无活动工作区副本，并保留所有 READY 版本的读取入口
+
+#### Scenario: Viewer reads the unified file list
+- **WHEN** 只读 Conversation participant 打开会话文件区
+- **THEN** 工作台允许其查看有权访问的工作区状态和 READY Artifact，但不显示文件写入、删除或策略修改操作
+
+#### Scenario: File list query is empty or unavailable
+- **WHEN** 会话文件查询为空、加载中或失败
+- **THEN** 工作台分别显示空状态、加载状态或可重试错误状态，不隐藏对话时间线或租户上下文
+
+### Requirement: Conversation file lists refresh after a Run completes
+当当前 Conversation 的 Run 进入终态后，工作台 SHALL 重新读取该 Conversation 的 WorkspaceFile 和 Artifact 列表，使本次 Run 收集的文件及时可见。
+
+#### Scenario: Run creates a READY Artifact
+- **WHEN** Worker 已完成本次 Run 的 Artifact 收集并将 Run 标记为 SUCCEEDED
+- **THEN** 工作台刷新会话文件查询，并显示 ACTIVE 工作区副本及其 READY Artifact 的预览/下载操作
+
+#### Scenario: Run has no file output
+- **WHEN** Run 进入终态但没有新增或修改文件
+- **THEN** 文件列表刷新后保留既有文件或显示空状态，不保留过期的加载状态
+
+#### Scenario: File query refresh fails
+- **WHEN** Run 进入终态后文件列表刷新请求失败
+- **THEN** 对话和 Run 结果仍保持可见，文件区显示可重试错误，不将刷新失败解释为文件不存在

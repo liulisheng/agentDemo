@@ -27,11 +27,3 @@
 #### Scenario: Legacy workbench route remains compatible
 - **WHEN** 用户打开旧的运行工作台单聊/团队模式路径
 - **THEN** 系统将其导航到对应独立入口并保留 Conversation 标识，不改变 Conversation 模式、Session 或历史记录
-
-#### Scenario: Continue as team creates a new Conversation
-- **WHEN** 用户选择已发布 TeamVersion 并点击“以团队协作继续”
-- **THEN** 系统创建新的 TEAM Conversation，复制用户可见任务摘要和允许复用的 Artifact 引用，并返回 `source_conversation_id`
-
-#### Scenario: Continue without team permission
-- **WHEN** 没有团队访问权限的用户点击团队协作入口
-- **THEN** 系统返回 403，不创建新 Conversation，不改变原单员工 Conversation

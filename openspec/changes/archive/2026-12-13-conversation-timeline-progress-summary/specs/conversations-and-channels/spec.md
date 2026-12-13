@@ -8,11 +8,11 @@
 
 #### Scenario: Hide repetitive model phases by default
 - **WHEN** 一个 Run 含多个上下文准备、模型处理或结果汇总内部事件，但没有不同的用户可理解结果
-- **THEN** 主时间线不逐条显示这些重复阶段，以单个有意义的当前进展/最终答复呈现，并提供带事件数的折叠“执行详情”入口
+- **THEN** 主时间线不逐条显示这些重复阶段，以单个有意义的当前进展/最终答复呈现，并提供带记录数的折叠“运行日志”入口
 
 #### Scenario: Hide implementation details by default
 - **WHEN** 一个 Run 含有多个 Harness Runtime/Model 内部事件
-- **THEN** 主时间线显示用户可理解的消息、有效工具活动和最终答复，并提供包含内部事件数量的默认折叠入口
+- **THEN** 主时间线显示用户可理解的消息、有效工具活动和最终答复，并提供包含内部记录数量的默认折叠入口
 
 #### Scenario: Show a useful tool action and result summary
 - **WHEN** Run 调用 DolphinScheduler 或其他受控工具并获得有用结果
