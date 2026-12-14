@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Event, RLock
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from agent_platform.ports.runtime import (
     RuntimeFailure,
     RuntimeRequest,
     RuntimeResult,
+    SandboxedRuntimeExecutor,
 )
 
 
@@ -37,11 +38,19 @@ class HarnessRuntimeAdapter:
         engine_factory: Callable[[object, RuntimeRequest], object],
         *,
         engine_name: str,
+        sandbox_runtime_executor: SandboxedRuntimeExecutor | None = None,
     ) -> None:
         self._engine_factory = engine_factory
         self._engine_name = engine_name
+        self._sandbox_runtime_executor = sandbox_runtime_executor
         self._active_runs: dict[str, _ActiveHarnessRun] = {}
         self._lock = RLock()
+
+    def configure_sandbox_provider_registry(self, registry: object) -> None:
+        """将 App 装配的 Provider 注册表传给沙箱 Runtime 执行器。"""
+
+        if self._sandbox_runtime_executor is not None:
+            self._sandbox_runtime_executor.configure_provider_registry(registry)
 
     @property
     def engine_name(self) -> str:
@@ -59,6 +68,7 @@ class HarnessRuntimeAdapter:
                 or callable(getattr(active.engine, "close", None))
                 for active in self._active_runs.values()
             )
+        can_cancel = can_cancel or self._sandbox_runtime_executor is not None
         return RuntimeCapabilities(
             resume=True,
             cancellation=can_cancel,
@@ -66,6 +76,7 @@ class HarnessRuntimeAdapter:
             workspace=True,
             mcp=True,
             sandbox=False,
+            trusted_worker_execution=True,
             # Harness EngineRequest 已接收平台统一策略；真实供应商字段仍由
             # DeepSeek Engine 在契约验证后映射，Provider 不返回时再标记用量不可用。
             reasoning=True,
@@ -88,6 +99,18 @@ class HarnessRuntimeAdapter:
         return session_ref
 
     def run(self, request: RuntimeRequest) -> RuntimeResult:
+        if request.sandbox_ref is not None:
+            if self._sandbox_runtime_executor is None:
+                raise DomainError(
+                    "SANDBOX_RUNTIME_UNAVAILABLE",
+                    "当前 Harness Runtime 没有沙箱执行通道",
+                )
+            sandbox_request = (
+                request
+                if request.session_ref is not None
+                else replace(request, session_ref=self.create_session(request))
+            )
+            return self._sandbox_runtime_executor.run(sandbox_request)
         session_ref = request.session_ref or self.create_session()
         engine_request = self._engine_request(request, session_ref)
         engine = self._engine_factory(engine_request, request)
@@ -223,6 +246,9 @@ class HarnessRuntimeAdapter:
     def cancel(self, session_ref: str) -> bool:
         """关闭该 Run 独占的 Harness，避免 SDK 缺少 callback 时留下运行子进程。"""
 
+        if self._sandbox_runtime_executor is not None and self._sandbox_runtime_executor.cancel(session_ref):
+            return True
+
         with self._lock:
             active = self._active_runs.get(session_ref)
             if active is None:
@@ -297,6 +323,7 @@ class HarnessRuntimeAdapter:
                 workspace_create_tool_definition,
                 workspace_delete_tool_definition,
                 workspace_edit_tool_definition,
+                workspace_list_tool_definition,
                 workspace_read_tool_definition,
                 workspace_restore_tool_definition,
             )
@@ -307,10 +334,18 @@ class HarnessRuntimeAdapter:
                 "edit": (workspace_edit_tool_definition,),
                 "delete": (workspace_delete_tool_definition, workspace_restore_tool_definition),
             }
+            workspace_operations = set(request.workspace_operations)
+            for access in request.authorized_workspaces:
+                workspace_operations.update(access.operations)
+            if len(request.authorized_workspaces) > 1:
+                # 多目录 tombstone/恢复数据尚未同步 Provider；跨 Conversation Run 不开放删除。
+                workspace_operations.discard("delete")
             internal_definitions = tuple(
-                factory() for operation in request.workspace_operations
+                factory() for operation in sorted(workspace_operations)
                 for factory in workspace_factories[operation]
             )
+            if len(request.authorized_workspaces) > 1:
+                internal_definitions = (*internal_definitions, workspace_list_tool_definition())
             workspace_names = tuple(item.name for item in internal_definitions)
             if set(workspace_names).intersection(item.name for item in tool_definitions):
                 raise ValueError("workspace tools conflict with employee ToolVersion names")

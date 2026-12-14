@@ -98,6 +98,35 @@ class MySqlConversationRepository(ConversationRepository):
             conversation_mode=str(row[7]),
         )
 
+    def list_participant_conversations(self, identity: IdentityContext) -> tuple[Conversation, ...]:
+        """按当前 user 的 conversation_participants 行枚举授权范围，禁止仅按 tenant 猜测。"""
+
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT c.conversation_id, c.platform_id, c.tenant_id, c.title, c.is_group, "
+                "c.status, c.updated_at, c.conversation_mode "
+                "FROM conversations c JOIN conversation_participants cp "
+                "ON cp.platform_id=c.platform_id AND cp.tenant_id=c.tenant_id "
+                "AND cp.conversation_id=c.conversation_id "
+                "WHERE c.platform_id=%s AND c.tenant_id=%s AND cp.user_id=%s "
+                "AND c.status<>'DELETED' ORDER BY c.conversation_id",
+                (identity.platform_id, identity.tenant_id, identity.user_id),
+            )
+            rows = cursor.fetchall()
+        return tuple(
+            Conversation(
+                str(row[0]),
+                str(row[1]),
+                str(row[2]),
+                str(row[3]),
+                bool(row[4]),
+                str(row[5]),
+                row[6],
+                conversation_mode=str(row[7]),
+            )
+            for row in rows
+        )
+
     def get_conversation_id_for_run(self, identity: IdentityContext, run_id: str) -> str:
         """从同租户、同 Run 的 USER-role 输入解析审批归属 Conversation；内部 SYSTEM 输入也属于该 Run。"""
 

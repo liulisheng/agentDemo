@@ -251,6 +251,7 @@ def build_tool_registry(enabled: Iterable[str]) -> ToolRegistry:
     # entry_points metadata 时测试和单机运行出现工具目录空白。
     workspace_factories = {
         "workspace_read": ("workspace_tools", "workspace_read_tool_definition"),
+        "workspace_list": ("workspace_tools", "workspace_list_tool_definition"),
         "workspace_create": ("workspace_tools", "workspace_create_tool_definition"),
         "workspace_edit": ("workspace_tools", "workspace_edit_tool_definition"),
         "workspace_delete": ("workspace_tools", "workspace_delete_tool_definition"),

@@ -29,6 +29,10 @@ from agent_platform.domain.deployment_runtime import (
     DeploymentRuntimeMode,
     RuntimeOptions,
 )
+from agent_platform.domain.execution_isolation import (
+    ExecutionIsolationPolicy,
+    TenantExecutionIsolationDefault,
+)
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import (
     ModelCatalogItem,
@@ -106,7 +110,7 @@ class MySqlCatalogRepository:
                 "INSERT INTO audit_events "
                 "(platform_id,tenant_id,event_id,actor_type,actor_user_id,run_id,event_type,policy_version,"
                 "resource_type,resource_id,payload_json) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,'reasoning-debug-v1',%s,%s,%s)",
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     identity.platform_id,
                     identity.tenant_id,
@@ -115,6 +119,7 @@ class MySqlCatalogRepository:
                     event.actor_user_id,
                     event.payload.get("run_id"),
                     event.event_type,
+                    event.policy_version,
                     event.resource_type,
                     event.resource_id,
                     _json_dump(dict(event.payload)),
@@ -1482,6 +1487,85 @@ class MySqlCatalogRepository:
             )
         return current
 
+    def get_tenant_execution_isolation_default(
+        self, identity: IdentityContext
+    ) -> TenantExecutionIsolationDefault | None:
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT policy_version,policy_json FROM tenant_execution_isolation_defaults "
+                "WHERE platform_id=%s AND tenant_id=%s",
+                (identity.platform_id, identity.tenant_id),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return TenantExecutionIsolationDefault(
+            policy_version=int(row[0]),
+            policy=ExecutionIsolationPolicy.from_mapping(_json_load(row[1], {})),
+        )
+
+    def set_tenant_execution_isolation_default(
+        self,
+        identity: IdentityContext,
+        expected_policy_version: int | None,
+        policy: ExecutionIsolationPolicy,
+    ) -> TenantExecutionIsolationDefault:
+        """CAS 更新租户隔离默认，避免管理员并发保存覆盖彼此策略。"""
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "SELECT policy_version,policy_json FROM tenant_execution_isolation_defaults "
+                "WHERE platform_id=%s AND tenant_id=%s FOR UPDATE",
+                (identity.platform_id, identity.tenant_id),
+            )
+            row = cursor.fetchone()
+            current_version = int(row[0]) if row else None
+            expected = None if expected_policy_version in {None, 0} else expected_policy_version
+            if current_version != expected:
+                raise DomainError(
+                    "EXECUTION_ISOLATION_REVISION_CONFLICT",
+                    "租户执行隔离默认已被其他管理员更新",
+                    {"current_policy_version": current_version},
+                )
+            next_version = (current_version or 0) + 1
+            policy_json = _json_dump(policy.to_mapping())
+            if row is None:
+                cursor.execute(
+                    "INSERT INTO tenant_execution_isolation_defaults "
+                    "(platform_id,tenant_id,policy_version,policy_json,created_by) VALUES (%s,%s,%s,%s,%s)",
+                    (
+                        identity.platform_id,
+                        identity.tenant_id,
+                        next_version,
+                        policy_json,
+                        identity.user_id,
+                    ),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE tenant_execution_isolation_defaults SET policy_version=%s,policy_json=%s,"
+                    "created_by=%s WHERE platform_id=%s AND tenant_id=%s",
+                    (
+                        next_version,
+                        policy_json,
+                        identity.user_id,
+                        identity.platform_id,
+                        identity.tenant_id,
+                    ),
+                )
+            self._record_runtime_default_audit(
+                cursor,
+                identity,
+                "TENANT_EXECUTION_ISOLATION_DEFAULT_UPDATED",
+                "tenant_execution_isolation_default",
+                identity.tenant_id,
+                {
+                    "previous_policy_version": current_version,
+                    "policy_version": next_version,
+                    "policy": policy.to_mapping(),
+                },
+            )
+        return TenantExecutionIsolationDefault(next_version, policy)
+
     def get_model_route_default(
         self, identity: IdentityContext, scope_type: str, scope_id: str
     ) -> ModelRouteDefaultBinding | None:
@@ -2847,6 +2931,11 @@ class MySqlCatalogRepository:
             approval_policy=_json_load(row[13], {}),
             runtime_options=_json_load(row[14], {}),
             created_by=str(row[15]) if row[15] is not None else None,
+            execution_isolation_policy=(
+                ExecutionIsolationPolicy.from_mapping(_json_load(row[16], {}))
+                if row[16] is not None
+                else None
+            ),
         )
 
     @staticmethod
@@ -2855,7 +2944,8 @@ class MySqlCatalogRepository:
             "SELECT platform_id,tenant_id,deployment_id,config_version,config_mode,"
             "execution_profile_id,execution_profile_version,model_route_id,model_route_snapshot_json,"
             "workspace_profile_id,workspace_profile_version,sandbox_profile_id,sandbox_profile_version,"
-            "approval_policy_json,runtime_options_json,created_by FROM deployment_runtime_config_versions"
+            "approval_policy_json,runtime_options_json,created_by,execution_isolation_policy_json "
+            "FROM deployment_runtime_config_versions"
         )
 
     def get_deployment_runtime_config(
@@ -2940,7 +3030,8 @@ class MySqlCatalogRepository:
                 "(platform_id,tenant_id,deployment_id,config_version,config_mode,execution_profile_id,"
                 "execution_profile_version,model_route_id,model_route_snapshot_json,workspace_profile_id,"
                 "workspace_profile_version,sandbox_profile_id,sandbox_profile_version,approval_policy_json,"
-                "runtime_options_json,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                "runtime_options_json,created_by,execution_isolation_policy_json) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     identity.platform_id,
                     identity.tenant_id,
@@ -2958,6 +3049,11 @@ class MySqlCatalogRepository:
                     _json_dump(dict(value.approval_policy)),
                     _json_dump(dict(value.runtime_options)),
                     identity.user_id,
+                    (
+                        _json_dump(value.execution_isolation_policy.to_mapping())
+                        if value.execution_isolation_policy is not None
+                        else None
+                    ),
                 ),
             )
             cursor.execute(

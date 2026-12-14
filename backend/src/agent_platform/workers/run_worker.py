@@ -87,6 +87,7 @@ class RunWorker:
         self._last_worker_heartbeat = 0.0
         self._prefer_model_test = False
         self._last_reasoning_retention = 0.0
+        self._last_sandbox_reclamation = 0.0
         reasoning_repository = getattr(control_plane, "reasoning_payload_repository", None)
         self._reasoning_retention = None
         if reasoning_repository is not None and callable(getattr(reasoning_repository, "list_expired", None)):
@@ -104,6 +105,7 @@ class RunWorker:
         """在 Run 与模型测试之间轮换领取，避免持续 Run 队列饿死测试任务。"""
 
         await self._run_reasoning_retention_if_due()
+        await self._run_sandbox_reclamation_if_due()
 
         if self._prefer_model_test:
             self._prefer_model_test = False
@@ -137,9 +139,56 @@ class RunWorker:
         except Exception:  # noqa: BLE001 — 对象仓储故障发生在 Runtime 调用前，可确定未执行
             input_error = "RUN_INPUT_UNAVAILABLE"
 
+        if input_error is not None or prompt is None:
+            if not self.repository.start_claimed_run(
+                identity, claim.run_id, claim.worker_id, claim.fencing_token
+            ):
+                return True
+            run.status = RuntimeStatus.FAILED
+            run.error_category = input_error or "RUN_INPUT_MISSING"
+            self.repository.complete_run(identity, run, claim.fencing_token, (), None)
+            return True
+
+        prepared_sandbox = None
+        try:
+            prepare = getattr(self.control_plane, "prepare_claimed_sandbox", None)
+            if callable(prepare):
+                preparation = prepare(identity, run, worker_id=claim.worker_id)
+                if preparation.queue_reason is not None:
+                    deferred = getattr(self.repository, "defer_claimed_run", None)
+                    if not callable(deferred) or not deferred(
+                        identity,
+                        claim.run_id,
+                        claim.worker_id,
+                        claim.fencing_token,
+                        preparation.queue_reason,
+                    ):
+                        self.repository.mark_unknown(identity, claim.run_id, claim.fencing_token)
+                    return True
+                prepared_sandbox = preparation.prepared
+            elif run.snapshot.execution_isolation_policy.mode.value == "SANDBOX_REQUIRED":
+                raise DomainError(
+                    "SANDBOX_PROVIDER_UNAVAILABLE",
+                    "Run Worker 没有配置 Sandbox 生命周期服务",
+                )
+        except DomainError as error:
+            # 沙箱后端失败属于运行前确定失败；禁止启动 Runtime 并回退 Worker 主机。
+            if not self.repository.start_claimed_run(
+                identity, claim.run_id, claim.worker_id, claim.fencing_token
+            ):
+                return True
+            run.status = RuntimeStatus.FAILED
+            run.error_category = error.code
+            self.repository.complete_run(identity, run, claim.fencing_token, (), None)
+            return True
+
         if not self.repository.start_claimed_run(
             identity, claim.run_id, claim.worker_id, claim.fencing_token
         ):
+            if prepared_sandbox is not None:
+                self.control_plane.release_prepared_sandbox(
+                    identity, run, worker_id=claim.worker_id, prepared=prepared_sandbox
+                )
             current = self.repository.get_run(identity, claim.run_id)
             if current.status is RuntimeStatus.CANCELLING:
                 current.status = RuntimeStatus.CANCELLED
@@ -149,12 +198,6 @@ class RunWorker:
                 )
             return True
         run.status = RuntimeStatus.RUNNING
-
-        if input_error is not None or prompt is None:
-            run.status = RuntimeStatus.FAILED
-            run.error_category = input_error or "RUN_INPUT_MISSING"
-            self.repository.complete_run(identity, run, claim.fencing_token, (), None)
-            return True
 
         stop_heartbeat = asyncio.Event()
         lease_lost = asyncio.Event()
@@ -167,6 +210,7 @@ class RunWorker:
                 prompt,
                 worker_id=claim.worker_id,
                 fencing_token=claim.fencing_token,
+                prepared_sandbox=prepared_sandbox,
             )
         )
         heartbeat_task = asyncio.create_task(
@@ -200,6 +244,25 @@ class RunWorker:
                 await heartbeat_task
             except asyncio.CancelledError:
                 pass
+            if prepared_sandbox is not None:
+                try:
+                    current = self.repository.get_run(identity, claim.run_id)
+                    self.control_plane.release_prepared_sandbox(
+                        identity,
+                        current,
+                        worker_id=claim.worker_id,
+                        prepared=prepared_sandbox,
+                        force_destroy=current.status in {
+                            RuntimeStatus.UNKNOWN,
+                            RuntimeStatus.CANCELLED,
+                        },
+                    )
+                except Exception as error:  # noqa: BLE001 — recovery must retry uncertain cleanup
+                    logger.error(
+                        "Run Worker 沙箱清理失败 run_id=%s error_type=%s",
+                        claim.run_id,
+                        type(error).__name__,
+                    )
         return True
 
     async def _run_reasoning_retention_if_due(self) -> None:
@@ -214,6 +277,18 @@ class RunWorker:
             await asyncio.to_thread(worker.run_once)
         except Exception as error:  # noqa: BLE001 — 清理失败不影响 Run 领取。
             logger.warning("思考链到期清理暂不可用 error_type=%s", type(error).__name__)
+
+    async def _run_sandbox_reclamation_if_due(self) -> None:
+        """重用 Run Worker 周期回收过期容器；回收失败保留实例配额并重试。"""
+        reclaim = getattr(self.control_plane, "reclaim_expired_sandboxes", None)
+        now = time.monotonic()
+        if not callable(reclaim) or now - self._last_sandbox_reclamation < 30:
+            return
+        self._last_sandbox_reclamation = now
+        try:
+            await asyncio.to_thread(reclaim, limit=100)
+        except Exception as error:  # noqa: BLE001 — 回收失败不影响 Run claim
+            logger.warning("Sandbox 到期回收暂不可用 error_type=%s", type(error).__name__)
 
     async def _run_next_model_test(self) -> bool:
         repository = self.model_test_repository

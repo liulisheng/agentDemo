@@ -117,6 +117,25 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
             row = cursor.fetchone()
         return self._workspace_from_row(row) if row is not None else None
 
+    def list_workspaces_for_conversations(
+        self, identity: IdentityContext, conversation_ids: tuple[str, ...]
+    ) -> tuple[ConversationWorkspace, ...]:
+        """仅批量读取同租户授权 Conversation 的工作区，不接受 workspace id 列表。"""
+
+        conversations = tuple(sorted(set(conversation_ids)))
+        if not conversations:
+            return ()
+        placeholders = ",".join("%s" for _ in conversations)
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                f"SELECT {self._WORKSPACE_COLUMNS} FROM conversation_workspaces "
+                f"WHERE platform_id=%s AND tenant_id=%s AND conversation_id IN ({placeholders}) "
+                "ORDER BY workspace_id",
+                (*self._scope(identity), *conversations),
+            )
+            rows = cursor.fetchall()
+        return tuple(self._workspace_from_row(row) for row in rows)
+
     def acquire_lease(
         self, identity: IdentityContext, workspace_id: str, *, run_id: str, worker_id: str,
         fencing_token: int, expires_at: datetime,

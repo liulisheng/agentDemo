@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Checkbox, Input, InputNumber, Modal, Space, Spin, Tag, Typography, message } from 'antd'
+import { Alert, Button, Checkbox, Input, InputNumber, Modal, Radio, Select, Space, Spin, Tag, Typography, message } from 'antd'
 import { useEffect, useMemo, useState } from 'react'
 
 import {
   getDeploymentRuntimeConfig,
+  getSandboxProviders,
   getWorkspaceProfileVersion,
   createDeploymentWorkspaceProfile,
   getEffectiveEngineProfileDefault,
@@ -15,7 +16,7 @@ import {
   listSelectableModelRoutes,
   saveDeploymentRuntimeConfig,
 } from '../../api/client'
-import type { ExecutionProfileSummary, RuntimeOptions } from '../../api/client'
+import type { ExecutionIsolationPolicy, ExecutionProfileSummary, RuntimeOptions, SandboxProviderOption } from '../../api/client'
 import { useTenantContext } from '../management/TenantContext'
 import { RuntimeStrategyPanel } from './RuntimeStrategyPanel'
 
@@ -31,6 +32,13 @@ function decodeProfileKey(value?: string) {
   return index < 0
     ? { id: null, version: null }
     : { id: value.slice(0, index), version: Number(value.slice(index + 1)) }
+}
+
+function sandboxProviderLabel(value: string) {
+  if (value === 'DOCKER') return 'Docker'
+  if (value === 'KUBERNETES') return 'Kubernetes'
+  if (value === 'CUBESANDBOX') return 'CubeSandbox'
+  return value
 }
 
 export interface DeploymentRuntimeConfigurationDialogProps {
@@ -69,6 +77,19 @@ export function DeploymentRuntimeConfigurationDialog({
   const [workspaceMaxFiles, setWorkspaceMaxFiles] = useState(100)
   const [workspaceMaxTotalBytes, setWorkspaceMaxTotalBytes] = useState(100 * 1024 * 1024)
   const [workspaceRecoveryDays, setWorkspaceRecoveryDays] = useState(7)
+  const [isolationOverride, setIsolationOverride] = useState(false)
+  const [isolationMode, setIsolationMode] = useState<ExecutionIsolationPolicy['mode']>('SANDBOX_REQUIRED')
+  const [reuseScope, setReuseScope] = useState<ExecutionIsolationPolicy['reuse_scope']>('PER_CONVERSATION')
+  const [providerKind, setProviderKind] = useState<ExecutionIsolationPolicy['provider_kind']>('AUTO')
+  const [runtimeClass, setRuntimeClass] = useState('default')
+  const [trustedCapabilities, setTrustedCapabilities] = useState<string[]>(['workflow.status.read'])
+  const [maxActiveUserSandboxes, setMaxActiveUserSandboxes] = useState(1)
+  const [maxActiveTenantSandboxes, setMaxActiveTenantSandboxes] = useState(10)
+  const [idleTtlSeconds, setIdleTtlSeconds] = useState(900)
+  const [cpuLimitMillis, setCpuLimitMillis] = useState(1000)
+  const [memoryLimitMb, setMemoryLimitMb] = useState(512)
+  const [maxExecutionSeconds, setMaxExecutionSeconds] = useState(300)
+  const [networkPolicy, setNetworkPolicy] = useState('default-deny')
 
   const configQuery = useQuery({
     queryKey: ['deployment-runtime-config', fakeUser, deploymentId],
@@ -99,6 +120,11 @@ export function DeploymentRuntimeConfigurationDialog({
   const providersQuery = useQuery({
     queryKey: ['engine-providers', fakeUser],
     queryFn: () => listEngineProviders(fakeUser),
+    enabled: open,
+  })
+  const sandboxProvidersQuery = useQuery({
+    queryKey: ['sandbox-providers', fakeUser],
+    queryFn: () => getSandboxProviders(fakeUser),
     enabled: open,
   })
   const effectiveEngineQuery = useQuery({
@@ -144,6 +170,22 @@ export function DeploymentRuntimeConfigurationDialog({
       setResponseVerbosity('INHERIT')
       setReasoningBudget(null)
       setWorkspaceEnabled(false)
+      const inheritedPolicy = configQuery.data?.effective_execution_isolation_policy
+      setIsolationOverride(false)
+      if (inheritedPolicy) {
+        setIsolationMode(inheritedPolicy.mode)
+        setReuseScope(inheritedPolicy.reuse_scope)
+        setProviderKind(inheritedPolicy.provider_kind)
+        setRuntimeClass(inheritedPolicy.runtime_class)
+        setTrustedCapabilities(inheritedPolicy.trusted_capabilities)
+        setMaxActiveUserSandboxes(inheritedPolicy.max_active_sandboxes_per_user)
+        setMaxActiveTenantSandboxes(inheritedPolicy.max_active_sandboxes_per_tenant)
+        setIdleTtlSeconds(inheritedPolicy.idle_ttl_seconds)
+        setCpuLimitMillis(inheritedPolicy.cpu_limit_millis)
+        setMemoryLimitMb(inheritedPolicy.memory_limit_mb)
+        setMaxExecutionSeconds(inheritedPolicy.max_execution_seconds)
+        setNetworkPolicy(inheritedPolicy.network_policy)
+      }
       return
     }
     setMode(revision.mode)
@@ -159,6 +201,23 @@ export function DeploymentRuntimeConfigurationDialog({
     setResponseVerbosity(options.response_verbosity ?? 'INHERIT')
     setReasoningBudget(options.reasoning_budget_tokens ?? null)
     setWorkspaceEnabled(Boolean(revision.workspace_profile_id))
+    const policy = revision.execution_isolation_policy
+      ?? configQuery.data?.effective_execution_isolation_policy
+    setIsolationOverride(Boolean(revision.execution_isolation_policy))
+    if (policy) {
+      setIsolationMode(policy.mode)
+      setReuseScope(policy.reuse_scope)
+      setProviderKind(policy.provider_kind)
+      setRuntimeClass(policy.runtime_class)
+      setTrustedCapabilities(policy.trusted_capabilities)
+      setMaxActiveUserSandboxes(policy.max_active_sandboxes_per_user)
+      setMaxActiveTenantSandboxes(policy.max_active_sandboxes_per_tenant)
+      setIdleTtlSeconds(policy.idle_ttl_seconds)
+      setCpuLimitMillis(policy.cpu_limit_millis)
+      setMemoryLimitMb(policy.memory_limit_mb)
+      setMaxExecutionSeconds(policy.max_execution_seconds)
+      setNetworkPolicy(policy.network_policy)
+    }
   }, [configQuery.data])
 
   useEffect(() => {
@@ -186,7 +245,7 @@ export function DeploymentRuntimeConfigurationDialog({
         ...(responseVerbosity !== 'INHERIT' ? { response_verbosity: responseVerbosity } : {}),
         ...(reasoningBudget !== null ? { reasoning_budget_tokens: reasoningBudget } : {}),
       }
-      if (mode === 'OVERRIDE' && !profileValue && !routeValue && Object.keys(runtime_options).length === 0) {
+      if (mode === 'OVERRIDE' && !profileValue && !routeValue && Object.keys(runtime_options).length === 0 && !workspaceEnabled && !isolationOverride) {
         throw new Error('请选择一个员工覆盖项或设置回答策略；未选择的维度会继承默认。')
       }
       const useProfileOverride = mode === 'OVERRIDE' && Boolean(profileValue)
@@ -202,6 +261,23 @@ export function DeploymentRuntimeConfigurationDialog({
         execution_profile_version: profile.version,
         model_route_id: useModelOverride ? routeValue : null,
         ...(Object.keys(runtime_options).length > 0 ? { runtime_options } : {}),
+        execution_isolation_policy: isolationOverride
+          ? {
+              version: configQuery.data.effective_execution_isolation_policy?.version ?? 1,
+              mode: isolationMode,
+              reuse_scope: reuseScope,
+              provider_kind: providerKind,
+              runtime_class: runtimeClass,
+              trusted_capabilities: isolationMode === 'TRUSTED_WORKER' ? trustedCapabilities : [],
+              max_active_sandboxes_per_user: maxActiveUserSandboxes,
+              max_active_sandboxes_per_tenant: maxActiveTenantSandboxes,
+              idle_ttl_seconds: idleTtlSeconds,
+              cpu_limit_millis: cpuLimitMillis,
+              memory_limit_mb: memoryLimitMb,
+              max_execution_seconds: maxExecutionSeconds,
+              network_policy: networkPolicy,
+            } satisfies ExecutionIsolationPolicy
+          : null,
       }
       if (workspaceEnabled) {
         const extensions = workspaceExtensions.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)
@@ -244,6 +320,7 @@ export function DeploymentRuntimeConfigurationDialog({
     effectiveEngineQuery.isPending,
     effectiveRouteQuery.isPending,
     effectiveStrategyQuery.isPending,
+    sandboxProvidersQuery.isPending,
     profileRows.length > 0 && profileVersionsQuery.isPending,
     Boolean(configQuery.data?.revision?.workspace_profile_id) && workspacePolicyQuery.isPending,
   ].some(Boolean)
@@ -254,6 +331,7 @@ export function DeploymentRuntimeConfigurationDialog({
     workspacePolicyQuery.error,
     routesQuery.error,
     providersQuery.error,
+    sandboxProvidersQuery.error,
     effectiveEngineQuery.error,
     effectiveRouteQuery.error,
     effectiveStrategyQuery.error,
@@ -286,6 +364,50 @@ export function DeploymentRuntimeConfigurationDialog({
     && !provider.supported_model_protocols.includes(resolvedRoute.profile.protocol ?? ''),
   )
   const unavailableClaude = providersQuery.data?.items.some((item) => item.engine_name === 'claude_code') !== true
+  const availableSandboxOptions = (sandboxProvidersQuery.data?.items ?? [])
+    .filter((item) => item.provider_kind !== 'FAKE')
+  const sandboxCandidates = [
+    { provider_kind: 'DOCKER', runtime_class: 'runc' },
+    { provider_kind: 'DOCKER', runtime_class: 'runsc' },
+    { provider_kind: 'KUBERNETES', runtime_class: 'runsc' },
+    { provider_kind: 'CUBESANDBOX', runtime_class: 'cubesandbox-vm' },
+  ]
+  const sandboxOptions: SandboxProviderOption[] = [
+    ...sandboxCandidates.map((candidate) => availableSandboxOptions.find(
+      (item) => item.provider_kind === candidate.provider_kind && item.runtime_class === candidate.runtime_class,
+    ) ?? {
+      ...candidate,
+      status: 'unavailable' as const,
+      reason: candidate.provider_kind === 'DOCKER'
+        ? 'Docker runc 本机链路已验证；当前部署 Runtime attestation 未启用'
+        : candidate.provider_kind === 'KUBERNETES'
+          ? 'Kubernetes 未部署'
+          : 'CubeSandbox 待评估',
+      capabilities: {
+        persistent_workspace_mount: false,
+        network_policy: false,
+        resource_limits: false,
+        supports_reuse: false,
+        runtime_execution: false,
+        supported_network_policies: [],
+      },
+    }),
+    ...availableSandboxOptions.filter((item) => !sandboxCandidates.some(
+      (candidate) => candidate.provider_kind === item.provider_kind && candidate.runtime_class === item.runtime_class,
+    )),
+  ]
+  const sandboxProviderKinds = [...new Set(sandboxOptions.map((item) => item.provider_kind))]
+  const sandboxRuntimeOptions = sandboxOptions.filter(
+    (item) => providerKind === 'AUTO' || item.provider_kind === providerKind,
+  )
+  const selectedSandboxBackendAvailable = sandboxOptions.some(
+    (item) => item.status === 'available'
+      && item.runtime_class === runtimeClass
+      && item.capabilities.runtime_execution
+      && item.capabilities.supported_network_policies.includes(networkPolicy),
+  )
+  const workerModeAllowed = configQuery.data?.effective_execution_isolation_policy?.mode
+    === 'TRUSTED_WORKER'
 
   return (
     <Modal
@@ -310,6 +432,7 @@ export function DeploymentRuntimeConfigurationDialog({
           void Promise.all([
             configQuery.refetch(), profilesQuery.refetch(), profileVersionsQuery.refetch(),
             workspacePolicyQuery.refetch(),
+            sandboxProvidersQuery.refetch(),
             routesQuery.refetch(), providersQuery.refetch(), effectiveEngineQuery.refetch(),
             effectiveRouteQuery.refetch(), effectiveStrategyQuery.refetch(),
           ])
@@ -350,6 +473,190 @@ export function DeploymentRuntimeConfigurationDialog({
               <label>删除恢复期（天）<InputNumber aria-label="删除恢复期（天）" min={1} max={30} disabled={!canEdit || !workspaceEnabled || !workspaceOperations.includes('delete')} value={workspaceRecoveryDays} onChange={(value) => setWorkspaceRecoveryDays(Number(value ?? 1))} /></label>
             </div>
             <Text type="secondary">每次保存会生成新的策略版本，只作用于之后创建的 Session。当前租户成员只能查看。</Text>
+          </section>
+
+          <section className="deployment-isolation-policy" aria-labelledby="deployment-isolation-policy-title">
+            <div className="deployment-workspace-policy-heading">
+              <div>
+                <Text strong id="deployment-isolation-policy-title">执行隔离策略</Text>
+                <Text type="secondary">Worker 是调度节点；Run 的代码和文件操作按此策略进入沙箱。</Text>
+              </div>
+            </div>
+            <div role="group" aria-label="执行隔离策略来源">
+              <Radio.Group
+                value={isolationOverride ? 'OVERRIDE' : 'INHERIT'}
+                disabled={!canEdit}
+                onChange={(event) => setIsolationOverride(event.target.value === 'OVERRIDE')}
+              >
+                <Radio value="INHERIT">继承租户默认</Radio>
+                <Radio value="OVERRIDE">覆盖员工策略</Radio>
+              </Radio.Group>
+            </div>
+            {!isolationOverride ? (
+              <div className="deployment-isolation-inherited">
+                <strong>
+                  {configQuery.data?.effective_execution_isolation_policy?.mode === 'TRUSTED_WORKER'
+                    ? '受信 Worker（无沙箱）'
+                    : '必须使用沙箱'}
+                  {' · '}
+                  {configQuery.data?.effective_execution_isolation_policy?.reuse_scope}
+                </strong>
+                <Text type="secondary">
+                  来源：{configQuery.data?.execution_isolation_policy_source} · 租户默认修订 {configQuery.data?.tenant_execution_isolation_policy_version ?? '平台默认'}
+                </Text>
+              </div>
+            ) : (
+              <>
+                <label className="deployment-isolation-label">执行方式</label>
+                <Radio.Group
+                  aria-label="执行方式"
+                  value={isolationMode}
+                  disabled={!canEdit}
+                  onChange={(event) => setIsolationMode(event.target.value)}
+                >
+                  <Radio value="TRUSTED_WORKER" disabled={!canEdit || !workerModeAllowed}>受信 Worker</Radio>
+                  <Radio value="SANDBOX_REQUIRED">必须使用沙箱</Radio>
+                </Radio.Group>
+                {isolationMode === 'TRUSTED_WORKER' ? (
+                  <>
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message="无沙箱模式只能使用平台审核的固定只读能力"
+                      description="任意代码、命令、用户文件、MCP、依赖安装和未知工具都会被服务端拒绝。Worker 不接收宿主路径或长期凭据。"
+                    />
+                    <label className="deployment-isolation-label">允许的受信能力</label>
+                    <Checkbox.Group
+                      disabled={!canEdit}
+                      options={[
+                        { label: '工作流运行状态查询', value: 'workflow.status.read' },
+                        { label: '员工目录查询', value: 'employee.directory.read' },
+                        { label: '数据目录查询', value: 'data.catalog.read' },
+                      ]}
+                      value={trustedCapabilities}
+                      onChange={(values) => setTrustedCapabilities(values.map(String))}
+                    />
+                    <Text type="secondary">只显示平台固定白名单；不能添加自定义工具或插件。</Text>
+                  </>
+                ) : (
+                  <>
+                    <label className="deployment-isolation-label">沙箱复用范围</label>
+                    <Radio.Group
+                      aria-label="沙箱复用范围"
+                      value={reuseScope}
+                      disabled={!canEdit}
+                      onChange={(event) => setReuseScope(event.target.value)}
+                    >
+                      <Radio value="PER_USER">同一用户复用</Radio>
+                      <Radio value="PER_CONVERSATION">每个 Conversation 独立</Radio>
+                      <Radio value="PER_RUN">每轮 Run 新建</Radio>
+                    </Radio.Group>
+                    {reuseScope === 'PER_USER' && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        message="同一用户的不同 Conversation 会共享沙箱运行状态"
+                        description="该用户可访问其不同 Conversation 的工作区文件，且运行进程和临时状态共享；其他用户/租户仍隔离。要求对话间文件隔离时请选择“每个 Conversation 独立”。"
+                      />
+                    )}
+                    <div className="deployment-isolation-grid">
+                      <label>
+                        沙箱后端
+                        <Select
+                          aria-label="沙箱后端"
+                          value={providerKind}
+                          disabled={!canEdit}
+                          onChange={(value) => setProviderKind(value)}
+                          options={[
+                            { value: 'AUTO', label: '自动选择已验收后端' },
+                            ...sandboxProviderKinds.map((kind) => {
+                              const entries = sandboxOptions.filter((item) => item.provider_kind === kind)
+                              const available = entries.some((item) => item.status === 'available' && item.capabilities.runtime_execution)
+                              const reason = entries[0]?.reason ?? '后端未部署'
+                              return {
+                                value: kind,
+                                label: sandboxProviderLabel(kind) + ' · ' + (available ? '可用' : reason),
+                                disabled: !available,
+                              }
+                            }),
+                          ]}
+                        />
+                      </label>
+                      <label>
+                        执行运行时
+                        <Select
+                          aria-label="执行运行时"
+                          value={runtimeClass}
+                          disabled={!canEdit}
+                          onChange={(value) => setRuntimeClass(value)}
+                          options={[...new Set(sandboxRuntimeOptions.map((item) => item.runtime_class))].map((runtime) => {
+                            const ready = sandboxRuntimeOptions.some((item) =>
+                              item.runtime_class === runtime
+                              && item.status === 'available'
+                              && item.capabilities.runtime_execution
+                              && item.capabilities.supported_network_policies.includes(networkPolicy),
+                            )
+                            return { value: runtime, label: runtime + ' · ' + (ready ? '可用' : '待验证'), disabled: !ready }
+                          })}
+                        />
+                      </label>
+                      <label>
+                        网络策略
+                        <Select
+                          aria-label="网络策略"
+                          value={networkPolicy}
+                          disabled={!canEdit}
+                          onChange={(value) => setNetworkPolicy(value)}
+                          options={([
+                            { value: 'default-deny', label: '默认拒绝' },
+                            { value: 'model-gateway', label: '仅模型网关' },
+                            { value: 'approved-egress', label: '管理员批准的出网' },
+                          ] as const).map((option) => ({
+                            ...option,
+                            disabled: option.value !== 'default-deny' && !sandboxRuntimeOptions.some(
+                              (item) => item.status === 'available'
+                                && item.capabilities.runtime_execution
+                                && item.capabilities.supported_network_policies.includes(option.value),
+                            ),
+                          }))}
+                        />
+                      </label>
+                      <label>每用户活动沙箱上限<InputNumber aria-label="每用户活动沙箱上限" min={1} max={8} value={maxActiveUserSandboxes} disabled={!canEdit} onChange={(value) => setMaxActiveUserSandboxes(Number(value ?? 1))} /></label>
+                      <label>每租户活动沙箱上限<InputNumber aria-label="每租户活动沙箱上限" min={1} max={1000} value={maxActiveTenantSandboxes} disabled={!canEdit} onChange={(value) => setMaxActiveTenantSandboxes(Number(value ?? 1))} /></label>
+                      <label>空闲回收时间（秒）<InputNumber aria-label="空闲回收时间（秒）" min={0} max={86400} value={idleTtlSeconds} disabled={!canEdit || reuseScope === 'PER_RUN'} onChange={(value) => setIdleTtlSeconds(Number(value ?? 0))} /></label>
+                      <label>CPU 上限（毫核）<InputNumber aria-label="CPU 上限（毫核）" min={100} max={64000} value={cpuLimitMillis} disabled={!canEdit} onChange={(value) => setCpuLimitMillis(Number(value ?? 100))} /></label>
+                      <label>内存上限（MB）<InputNumber aria-label="内存上限（MB）" min={128} max={131072} value={memoryLimitMb} disabled={!canEdit} onChange={(value) => setMemoryLimitMb(Number(value ?? 128))} /></label>
+                      <label>最长运行时间（秒）<InputNumber aria-label="最长运行时间（秒）" min={1} max={86400} value={maxExecutionSeconds} disabled={!canEdit} onChange={(value) => setMaxExecutionSeconds(Number(value ?? 1))} /></label>
+                    </div>
+                    {!selectedSandboxBackendAvailable && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        message="当前没有通过验收的真实沙箱执行后端"
+                        description="可以保存自动选择策略；Run 会排队或显示可用性错误，不会退回 Worker 宿主机。"
+                      />
+                    )}
+                    <div className="deployment-sandbox-provider-status" aria-label="沙箱后端部署状态">
+                      {sandboxOptions.length === 0 ? (
+                        <Text type="secondary">未发现已注册的真实 Sandbox Provider。</Text>
+                      ) : sandboxOptions.map((item) => (
+                        <div key={item.provider_kind + '-' + item.runtime_class}>
+                          <strong>{sandboxProviderLabel(item.provider_kind)} · {item.runtime_class}</strong>
+                          <Tag color={item.status === 'available' && item.capabilities.runtime_execution ? 'success' : 'default'}>
+                            {item.status === 'available' && item.capabilities.runtime_execution ? '可用' : '未接入/待验证'}
+                          </Tag>
+                          <Text type="secondary">{item.reason}</Text>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {!workerModeAllowed && (
+                  <Text type="secondary">当前租户/平台默认要求沙箱；Deployment 只能继承或提高隔离级别。</Text>
+                )}
+              </>
+            )}
+            <Text type="secondary">策略保存后仅作用于新 Run；RunSnapshot 固定执行方式和 Provider，旧 Run 不随配置变化。</Text>
           </section>
 
           {mode === 'OVERRIDE' ? (

@@ -357,6 +357,7 @@ export interface DeploymentRuntimeConfigRevision {
   workspace_profile_version: number | null
   sandbox_profile_id: string | null
   sandbox_profile_version: number | null
+  execution_isolation_policy: ExecutionIsolationPolicy | null
   approval_policy: Record<string, unknown>
   runtime_options: Record<string, unknown>
   created_by: string | null
@@ -367,6 +368,40 @@ export interface DeploymentRuntimeConfigRecord {
   deployment_status: DeploymentSummary['status']
   runtime_config_version: number | null
   revision: DeploymentRuntimeConfigRevision | null
+  effective_execution_isolation_policy: ExecutionIsolationPolicy
+  execution_isolation_policy_source: 'DEPLOYMENT_OVERRIDE' | 'TENANT_DEFAULT' | 'PLATFORM_DEFAULT'
+  tenant_execution_isolation_policy_version: number | null
+}
+
+export interface ExecutionIsolationPolicy {
+  version?: number
+  mode: 'TRUSTED_WORKER' | 'SANDBOX_REQUIRED'
+  reuse_scope: 'PER_USER' | 'PER_CONVERSATION' | 'PER_RUN'
+  provider_kind: 'AUTO' | 'DOCKER' | 'KUBERNETES' | 'CUBESANDBOX' | 'FAKE'
+  runtime_class: string
+  trusted_capabilities: string[]
+  max_active_sandboxes_per_user: number
+  max_active_sandboxes_per_tenant: number
+  idle_ttl_seconds: number
+  cpu_limit_millis: number
+  memory_limit_mb: number
+  max_execution_seconds: number
+  network_policy: string
+}
+
+export interface SandboxProviderOption {
+  provider_kind: string
+  runtime_class: string
+  status: 'available' | 'draining' | 'unavailable'
+  reason: string
+  capabilities: {
+    persistent_workspace_mount: boolean
+    network_policy: boolean
+    resource_limits: boolean
+    supports_reuse: boolean
+    runtime_execution: boolean
+    supported_network_policies: string[]
+  }
 }
 
 export interface ConversationWorkspaceSummary {
@@ -1177,6 +1212,29 @@ export async function getDeploymentRuntimeConfig(
   )
 }
 
+export async function getSandboxProviders(
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<{ items: SandboxProviderOption[] }> {
+  return request('/api/v1/sandbox-providers', fakeUser)
+}
+
+export async function getTenantExecutionIsolationDefault(
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<{ policy_version: number | null; policy: ExecutionIsolationPolicy | null }> {
+  return request('/api/v1/execution-isolation-policy/tenant', fakeUser)
+}
+
+export async function saveTenantExecutionIsolationDefault(
+  expectedPolicyVersion: number | null,
+  policy: ExecutionIsolationPolicy,
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<{ policy_version: number; policy: ExecutionIsolationPolicy }> {
+  return request('/api/v1/execution-isolation-policy/tenant', fakeUser, {
+    method: 'PUT',
+    body: jsonBody({ expected_policy_version: expectedPolicyVersion, policy }),
+  })
+}
+
 export async function saveDeploymentRuntimeConfig(
   deploymentId: string,
   input: {
@@ -1187,6 +1245,7 @@ export async function saveDeploymentRuntimeConfig(
     model_route_id?: string | null
     workspace_profile_id?: string | null
     workspace_profile_version?: number | null
+    execution_isolation_policy?: ExecutionIsolationPolicy | null
     runtime_options?: RuntimeOptions
   },
   fakeUser = DEFAULT_FAKE_USER,

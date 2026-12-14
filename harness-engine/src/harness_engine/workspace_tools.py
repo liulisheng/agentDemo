@@ -1,13 +1,15 @@
-"""只在可信 MCP 子进程内访问单个租户 Conversation 工作区的文件工具。"""
+"""只在可信 MCP 子进程内访问 RunSnapshot 授权的 Conversation 工作区。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import tempfile
+import threading
 import time
 import unicodedata
 from datetime import UTC, datetime, timedelta
@@ -25,12 +27,104 @@ class WorkspaceToolError(ToolExecutionError):
         super().__init__(f"{code}: {message}")
 
 
+_WORKSPACE_ACCESS_LOCAL = threading.local()
+_WORKSPACE_ID_PATTERN = re.compile(r"^[a-z2-7]{26}$")
+
+
+def _authorized_workspace_map() -> dict[str, dict[str, Any]]:
+    """读取固定 RunSnapshot 派生的沙箱内访问映射，拒绝任意宿主目录。"""
+
+    raw = os.environ.get("AGENT_PLATFORM_WORKSPACE_ACCESS_JSON", "")
+    if not raw:
+        return {}
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise PermissionError("工作区共享授权清单无效") from error
+    if not isinstance(values, list) or len(values) > 256:
+        raise PermissionError("工作区共享授权清单无效")
+    result: dict[str, dict[str, Any]] = {}
+    for item in values:
+        if not isinstance(item, dict):
+            raise PermissionError("工作区共享授权项无效")
+        workspace_id = item.get("workspace_id")
+        if not isinstance(workspace_id, str) or _WORKSPACE_ID_PATTERN.fullmatch(workspace_id) is None:
+            raise PermissionError("工作区共享授权 ID 无效")
+        root = Path(str(item.get("root", "")))
+        lease_file = Path(str(item.get("lease_file", "")))
+        trash_root = Path(str(item.get("trash_root", "")))
+        if (
+            not root.is_absolute()
+            or root != Path("/workspace") / workspace_id
+            or lease_file != Path("/workspace/.leases") / f"{workspace_id}.json"
+            or trash_root != Path("/workspace/.deleted") / workspace_id
+        ):
+            raise PermissionError("工作区共享授权路径越界")
+        operations = item.get("operations")
+        extensions = item.get("allowed_extensions")
+        if (
+            not isinstance(operations, list)
+            or any(value not in {"read", "create", "edit", "delete"} for value in operations)
+            or not isinstance(extensions, list)
+            or any(not isinstance(value, str) or not value.startswith(".") for value in extensions)
+            or workspace_id in result
+        ):
+            raise PermissionError("工作区共享授权策略无效")
+        for field_name in ("max_file_bytes", "max_files", "max_total_bytes", "fencing_token"):
+            field_value = item.get(field_name)
+            if isinstance(field_value, bool) or not isinstance(field_value, int) or field_value < 1:
+                raise PermissionError("工作区共享授权配额或 fencing token 无效")
+        if not isinstance(item.get("lease_expires_at"), (int, float)):
+            raise PermissionError("工作区共享授权租约无效")
+        result[workspace_id] = item
+    return result
+
+
+def _set_access_for_path(arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """将 `<workspace_id>/<relative-path>` 路径切换到一个已授权目录上下文。"""
+
+    _WORKSPACE_ACCESS_LOCAL.current = None
+    path_text = arguments.get("path")
+    access_map = _authorized_workspace_map()
+    if not access_map or not isinstance(path_text, str):
+        return None
+    normalized = normalize_relative_path(path_text)
+    parts = PurePosixPath(normalized).parts
+    first = parts[0] if parts else ""
+    if _WORKSPACE_ID_PATTERN.fullmatch(first) is None:
+        return None
+    access = access_map.get(first)
+    if access is None or len(parts) < 2:
+        raise PermissionError("路径指向未授权或不完整的 Conversation Workspace")
+    root = Path(access["root"])
+    if root.is_symlink() or not root.is_dir() or root.resolve(strict=True) != root:
+        raise PermissionError("共享 Workspace 根目录无效")
+    _WORKSPACE_ACCESS_LOCAL.current = access
+    routed = dict(arguments)
+    routed["path"] = PurePosixPath(*parts[1:]).as_posix()
+    return routed
+
+
+def _access_context() -> dict[str, Any] | None:
+    return getattr(_WORKSPACE_ACCESS_LOCAL, "current", None)
+
+
 def _guarded(handler):
     """把本机异常折叠成稳定错误类别，阻止宿主路径进入 MCP 文本结果。"""
 
     def invoke(arguments: dict[str, Any]):
         try:
-            return handler(arguments)
+            routed = _set_access_for_path(arguments)
+            result = handler(routed if routed is not None else arguments)
+            access = _access_context()
+            if access is not None and isinstance(result, dict) and isinstance(result.get("path"), str):
+                result = {
+                    **result,
+                    "path": f"{access['workspace_id']}/{result['path']}",
+                    "workspace_id": access["workspace_id"],
+                    "conversation_title": access.get("conversation_title", ""),
+                }
+            return result
         except WorkspaceToolError:
             raise
         except FileNotFoundError as error:
@@ -45,6 +139,8 @@ def _guarded(handler):
             raise WorkspaceToolError("WORKSPACE_ARGUMENT_INVALID", "工作区文件参数无效") from error
         except OSError as error:
             raise WorkspaceToolError("WORKSPACE_IO_ERROR", "工作区文件操作失败") from error
+        finally:
+            _WORKSPACE_ACCESS_LOCAL.current = None
 
     return invoke
 
@@ -64,6 +160,12 @@ def normalize_relative_path(value: str) -> str:
 
 
 def _workspace_root() -> Path:
+    access = _access_context()
+    if access is not None:
+        root = Path(access["root"]).resolve(strict=True)
+        if not root.is_dir() or root.is_symlink():
+            raise PermissionError("共享 Conversation Workspace 不可用")
+        return root
     configured = os.environ.get("AGENT_PLATFORM_WORKSPACE_ROOT", "")
     if not configured or not Path(configured).is_absolute():
         raise PermissionError("当前 Run 没有文件工作区")
@@ -74,6 +176,9 @@ def _workspace_root() -> Path:
 
 
 def _allowed_operations() -> frozenset[str]:
+    access = _access_context()
+    if access is not None:
+        return frozenset(access["operations"])
     return frozenset(
         item.strip().lower()
         for item in os.environ.get("AGENT_PLATFORM_WORKSPACE_OPERATIONS", "").split(",")
@@ -82,6 +187,9 @@ def _allowed_operations() -> frozenset[str]:
 
 
 def _allowed_extensions() -> frozenset[str]:
+    access = _access_context()
+    if access is not None:
+        return frozenset(item.lower() for item in access["allowed_extensions"])
     raw = os.environ.get("AGENT_PLATFORM_WORKSPACE_EXTENSIONS", '[".txt",".md",".csv",".json"]')
     try:
         values = json.loads(raw)
@@ -93,6 +201,9 @@ def _allowed_extensions() -> frozenset[str]:
 
 
 def _max_bytes() -> int:
+    access = _access_context()
+    if access is not None:
+        return int(access["max_file_bytes"])
     try:
         value = int(os.environ.get("AGENT_PLATFORM_WORKSPACE_MAX_FILE_BYTES", str(10 * 1024 * 1024)))
     except ValueError as error:
@@ -103,6 +214,14 @@ def _max_bytes() -> int:
 
 
 def _positive_limit(environment_name: str, default: int) -> int:
+    access = _access_context()
+    if access is not None:
+        field_name = {
+            "AGENT_PLATFORM_WORKSPACE_MAX_FILES": "max_files",
+            "AGENT_PLATFORM_WORKSPACE_MAX_TOTAL_BYTES": "max_total_bytes",
+        }.get(environment_name)
+        if field_name is not None:
+            return int(access[field_name])
     try:
         value = int(os.environ.get(environment_name, str(default)))
     except ValueError as error:
@@ -128,6 +247,9 @@ def _workspace_usage(root: Path) -> tuple[int, int]:
 
 
 def _delete_recovery_days() -> int:
+    access = _access_context()
+    if access is not None:
+        return int(access.get("delete_recovery_days", 7))
     try:
         days = int(os.environ.get("AGENT_PLATFORM_WORKSPACE_DELETE_RECOVERY_DAYS", "7"))
     except ValueError as error:
@@ -138,6 +260,13 @@ def _delete_recovery_days() -> int:
 
 
 def _trash_root() -> Path:
+    access = _access_context()
+    if access is not None:
+        trash = Path(access["trash_root"])
+        trash.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if trash.is_symlink() or not trash.is_dir() or trash.resolve(strict=True) != trash:
+            raise PermissionError("共享 Workspace 删除区无效")
+        return trash
     configured = os.environ.get("AGENT_PLATFORM_WORKSPACE_TRASH_ROOT", "")
     if not configured or not Path(configured).is_absolute():
         raise PermissionError("当前 Run 没有可恢复删除区")
@@ -186,10 +315,23 @@ def _require_operation(operation: str) -> None:
 def _require_current_lease() -> None:
     """每次文件操作都校验共享卷中的当前 fencing token，拒绝过期 Worker。"""
 
-    lease_file = os.environ.get("AGENT_PLATFORM_WORKSPACE_LEASE_FILE", "")
-    expected_workspace = os.environ.get("AGENT_PLATFORM_WORKSPACE_ID", "")
+    access = _access_context()
+    lease_file = (
+        str(access["lease_file"])
+        if access is not None
+        else os.environ.get("AGENT_PLATFORM_WORKSPACE_LEASE_FILE", "")
+    )
+    expected_workspace = (
+        str(access["workspace_id"])
+        if access is not None
+        else os.environ.get("AGENT_PLATFORM_WORKSPACE_ID", "")
+    )
     try:
-        expected_token = int(os.environ.get("AGENT_PLATFORM_WORKSPACE_FENCING_TOKEN", "0"))
+        expected_token = int(
+            access["fencing_token"]
+            if access is not None
+            else os.environ.get("AGENT_PLATFORM_WORKSPACE_FENCING_TOKEN", "0")
+        )
         lease = json.loads(Path(lease_file).read_text(encoding="utf-8"))
     except (OSError, ValueError, json.JSONDecodeError) as error:
         raise PermissionError("当前工作区租约不可验证") from error
@@ -436,4 +578,35 @@ def workspace_restore_tool_definition() -> ToolDefinition:
         "workspace_restore", "恢复当前会话删除区中 7 天内的文件；路径冲突时拒绝覆盖。",
         {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False},
         _guarded(restore), plugin_name="workspace",
+    )
+
+
+def workspace_list_tool_definition() -> ToolDefinition:
+    """列出 RunSnapshot 明确授权的用户工作区，路径只返回 opaque workspace id。"""
+
+    def list_workspaces(_arguments: dict[str, Any]) -> dict[str, object]:
+        accesses = _authorized_workspace_map()
+        # 多工作区模式暂不提供 delete/restore：删除区不会跨 Provider 回收，
+        # 因此不能把不可持久化的恢复能力暴露为可用操作。
+        shared_mode = len(accesses) > 1
+        values = []
+        for workspace_id, access in sorted(accesses.items()):
+            operations = set(access["operations"])
+            if shared_mode:
+                operations.discard("delete")
+            values.append(
+                {
+                    "workspace_id": workspace_id,
+                    "conversation_title": str(access.get("conversation_title", "")),
+                    "operations": sorted(operations),
+                }
+            )
+        return {"workspaces": values}
+
+    return ToolDefinition(
+        "workspace_list",
+        "列出本次 Run 获准共享的用户 Conversation 工作区。读取或编辑指定对话时，把 workspace_id 作为相对路径第一段；各目录仍独立并按各自权限执行。",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        _guarded(list_workspaces),
+        plugin_name="workspace",
     )

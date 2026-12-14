@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="员工 Deployment 沙箱执行策略静态原型">
+  <title>沙箱执行策略配置 · Agent Platform</title>
+  <style>
+    :root{color-scheme:light;--canvas:#edf3f1;--paper:#fff;--ink:#183330;--muted:#647672;--line:#d6e2de;--pine:#21645a;--pine-soft:#e7f2ee;--amber:#a86b12;--amber-soft:#fff5df;--rust:#9b4c3f;--blue:#1673d1;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font-size:14px;line-height:1.5}button,input,select{font:inherit}button{color:inherit}
+    .app{display:grid;min-height:100vh;grid-template-columns:206px minmax(0,1fr)}.sidebar{display:flex;flex-direction:column;gap:14px;padding:16px 10px;border-right:1px solid var(--line);background:var(--paper)}
+    .brand{display:flex;align-items:center;gap:9px;padding:4px 7px;font-size:13px;font-weight:800}.brand-mark{display:grid;width:29px;height:29px;place-items:center;border-radius:8px;color:#fff;background:var(--pine)}
+    .nav-label{padding:0 8px;color:var(--muted);font-size:10px;font-weight:750}.nav{display:grid;gap:4px}.nav a{padding:8px 10px;border-radius:7px;color:#46575d;text-decoration:none;font-size:11px;font-weight:650}.nav a[aria-current=page]{color:var(--pine);background:var(--pine-soft)}.nav-note{margin-top:auto;padding:10px;color:var(--muted);font-size:10px}
+    .main{min-width:0}.topbar{display:flex;align-items:center;justify-content:space-between;min-height:64px;padding:10px 24px;border-bottom:1px solid var(--line);background:var(--paper)}.context{display:grid;gap:2px}.context span,.identity label{color:var(--muted);font-size:10px}.context strong{font-size:12px}.identity{display:flex;align-items:center;gap:8px}.identity select{min-height:32px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:white;font-size:10px}
+    main{max-width:1120px;margin:auto;padding:18px 24px 32px}.crumb{margin:0 0 13px;color:var(--muted);font-size:10px}.crumb a{color:var(--blue);text-decoration:none}.heading{display:flex;align-items:end;justify-content:space-between;gap:14px;margin-bottom:15px}.heading h1{margin:2px 0 4px;font-size:23px;font-weight:680;letter-spacing:-.02em}.heading p{margin:0;color:var(--muted);font-size:11px}.eyebrow{color:var(--pine);font-size:10px;font-weight:700}.version{padding:5px 8px;border:1px solid var(--line);border-radius:6px;color:var(--muted);background:white;font-size:9px}
+    .layout{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:12px;align-items:start}.panel{min-width:0;border:1px solid var(--line);border-radius:10px;background:var(--paper)}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 15px;border-bottom:1px solid #e7eeeb}.panel-head h2{margin:0;font-size:12px;font-weight:750}.panel-body{display:grid;gap:14px;padding:14px 15px}.small{color:var(--muted);font-size:9px}
+    .source-switch{display:flex;gap:5px;padding:3px;border:1px solid var(--line);border-radius:7px;background:#f6f8f7}.source-switch button{flex:1;min-height:31px;border:0;border-radius:5px;color:var(--muted);background:transparent;cursor:pointer;font-size:10px}.source-switch button[aria-pressed=true]{color:var(--pine);background:white;box-shadow:0 0 0 1px #c8ddd3;font-weight:700}
+    .inherited{display:grid;gap:3px;padding:9px 10px;border-left:3px solid var(--pine);color:#36594c;background:#f1f7f3;font-size:10px}.inherited span{color:var(--muted);font-size:9px}.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px}.section-title strong{font-size:11px}.section-title span{color:var(--muted);font-size:9px}
+    .choice-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.choice{position:relative;display:grid;gap:5px;min-height:78px;padding:10px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer}.choice.selected{border-color:#8eb8aa;background:#f5faf7;box-shadow:inset 0 0 0 1px #8eb8aa}.choice input{position:absolute;top:10px;right:10px;accent-color:var(--pine)}.choice strong{padding-right:20px;font-size:10px}.choice span{color:var(--muted);font-size:9px;line-height:1.45}.choice.unavailable{color:#8b9490;background:#f5f7f6;cursor:not-allowed}
+    .callout{padding:9px 10px;border-left:3px solid #d7a14a;border-radius:4px;color:#6f5928;background:var(--amber-soft);font-size:9px;line-height:1.55}.callout.danger{border-color:var(--rust);color:#81443d;background:#fcf1ef}.callout.ok{border-color:var(--pine);color:#36594c;background:var(--pine-soft)}
+    .capability-list{display:grid;gap:6px}.capability-row{display:flex;align-items:flex-start;gap:8px;padding:8px 9px;border:1px solid #e3ebe7;border-radius:7px;background:#fbfdfc}.capability-row input{margin:2px 0 0;accent-color:var(--pine)}.capability-row span{display:grid;gap:2px}.capability-row strong{font-size:10px}.capability-row small{color:var(--muted);font-size:9px}.capability-row.blocked{color:#8b9490;background:#f5f7f6}.capability-row.blocked input{accent-color:#9aa29e}
+    .field-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.field{display:grid;gap:4px}.field label{color:#4f6368;font-size:10px;font-weight:700}.field select,.field input{width:100%;min-height:34px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:#fff;font-size:10px}.field small{color:var(--muted);font-size:9px}
+    .backend-list{display:grid;gap:6px}.backend-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 10px;padding:8px 9px;border:1px solid #e3ebe7;border-radius:7px;background:#fbfdfc}.backend-row strong{font-size:10px}.backend-row p{grid-column:1;margin:0;color:var(--muted);font-size:9px}.status{padding:3px 6px;border-radius:5px;color:#7c6120;background:var(--amber-soft);font-size:8px;font-weight:700;white-space:nowrap}.status.ready{color:var(--pine);background:var(--pine-soft)}.status.off{color:#687675;background:#eef1ef}
+    .form-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 15px;border-top:1px solid #e7eeeb;background:#fbfdfc}.form-footer p{margin:0;color:var(--muted);font-size:9px}.actions{display:flex;gap:7px}.btn{min-height:32px;padding:6px 11px;border:1px solid var(--line);border-radius:7px;background:white;cursor:pointer;font-size:10px;font-weight:650}.btn.primary{border-color:var(--pine);color:white;background:var(--pine)}.btn.primary:disabled{cursor:not-allowed;opacity:.45}
+    .btn:focus-visible,.source-switch button:focus-visible,.choice:focus-within,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #79a99b;outline-offset:2px}.summary{display:grid;gap:10px;padding:13px}.summary h2{margin:0;font-size:12px}.summary-row{display:grid;gap:2px;padding-top:8px;border-top:1px solid #e8efec}.summary-row span{color:var(--muted);font-size:9px}.summary-row strong{font-size:10px}.capabilities{display:grid;gap:6px;margin:0;padding:0;list-style:none}.capabilities li{display:flex;gap:7px;color:#4d625d;font-size:9px}.check{color:var(--pine);font-weight:800}
+    .demo-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;padding:8px 10px;border:1px dashed #b8c9c2;border-radius:7px;color:var(--muted);font-size:9px}.demo-tools select{max-width:185px;min-height:28px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:white;font-size:9px}.feedback{display:none;margin:0 15px 12px;padding:9px 10px;border-radius:6px;font-size:9px}.feedback.visible{display:block;color:#276342;background:#f1faf3}.feedback.error{color:var(--rust);background:#fff4f2}.footer-note{margin:11px 0 0;color:var(--muted);font-size:9px}.readonly .edit-only{display:none!important}.loading .panel-body{opacity:.42;pointer-events:none}
+    @media(max-width:900px){.layout{grid-template-columns:1fr}.summary{grid-template-columns:repeat(2,minmax(0,1fr))}.summary h2,.capabilities{grid-column:1/-1}}
+    @media(max-width:760px){.app{grid-template-columns:1fr}.sidebar{gap:7px;padding:8px;border-right:0;border-bottom:1px solid var(--line)}.nav{display:flex;overflow:auto}.nav a{white-space:nowrap}.nav-note{display:none}.topbar{padding:8px 12px}main{padding:12px}.heading{align-items:flex-start;flex-direction:column}.choice-grid,.field-grid{grid-template-columns:1fr}.summary{grid-template-columns:1fr}.summary h2,.capabilities{grid-column:auto}.form-footer{align-items:stretch;flex-direction:column}.actions{display:grid;grid-template-columns:1fr 1fr}.demo-tools{align-items:flex-start;flex-direction:column}.demo-tools select{max-width:none;width:100%}}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">A</span><span>Agent Platform</span></div><div class="nav-label">管理控制台</div>
+      <nav class="nav" aria-label="管理导航"><a href="#" aria-current="page">部署记录</a><a href="#">数字员工</a><a href="#">运行工作台</a><a href="#">资源中心</a><a href="#">模型管理</a></nav>
+      <p class="nav-note">静态演示，不连接真实服务。</p>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <div class="context"><span>当前租户</span><strong>租户 A · 数仓空间</strong></div>
+        <label class="identity"><span>当前身份</span><select id="role" aria-label="当前身份"><option value="admin">租户 A · 管理员</option><option value="member">租户 A · 成员（只读）</option></select></label>
+      </header>
+      <main>
+        <p class="crumb"><a href="#">部署记录</a>　/　数据整理助手 · Active　/　运行配置</p>
+        <header class="heading"><div><span class="eyebrow">员工 Deployment 配置</span><h1>执行隔离策略</h1><p>选择哪些任务可在 Worker 执行，以及沙箱如何复用与回收。</p></div><span class="version">配置 v12 · 新 Run 生效</span></header>
+        <div class="layout">
+          <section class="panel" id="form-panel" aria-label="执行隔离策略配置">
+            <header class="panel-head"><h2>执行策略</h2><span class="small">来源和资源规则由管理员配置</span></header>
+            <div class="panel-body">
+              <div class="source-switch" role="group" aria-label="执行策略来源"><button type="button" id="inherit-btn" aria-pressed="false">继承租户默认</button><button type="button" id="override-btn" aria-pressed="true">覆盖员工策略</button></div>
+              <div class="inherited" id="inherit-summary" hidden><strong>租户默认：必须沙箱 · 按 Conversation 隔离</strong><span>来源：租户 A 安全默认 · 修订 4</span></div>
+              <div class="section-title"><strong>执行方式</strong><span>按任务可用能力选择</span></div>
+              <div class="choice-grid" role="radiogroup" aria-label="执行方式">
+                <label class="choice unavailable" id="worker-choice"><input type="radio" name="mode" value="worker" disabled><strong>受信 Worker</strong><span>租户默认当前要求沙箱；放宽前须由管理员修改租户策略。</span></label>
+                <label class="choice selected" id="sandbox-choice"><input type="radio" name="mode" value="sandbox" checked><strong>必须使用沙箱</strong><span>代码、命令、用户文件或不可信工具都在隔离环境执行。</span></label>
+              </div>
+              <div id="worker-capabilities" hidden>
+                <div class="section-title"><strong>允许的受信能力</strong><span>只可从平台审核目录中选择</span></div>
+                <div class="capability-list" role="group" aria-label="无沙箱模式受信能力白名单">
+                  <label class="capability-row"><input type="checkbox" checked><span><strong>工作流运行状态查询</strong><small>固定只读 API · 不接触工作区文件</small></span></label>
+                  <label class="capability-row"><input type="checkbox" checked><span><strong>员工目录查询</strong><small>固定只读 API · 按当前租户授权</small></span></label>
+                  <label class="capability-row blocked"><input type="checkbox" disabled><span><strong>Shell / 命令执行</strong><small>无沙箱模式禁止</small></span></label>
+                  <label class="capability-row blocked"><input type="checkbox" disabled><span><strong>用户文件 / 自定义插件</strong><small>需要沙箱并通过策略授权</small></span></label>
+                </div>
+                <div class="callout">这里只能勾选平台预先审核的只读能力。Worker 会按选中的能力逐项授权；任务不能新增工具，也不能把未知能力当作只读。</div>
+              </div>
+              <div id="sandbox-fields">
+                <div class="section-title"><strong>沙箱复用范围</strong><span>决定运行状态是否跨任务保留</span></div>
+                <div class="choice-grid" role="radiogroup" aria-label="沙箱复用范围">
+                  <label class="choice" id="user-choice"><input type="radio" name="reuse" value="user"><strong>同一用户复用</strong><span>该用户不同 Conversation 共用运行状态和工作区文件，任务串行执行。</span></label>
+                  <label class="choice selected" id="conversation-choice"><input type="radio" name="reuse" value="conversation" checked><strong>每个 Conversation 独立</strong><span>同一对话可复用；不同对话的运行状态隔离。</span></label>
+                  <label class="choice" id="run-choice"><input type="radio" name="reuse" value="run"><strong>每轮 Run 新建</strong><span>每轮从干净环境开始；完成后销毁沙箱。</span></label>
+                </div>
+                <div class="callout danger" id="shared-warning" hidden>所选范围会让同一用户的不同对话共享运行进程、临时状态和工作区文件；沙箱只列出该用户当前参与的对话，每个工作区仍独立保存并按各自文件权限和配额访问。只有同一 tenant/user 可见；如需对话间文件隔离，请选“每个 Conversation 独立”。</div>
+                <div class="field-grid">
+                  <div class="field"><label for="backend">沙箱后端</label><select id="backend"><option value="auto">自动选择已验收后端</option><option disabled>Docker · 当前部署未启用 Runtime attestation</option><option disabled>Kubernetes · 尚未在目标环境验收 Runtime IPC</option><option disabled>CubeSandbox · 待评估</option></select><small>未通过部署和安全验收的后端不可选择。</small></div>
+                  <div class="field"><label for="runtime">执行运行时</label><select id="runtime"><option value="runc" disabled>runc · 本机链路已验证，待部署 attestation</option><option value="runsc" disabled>runsc（gVisor）· Runtime IPC 待验证</option><option value="cubesandbox-vm" disabled>CubeSandbox VM · 待评估</option></select><small>任务请求不能指定镜像或宿主路径。</small></div>
+                  <div class="field"><label for="network-policy">网络策略</label><select id="network-policy"><option value="default-deny">默认拒绝</option><option value="model-gateway" disabled>仅模型网关 · 待接入</option><option value="approved-egress" disabled>管理员批准的出网 · 待接入</option></select><small>后端不支持该策略时必须拒绝保存或保持排队。</small></div>
+                  <div class="field"><label for="concurrency">每用户活动沙箱上限</label><input id="concurrency" type="number" min="1" max="8" value="1"><small>达到上限时后续 Run 排队。</small></div>
+                  <div class="field"><label for="idle-ttl">空闲回收时间</label><select id="idle-ttl"><option value="300">5 分钟</option><option value="900" selected>15 分钟</option><option value="3600">1 小时</option><option value="0">Run 结束立即回收</option></select><small>回收后只保留 Conversation 工作区文件。</small></div>
+                </div>
+                <div class="callout" id="provider-note">Docker runc 的 Worker→Sandbox Runtime 与授权工作区链路已通过本机集成验证；当前部署尚未通过 Runtime attestation，要求沙箱的 Run 会等待或失败，不会退回宿主机执行。</div>
+              </div>
+              <div class="callout ok" id="readonly-note" hidden>只读成员可以查看有效策略和后端状态，不能修改配置。</div>
+            </div>
+            <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
+            <footer class="form-footer"><p>策略保存后仅用于新 Run；运行中的 Run 保持原策略快照。</p><div class="actions"><button class="btn" type="button" id="cancel">取消</button><button class="btn primary edit-only" type="button" id="save">保存 Deployment 配置</button></div></footer>
+          </section>
+          <aside class="panel summary" aria-label="策略摘要与后端状态">
+            <h2>当前生效摘要</h2>
+            <div class="summary-row"><span>执行方式</span><strong id="summary-mode">必须使用沙箱</strong></div>
+            <div class="summary-row"><span>复用范围</span><strong id="summary-reuse">每个 Conversation 独立</strong></div>
+            <div class="summary-row"><span>并发 / 回收</span><strong id="summary-limits">每用户 1 个 · 闲置 15 分钟回收</strong></div>
+            <div class="summary-row"><span>可用后端</span><strong>暂无已验收后端</strong></div>
+            <ul class="capabilities" aria-label="安全边界"><li><span class="check">✓</span><span>Run 使用固定策略快照</span></li><li><span class="check">✓</span><span>工作区按 Conversation 独立授权</span></li><li><span class="check">✓</span><span>沙箱不可用时不降级到 Worker</span></li></ul>
+            <div class="backend-list" aria-label="后端部署状态">
+              <div class="backend-row"><strong>Docker · runc</strong><span class="status">当前部署未启用</span><p>Worker Runtime、ModelRoute egress lease 与授权 Workspace 本机链路已通过；部署级 Runtime attestation 默认关闭</p></div>
+              <div class="backend-row"><strong>Docker · runsc</strong><span class="status off">待验证</span><p>gVisor Runtime 尚未部署</p></div>
+              <div class="backend-row"><strong>Kubernetes · runsc</strong><span class="status off">未部署</span><p>Pod/Job Provider 尚未接入</p></div>
+              <div class="backend-row"><strong>CubeSandbox · VM</strong><span class="status off">待评估</span><p>独立沙箱服务候选</p></div>
+            </div>
+          </aside>
+        </div>
+        <div class="demo-tools"><span>原型状态预览（仅用于查看，不是正式配置）</span><select id="preview-state" aria-label="切换演示状态"><option value="normal">正常编辑</option><option value="worker-enabled">租户策略允许受信 Worker</option><option value="loading">加载中</option><option value="empty">没有已验收后端</option><option value="error">读取失败</option><option value="readonly">只读成员</option></select></div>
+        <p class="footer-note">静态演示，不连接真实服务。Worker 执行仅适用于审核过的固定能力；用户文件、代码、命令和不可信工具必须按策略使用沙箱。</p>
+      </main>
+    </div>
+  </div>
+  <script>
+    const panel = document.getElementById('form-panel')
+    const feedback = document.getElementById('feedback')
+    const modeInputs = [...document.querySelectorAll('input[name="mode"]')]
+    const reuseInputs = [...document.querySelectorAll('input[name="reuse"]')]
+    const byId = (id) => document.getElementById(id)
+    const setMode = (mode) => {
+      const sandbox = mode === 'sandbox'
+      byId('sandbox-fields').hidden = !sandbox
+      byId('worker-capabilities').hidden = sandbox
+      byId('worker-choice').classList.toggle('selected', !sandbox)
+      byId('sandbox-choice').classList.toggle('selected', sandbox)
+      byId('summary-mode').textContent = sandbox ? '必须使用沙箱' : '受信 Worker（无沙箱）'
+    }
+    const setReuse = (scope) => {
+      byId('user-choice').classList.toggle('selected', scope === 'user')
+      byId('conversation-choice').classList.toggle('selected', scope === 'conversation')
+      byId('run-choice').classList.toggle('selected', scope === 'run')
+      byId('shared-warning').hidden = scope !== 'user'
+      byId('summary-reuse').textContent = scope === 'user' ? '同一用户复用' : scope === 'run' ? '每轮 Run 新建' : '每个 Conversation 独立'
+    }
+    modeInputs.forEach((input) => input.addEventListener('change', () => setMode(input.value)))
+    reuseInputs.forEach((input) => input.addEventListener('change', () => setReuse(input.value)))
+    byId('inherit-btn').addEventListener('click', () => {
+      byId('inherit-btn').setAttribute('aria-pressed', 'true')
+      byId('override-btn').setAttribute('aria-pressed', 'false')
+      byId('inherit-summary').hidden = false
+    })
+    byId('override-btn').addEventListener('click', () => {
+      byId('inherit-btn').setAttribute('aria-pressed', 'false')
+      byId('override-btn').setAttribute('aria-pressed', 'true')
+      byId('inherit-summary').hidden = true
+    })
+    byId('role').addEventListener('change', (event) => {
+      const readonly = event.target.value === 'member'
+      panel.classList.toggle('readonly', readonly)
+      byId('readonly-note').hidden = !readonly
+    })
+    byId('preview-state').addEventListener('change', (event) => {
+      const state = event.target.value
+      panel.classList.toggle('loading', state === 'loading')
+      const workerAllowed = state === 'worker-enabled'
+      const workerRadio = document.querySelector('input[name="mode"][value="worker"]')
+      workerRadio.disabled = !workerAllowed
+      byId('worker-choice').classList.toggle('unavailable', !workerAllowed)
+      if (!workerAllowed && workerRadio.checked) {
+        byId('sandbox-choice').querySelector('input').checked = true
+        setMode('sandbox')
+      }
+      feedback.className = 'feedback'
+      feedback.textContent = ''
+      if (state === 'empty') {
+        feedback.className = 'feedback visible error'
+        feedback.textContent = '暂无通过验收的沙箱后端。可以保存必须沙箱策略；相关 Run 将排队等待后端，不会转到 Worker 执行。'
+      } else if (state === 'error') {
+        feedback.className = 'feedback visible error'
+        feedback.textContent = '运行配置读取失败。请重试；当前页面不允许保存未加载的配置。'
+        byId('save').disabled = true
+      } else if (state === 'loading') {
+        feedback.className = 'feedback visible'
+        feedback.textContent = '正在读取运行策略与沙箱后端状态…'
+      } else {
+        byId('save').disabled = false
+      }
+      if (state !== 'error') byId('save').disabled = false
+      panel.classList.toggle('readonly', state === 'readonly')
+      byId('readonly-note').hidden = state !== 'readonly'
+    })
+    byId('save').addEventListener('click', () => {
+      feedback.className = 'feedback visible'
+      feedback.textContent = '演示：配置已保存；后续新 Run 使用此策略修订。未发送网络请求。'
+    })
+    byId('cancel').addEventListener('click', () => {
+      feedback.className = 'feedback'
+      feedback.textContent = ''
+    })
+    const updateLimits = () => {
+      byId('summary-limits').textContent = '每用户 ' + (byId('concurrency').value || 1) + ' 个 · 闲置 ' + byId('idle-ttl').selectedOptions[0].text + '回收'
+    }
+    byId('concurrency').addEventListener('input', updateLimits)
+    byId('idle-ttl').addEventListener('change', updateLimits)
+  </script>
+</body>
+</html>

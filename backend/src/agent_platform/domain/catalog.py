@@ -574,6 +574,7 @@ class AuditEventRecord:
     resource_id: str | None
     payload: Mapping[str, object]
     created_at: datetime
+    policy_version: str = "1"
 
 
 @dataclass(frozen=True, slots=True)

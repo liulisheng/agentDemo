@@ -20,6 +20,10 @@ class ConversationWorkspaceRepository(Protocol):
         self, identity: IdentityContext, conversation_id: str
     ) -> ConversationWorkspace | None: ...
 
+    def list_workspaces_for_conversations(
+        self, identity: IdentityContext, conversation_ids: tuple[str, ...]
+    ) -> tuple[ConversationWorkspace, ...]: ...
+
     def acquire_lease(
         self,
         identity: IdentityContext,

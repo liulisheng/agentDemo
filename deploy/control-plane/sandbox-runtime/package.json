@@ -1,0 +1,9 @@
+{
+  "name": "agent-platform-sandbox-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "用于隔离沙箱 Runtime 的 DeepSeek Harness CLI 固定依赖",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5"
+  }
+}

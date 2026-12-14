@@ -136,6 +136,10 @@ V015_PAYLOAD_COLUMNS = frozenset({"run_id", "object_ref", "content_sha256", "sta
 V016_SENTINEL_OBJECTS = frozenset({"conversation_workspaces", "conversation_workspace_files"})
 V016_WORKSPACE_COLUMNS = frozenset({"workspace_id", "conversation_id", "storage_ref", "manifest_revision", "lease_run_id", "lease_worker_id", "lease_fencing_token", "status"})
 V016_FILE_COLUMNS = frozenset({"file_id", "relative_path", "active_path_sha256", "artifact_id", "file_state", "delete_expires_at"})
+V017_SENTINEL_OBJECTS = frozenset({"tenant_execution_isolation_defaults", "sandbox_instances"})
+V017_DEPLOYMENT_COLUMNS = frozenset({"execution_isolation_policy_json"})
+V017_DEFAULT_COLUMNS = frozenset({"policy_version", "policy_json", "created_by"})
+V017_SANDBOX_COLUMNS = frozenset({"owner_user_hash", "scope_type", "scope_key_hash", "policy_fingerprint", "policy_version", "provider_kind", "runtime_class", "provider_ref", "status", "current_run_id", "current_worker_id", "fencing_token", "lease_expires_at", "idle_expires_at"})
 V001_SENTINEL_OBJECTS = frozenset(
     {"schema_version", "platforms", "tenants", "users", "sessions", "runs", "audit_events"}
 )
@@ -439,6 +443,7 @@ class MigrationPreflight:
                     | V014_SENTINEL_OBJECTS
                     | V015_SENTINEL_OBJECTS
                     | V016_SENTINEL_OBJECTS
+                    | V017_SENTINEL_OBJECTS
                 )
                 or baseline.schema_columns.get("skill_versions", frozenset()).intersection(
                     V005_SKILL_COLUMNS
@@ -937,6 +942,69 @@ class MigrationPreflight:
                 current,
                 warnings=tuple(warnings),
                 errors=("partial_v016_schema:" + ",".join(missing),),
+            )
+        found_v017_objects = baseline.schema_objects.intersection(V017_SENTINEL_OBJECTS)
+        deployment_columns = baseline.schema_columns.get("deployment_runtime_config_versions", frozenset())
+        default_columns = baseline.schema_columns.get("tenant_execution_isolation_defaults", frozenset())
+        sandbox_columns = baseline.schema_columns.get("sandbox_instances", frozenset())
+        found_v017_deployment_columns = deployment_columns.intersection(V017_DEPLOYMENT_COLUMNS)
+        found_v017_default_columns = default_columns.intersection(V017_DEFAULT_COLUMNS)
+        found_v017_sandbox_columns = sandbox_columns.intersection(V017_SANDBOX_COLUMNS)
+        found_any_v017 = bool(
+            found_v017_objects
+            or found_v017_deployment_columns
+            or found_v017_default_columns
+            or found_v017_sandbox_columns
+        )
+        complete_v017 = (
+            found_v017_objects == V017_SENTINEL_OBJECTS
+            and found_v017_deployment_columns == V017_DEPLOYMENT_COLUMNS
+            and found_v017_default_columns == V017_DEFAULT_COLUMNS
+            and found_v017_sandbox_columns == V017_SANDBOX_COLUMNS
+        )
+        if found_any_v017 and not complete_v017:
+            missing = sorted(V017_SENTINEL_OBJECTS.difference(found_v017_objects))
+            missing.extend(
+                "deployment_runtime_config_versions." + column
+                for column in sorted(V017_DEPLOYMENT_COLUMNS.difference(found_v017_deployment_columns))
+            )
+            missing.extend(
+                "tenant_execution_isolation_defaults." + column
+                for column in sorted(V017_DEFAULT_COLUMNS.difference(found_v017_default_columns))
+            )
+            missing.extend(
+                "sandbox_instances." + column
+                for column in sorted(V017_SANDBOX_COLUMNS.difference(found_v017_sandbox_columns))
+            )
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                current,
+                errors=("partial_v017_schema:" + ",".join(missing),),
+            )
+        if complete_v017 and (current is None or current < 17):
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                current,
+                errors=("v017_objects_present_without_schema_version",),
+            )
+        if current is not None and current >= 17 and not complete_v017:
+            missing = sorted(V017_SENTINEL_OBJECTS.difference(found_v017_objects))
+            missing.extend(
+                "deployment_runtime_config_versions." + column
+                for column in sorted(V017_DEPLOYMENT_COLUMNS.difference(found_v017_deployment_columns))
+            )
+            missing.extend(
+                "tenant_execution_isolation_defaults." + column
+                for column in sorted(V017_DEFAULT_COLUMNS.difference(found_v017_default_columns))
+            )
+            missing.extend(
+                "sandbox_instances." + column
+                for column in sorted(V017_SANDBOX_COLUMNS.difference(found_v017_sandbox_columns))
+            )
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                current,
+                errors=("partial_v017_schema:" + ",".join(missing),),
             )
         if complete_v014 and (current is None or current < 14):
             return MigrationPreflightResult(

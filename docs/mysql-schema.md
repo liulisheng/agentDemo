@@ -1,6 +1,6 @@
 # MySQL 持久化与租户边界
 
-状态：迁移链已定义到 V007；V006/V007 已在 MySQL 8.4 disposable database 验证 apply/down、information_schema 中文 COMMENT、租户 FK 与 Session lease。V001-V005 的历史验证记录保留。
+状态：迁移链已定义到 V017；V017 执行隔离策略表/字段中文 COMMENT、租户 FK、唯一 scope 键与 MySQL claim 过滤已在 8.4 disposable database 验证。V001-V016 历史 migration 未改写。
 
 ## 数据库约定
 
@@ -13,9 +13,21 @@
 
 ## Schema 版本
 
-`schema_version` 保存 canonical migration 已应用的版本。V001-V007 依序登记版本；应用和 doctor 只读取 schema 状态，不自动修改 schema。部署 migration 应由独立迁移流程显式执行。V006 增加 MCP Profile、审批动作表、ToolVersion MCP 绑定字段和 AWAITING_APPROVAL 状态约束；V007 串行保护 Session Harness Home。
+`schema_version` 保存 canonical migration 已应用的版本。V001-V017 依序登记版本；应用和 doctor 只读取 schema 状态，不自动修改 schema。部署 migration 应由独立迁移流程显式执行。V006 增加 MCP Profile、审批动作表、ToolVersion MCP 绑定字段和 AWAITING_APPROVAL 状态约束；V007 串行保护 Session Harness Home；V017 固定执行隔离策略及可复用沙箱租约。
 
 ## 表结构
+
+### tenant_execution_isolation_defaults（V017）
+
+按 platform/tenant 保存租户默认 ExecutionIsolationPolicy。policy_version 单调递增，policy_json 只含已校验的隔离/复用/Provider/资源策略，不保存凭据、宿主路径或用户自报的 Provider 健康状态；created_by 外键关联租户管理员。更新使用租户行事务和期望版本 CAS。
+
+### deployment_runtime_config_versions.execution_isolation_policy_json（V017）
+
+可空 JSON 列保存 Deployment 不可变运行配置的隔离覆盖；NULL 表示创建新 Run 时解析租户默认。RunSnapshot 同时保存解析后的策略及策略摘要，因此租户默认后来更新不改写已有 Run。
+
+### sandbox_instances（V017）
+
+按 tenant + scope_type + scope_key_hash + policy_fingerprint 唯一记录 Provider opaque 引用和实例状态，并通过 policy_version 固定策略修订。owner_user_hash 支持按用户配额而不存原始用户 ID；fencing_token 及 lease_expires_at 使旧 Worker 无法继续提交结果；idle_expires_at 支持 Sandbox 空闲回收。state 为 PROVISIONING/RUNNING/IDLE/STOPPING/STOPPED/FAILED/UNKNOWN。Provider 绝对路径和凭据不入库。Runtime/Worker claim 查询按 sandbox_instances 中活动 scope 过滤同组 Run，并按租户默认配置限制用户和租户并发。
 
 ### `platforms`
 

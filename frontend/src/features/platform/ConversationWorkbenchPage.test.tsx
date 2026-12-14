@@ -26,6 +26,7 @@ const { api, identity } = vi.hoisted(() => ({
     approveToolApproval: vi.fn(),
     rejectToolApproval: vi.fn(),
     getDeploymentRuntimeConfig: vi.fn(),
+    getSandboxProviders: vi.fn(),
     saveDeploymentRuntimeConfig: vi.fn(),
     listExecutionProfiles: vi.fn(),
     listExecutionProfileVersions: vi.fn(),
@@ -148,8 +149,14 @@ function baseApiState() {
   api.getDeploymentRuntimeConfig.mockResolvedValue({ deployment_id: 'deploy-1', deployment_status: 'ACTIVE', runtime_config_version: 1, revision: {
     config_version: 1, mode: 'INHERIT', execution_profile_id: null, execution_profile_version: null,
     model_route_id: null, workspace_profile_id: null, workspace_profile_version: null,
-    sandbox_profile_id: null, sandbox_profile_version: null, approval_policy: {}, runtime_options: {}, created_by: 'admin-local',
-  } })
+    sandbox_profile_id: null, sandbox_profile_version: null, execution_isolation_policy: null,
+    approval_policy: {}, runtime_options: {}, created_by: 'admin-local',
+  }, effective_execution_isolation_policy: {
+    version: 1, mode: 'SANDBOX_REQUIRED', reuse_scope: 'PER_CONVERSATION', provider_kind: 'AUTO',
+    runtime_class: 'default', trusted_capabilities: [], max_active_sandboxes_per_user: 1,
+    max_active_sandboxes_per_tenant: 10, idle_ttl_seconds: 900, cpu_limit_millis: 1000,
+    memory_limit_mb: 512, max_execution_seconds: 300, network_policy: 'default-deny',
+  }, execution_isolation_policy_source: 'PLATFORM_DEFAULT', tenant_execution_isolation_policy_version: null })
   api.saveDeploymentRuntimeConfig.mockImplementation((_deploymentId: string, input: Record<string, unknown>) => Promise.resolve({
     deployment_id: 'deploy-1', deployment_status: 'ACTIVE', runtime_config_version: 2,
     revision: { ...input, config_version: 2 },
@@ -158,6 +165,12 @@ function baseApiState() {
   api.listExecutionProfileVersions.mockResolvedValue({ items: [{ id: 'profile-1', tenant_id: 'tenant-a', version: 1, engine_name: 'deepseek_harness', engine_available: true, model_alias: null, status: 'PUBLISHED' }] })
   api.listSelectableModelRoutes.mockResolvedValue({ items: [{ route_id: 'route-1', tenant_id: 'tenant-a', alias: '数仓模型', status: 'ACTIVE', route_version: 1, profile: { model_name: 'deepseek-chat', protocol: 'openai-chat-completions' } }] })
   api.listEngineProviders.mockResolvedValue({ items: [{ engine_name: 'deepseek_harness', display_name: 'DeepSeek Harness', supported_model_protocols: ['openai-chat-completions'], capabilities: { reasoning: true, reasoning_effort: true, reasoning_budget: true, max_output_tokens: true }, execution_mode: 'SIMULATION' }] })
+  api.getSandboxProviders.mockResolvedValue({ items: [
+    { provider_kind: 'DOCKER', runtime_class: 'runc', status: 'unavailable', reason: 'Runtime 未接入', capabilities: { persistent_workspace_mount: true, network_policy: true, resource_limits: true, supports_reuse: true, runtime_execution: false, supported_network_policies: ['default-deny'] } },
+    { provider_kind: 'DOCKER', runtime_class: 'runsc', status: 'unavailable', reason: 'gVisor 待验证', capabilities: { persistent_workspace_mount: true, network_policy: true, resource_limits: true, supports_reuse: true, runtime_execution: false, supported_network_policies: ['default-deny'] } },
+    { provider_kind: 'KUBERNETES', runtime_class: 'runsc', status: 'unavailable', reason: 'Kubernetes 未部署', capabilities: { persistent_workspace_mount: false, network_policy: false, resource_limits: false, supports_reuse: false, runtime_execution: false, supported_network_policies: [] } },
+    { provider_kind: 'CUBESANDBOX', runtime_class: 'cubesandbox-vm', status: 'unavailable', reason: '待评估', capabilities: { persistent_workspace_mount: false, network_policy: false, resource_limits: false, supports_reuse: false, runtime_execution: false, supported_network_policies: [] } },
+  ] })
   api.getEffectiveEngineProfileDefault.mockResolvedValue({ binding: null, profile: null, source: null })
   api.getEffectiveModelRouteDefault.mockResolvedValue({ binding: null, route: null, source: null })
   api.getEffectiveRuntimeStrategyDefault.mockResolvedValue({ binding: null, runtime_options: { reasoning_mode: 'AUTO', reasoning_effort: 'AUTO', response_verbosity: 'STANDARD' }, source: 'SYSTEM_DEFAULT' })
@@ -396,6 +409,10 @@ test('keeps the Deployment workspace policy read only for a tenant member', asyn
   await user.click(await screen.findByRole('button', { name: '运行配置' }))
   expect(await screen.findByText('只读运行配置')).toBeInTheDocument()
   expect(screen.getByRole('checkbox', { name: '启用' })).toBeDisabled()
+  const isolationSource = screen.getByRole('group', { name: '执行隔离策略来源' })
+  expect(within(isolationSource).getByRole('radio', { name: '覆盖员工策略' })).toBeDisabled()
+  expect(screen.getByText(/必须使用沙箱 ·/)).toBeInTheDocument()
+  expect(screen.queryByRole('radio', { name: '必须使用沙箱' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '保存配置' })).not.toBeInTheDocument()
 })
 
@@ -653,6 +670,7 @@ test('exposes pending Deployment configuration and saves a model-only override',
       model_route_id: 'route-1',
       workspace_profile_id: null,
       workspace_profile_version: null,
+      execution_isolation_policy: null,
     },
     'admin-local',
   ))
@@ -718,10 +736,68 @@ test('clears old field overrides when switching a Deployment revision to inherit
       model_route_id: null,
       workspace_profile_id: null,
       workspace_profile_version: null,
+      execution_isolation_policy: null,
     },
     'admin-local',
   ))
 })
+
+test('configures the trusted Worker allowlist and warns about per-user sandbox reuse', async () => {
+  const user = userEvent.setup()
+  baseApiState()
+  api.listConversations.mockResolvedValue({ items: [], next_cursor: null })
+  api.getDeploymentRuntimeConfig.mockResolvedValue({
+    deployment_id: 'deploy-1',
+    deployment_status: 'ACTIVE',
+    runtime_config_version: 1,
+    revision: {
+      config_version: 1, mode: 'INHERIT', execution_profile_id: null, execution_profile_version: null,
+      model_route_id: null, workspace_profile_id: null, workspace_profile_version: null,
+      sandbox_profile_id: null, sandbox_profile_version: null, execution_isolation_policy: null,
+      approval_policy: {}, runtime_options: {}, created_by: 'admin-local',
+    },
+    effective_execution_isolation_policy: {
+      version: 1, mode: 'TRUSTED_WORKER', reuse_scope: 'PER_CONVERSATION', provider_kind: 'AUTO',
+      runtime_class: 'default', trusted_capabilities: ['workflow.status.read'],
+      max_active_sandboxes_per_user: 1, max_active_sandboxes_per_tenant: 10,
+      idle_ttl_seconds: 900, cpu_limit_millis: 1000, memory_limit_mb: 512,
+      max_execution_seconds: 300, network_policy: 'default-deny',
+    },
+    execution_isolation_policy_source: 'TENANT_DEFAULT',
+    tenant_execution_isolation_policy_version: 1,
+  })
+  renderPage()
+
+  await user.click(await screen.findByRole('button', { name: '运行配置' }))
+  const isolationSource = screen.getByRole('group', { name: '执行隔离策略来源' })
+  await user.click(within(isolationSource).getByRole('radio', { name: '覆盖员工策略' }))
+
+  await user.click(screen.getByRole('radio', { name: '受信 Worker' }))
+  expect(await screen.findByText('允许的受信能力')).toBeInTheDocument()
+  expect(screen.getByText(/任意代码、命令、用户文件、MCP/)).toBeInTheDocument()
+  const workflowRead = screen.getByRole('checkbox', { name: '工作流运行状态查询' })
+  expect(workflowRead).toBeChecked()
+
+  await user.click(screen.getByRole('radio', { name: '必须使用沙箱' }))
+  await user.click(screen.getByRole('radio', { name: '同一用户复用' }))
+  expect(await screen.findByText('同一用户的不同 Conversation 会共享沙箱运行状态')).toBeInTheDocument()
+  expect(screen.getByText(/当前没有通过验收的真实沙箱执行后端/)).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: '保存配置' }))
+  await waitFor(() => expect(api.saveDeploymentRuntimeConfig).toHaveBeenCalledWith(
+    'deploy-1',
+    expect.objectContaining({
+      execution_isolation_policy: expect.objectContaining({
+        mode: 'SANDBOX_REQUIRED',
+        reuse_scope: 'PER_USER',
+        provider_kind: 'AUTO',
+        max_active_sandboxes_per_user: 1,
+        idle_ttl_seconds: 900,
+      }),
+    }),
+    'admin-local',
+  ))
+}, 15000)
 
 test('warns before saving away a legacy approval policy migration field', async () => {
   const user = userEvent.setup()

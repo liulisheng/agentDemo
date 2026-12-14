@@ -6,6 +6,7 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 from typing import Protocol
 
@@ -28,6 +29,8 @@ class RuntimeCapabilities:
     mcp: bool = False
     workspace: bool = False
     sandbox: bool = False
+    trusted_worker_execution: bool = False
+    simulation: bool = False
     reasoning: bool = False
     reasoning_effort: bool = False
     reasoning_budget: bool = False
@@ -151,6 +154,44 @@ class RuntimeMcpServer:
 
 
 @dataclass(frozen=True, slots=True)
+class RuntimeWorkspaceAccess:
+    """Run 已获授权访问的一个 Conversation Workspace，不含 Worker 宿主路径。"""
+
+    workspace_id: str
+    conversation_id: str
+    conversation_title: str
+    workspace_profile_id: str
+    workspace_profile_version: int
+    operations: tuple[str, ...]
+    allowed_extensions: tuple[str, ...]
+    max_file_bytes: int
+    max_files: int
+    max_total_bytes: int
+    fencing_token: int
+    lease_expires_at: float
+
+    def __post_init__(self) -> None:
+        if (
+            not self.workspace_id.strip()
+            or not self.conversation_id.strip()
+            or not isinstance(self.conversation_title, str)
+            or not self.workspace_profile_id.strip()
+            or self.workspace_profile_version < 1
+        ):
+            raise ValueError("Runtime Workspace access requires fixed Conversation/Profile references")
+        operations = tuple(dict.fromkeys(str(item).strip().lower() for item in self.operations))
+        if any(item not in {"read", "create", "edit", "delete"} for item in operations):
+            raise ValueError("Runtime Workspace operations are invalid")
+        extensions = tuple(dict.fromkeys(str(item).strip().lower() for item in self.allowed_extensions))
+        if any(not item.startswith(".") or "/" in item or "\\" in item for item in extensions):
+            raise ValueError("Runtime Workspace extensions are invalid")
+        if min(self.max_file_bytes, self.max_files, self.max_total_bytes, self.fencing_token) < 1:
+            raise ValueError("Runtime Workspace quotas and fencing token must be positive")
+        if not isinstance(self.lease_expires_at, (int, float)) or self.lease_expires_at <= 0:
+            raise ValueError("Runtime Workspace lease expiration is invalid")
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeRequest:
     """平台传给 Runtime 的业务输入，不包含供应商私有上下文格式。"""
 
@@ -161,6 +202,9 @@ class RuntimeRequest:
     allowed_tools: Sequence[str]
     workspace_ref: str | None = None
     workspace_fencing_token: int | None = None
+    sandbox_ref: str | None = None
+    sandbox_provider_kind: str | None = None
+    sandbox_instance_id: str | None = None
     thread_ref: str | None = None
     metadata: Mapping[str, str] = field(default_factory=dict)
     system_prompt: str = ""
@@ -178,6 +222,7 @@ class RuntimeRequest:
     workspace_max_files: int | None = None
     workspace_max_total_bytes: int | None = None
     workspace_delete_recovery_days: int | None = None
+    authorized_workspaces: Sequence[RuntimeWorkspaceAccess] = ()
 
     def __post_init__(self) -> None:
         for field_name in ("run_id", "prompt"):
@@ -185,13 +230,29 @@ class RuntimeRequest:
                 raise ValueError(f"{field_name} must not be blank")
         definitions = tuple(self.tool_definitions)
         mcp_servers = tuple(self.mcp_servers)
+        authorized_workspaces = tuple(self.authorized_workspaces)
         workspace_operations = tuple(dict.fromkeys(str(value).strip().lower() for value in self.workspace_operations))
         if any(value not in {"read", "create", "edit", "delete"} for value in workspace_operations):
             raise ValueError("workspace_operations contain an unsupported capability")
         if workspace_operations and self.workspace_ref is None:
             raise ValueError("workspace operations require an opaque workspace_ref")
+        if any(not isinstance(item, RuntimeWorkspaceAccess) for item in authorized_workspaces):
+            raise TypeError("authorized_workspaces must contain RuntimeWorkspaceAccess values")
+        authorized_ids = tuple(item.workspace_id for item in authorized_workspaces)
+        if len(authorized_ids) != len(set(authorized_ids)):
+            raise ValueError("authorized_workspaces must contain unique workspace ids")
+        if authorized_workspaces and self.workspace_ref not in set(authorized_ids):
+            raise ValueError("authorized_workspaces must include the current workspace")
         if self.workspace_fencing_token is not None and self.workspace_fencing_token < 1:
             raise ValueError("workspace_fencing_token must be positive")
+        if (self.sandbox_ref is None) != (self.sandbox_provider_kind is None):
+            raise ValueError("sandbox_ref and sandbox_provider_kind must be provided together")
+        if self.sandbox_ref is not None and not self.sandbox_ref.strip():
+            raise ValueError("sandbox_ref must not be blank")
+        if self.sandbox_provider_kind is not None and not self.sandbox_provider_kind.strip():
+            raise ValueError("sandbox_provider_kind must not be blank")
+        if self.sandbox_instance_id is not None and self.sandbox_ref is None:
+            raise ValueError("sandbox_instance_id requires a sandbox_ref")
         if self.workspace_max_file_bytes is not None and self.workspace_max_file_bytes < 1:
             raise ValueError("workspace_max_file_bytes must be positive")
         if self.workspace_max_files is not None and self.workspace_max_files < 1:
@@ -237,6 +298,7 @@ class RuntimeRequest:
             raise ValueError("MCP Profile references must be unique within a Run")
         object.__setattr__(self, "tool_definitions", definitions)
         object.__setattr__(self, "mcp_servers", mcp_servers)
+        object.__setattr__(self, "authorized_workspaces", authorized_workspaces)
         object.__setattr__(self, "workspace_operations", workspace_operations)
         object.__setattr__(self, "workspace_allowed_extensions", tuple(self.workspace_allowed_extensions))
 
@@ -306,4 +368,14 @@ class RuntimeAdapter(Protocol):
         ...
 
     def cancel(self, session_ref: str) -> bool:
+        ...
+
+
+class SandboxedRuntimeExecutor(Protocol):
+    """执行沙箱 Run 的端口；实现必须把请求送入 Provider 容器固定入口。"""
+
+    def run(self, request: RuntimeRequest) -> RuntimeResult:
+        ...
+
+    def configure_provider_registry(self, registry: object) -> None:
         ...

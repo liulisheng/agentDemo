@@ -111,7 +111,6 @@ def test_engine_and_model_defaults_are_independent_and_audited() -> None:
         headers=member,
         json={"route_id": route["route_id"]},
     ).status_code == 403
-
     # 只改用户引擎默认，不得改写用户/租户模型默认。
     second_profile = client.post(
         "/api/v1/execution-profiles",
@@ -141,6 +140,73 @@ def test_engine_and_model_defaults_are_independent_and_audited() -> None:
     audit_types = {event.event_type for event in client.app.state.catalog_service.repository.audit_events}
     assert "ENGINE_PROFILE_DEFAULT_UPDATED" in audit_types
     assert "MODEL_ROUTE_DEFAULT_UPDATED" in audit_types
+    client.close()
+
+
+def test_tenant_execution_isolation_default_is_admin_only_and_versioned() -> None:
+    client = TestClient(create_app())
+    admin = {"X-Fake-User": "admin-local"}
+    member = {"X-Fake-User": "member-local"}
+    policy = {
+        "version": 1,
+        "mode": "SANDBOX_REQUIRED",
+        "reuse_scope": "PER_CONVERSATION",
+        "provider_kind": "AUTO",
+        "runtime_class": "default",
+        "trusted_capabilities": [],
+        "max_active_sandboxes_per_user": 1,
+        "max_active_sandboxes_per_tenant": 10,
+        "idle_ttl_seconds": 600,
+        "cpu_limit_millis": 1000,
+        "memory_limit_mb": 512,
+        "max_execution_seconds": 300,
+        "network_policy": "default-deny",
+    }
+    saved = client.put(
+        "/api/v1/execution-isolation-policy/tenant",
+        headers=admin,
+        json={"expected_policy_version": None, "policy": policy},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["policy_version"] == 1
+    assert saved.json()["policy"]["reuse_scope"] == "PER_CONVERSATION"
+    assert client.get(
+        "/api/v1/execution-isolation-policy/tenant", headers=member
+    ).json()["policy_version"] == 1
+    denied = client.put(
+        "/api/v1/execution-isolation-policy/tenant",
+        headers=member,
+        json={"expected_policy_version": 1, "policy": policy},
+    )
+    assert denied.status_code == 403
+    stale = client.put(
+        "/api/v1/execution-isolation-policy/tenant",
+        headers=admin,
+        json={"expected_policy_version": 0, "policy": policy},
+    )
+    assert stale.status_code == 409
+    worker_policy = {
+        **policy,
+        "mode": "TRUSTED_WORKER",
+        "trusted_capabilities": ["workflow.status.read"],
+    }
+    worker_default = client.put(
+        "/api/v1/execution-isolation-policy/tenant",
+        headers=admin,
+        json={"expected_policy_version": 1, "policy": worker_policy},
+    )
+    assert worker_default.status_code == 200, worker_default.text
+    assert worker_default.json()["policy_version"] == 2
+    invalid = client.put(
+        "/api/v1/execution-isolation-policy/tenant",
+        headers=admin,
+        json={
+            "expected_policy_version": 2,
+            "policy": {**worker_policy, "trusted_capabilities": ["shell.execute"]},
+        },
+    )
+    assert invalid.status_code == 422
+
     client.close()
 
 

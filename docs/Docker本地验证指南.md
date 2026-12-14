@@ -27,7 +27,7 @@ sequenceDiagram
     participant Web as Nginx
     Compose->>DB: 启动并等待健康检查
     Compose->>Bootstrap: 运行显式 migration apply
-    Bootstrap->>DB: 应用所有尚未应用的 V001–V009
+    Bootstrap->>DB: 应用所有尚未应用的 V001–V017
     Bootstrap->>DB: 幂等写入 Fake 身份、租户和用户
     Compose->>API: 启动并执行只读 schema preflight
     API->>DB: 创建 MySQL 仓储连接池
@@ -47,7 +47,7 @@ sequenceDiagram
 | ZIP 文件、Skill 辅助文件和其它 MediaAsset 内容 | `control_plane_objects` 命名卷中的 LocalObjectStore | `docker compose down` 保留；`down -v` 删除 |
 | ZIP staging | 后端进程内存 | 后端重启或过期后需重新 Preview |
 
-健康探针 `/api/health` 无需身份。管理 API 从 Nginx 同源转发到 FastAPI；`/api/v1/*` 通过 `X-Fake-User` 选择 `admin-local`、`member-local` 或 `admin-other`。页面默认管理员身份，可以在管理壳顶部切换租户和成员角色。MySQL 启动后，`bootstrap` 容器显式应用所有未应用 migration（当前至 V009）并幂等写入 Fake 身份；后端不会在每次启动时自动执行 DDL。
+健康探针 `/api/health` 无需身份。管理 API 从 Nginx 同源转发到 FastAPI；`/api/v1/*` 通过 `X-Fake-User` 选择 `admin-local`、`member-local` 或 `admin-other`。页面默认管理员身份，可以在管理壳顶部切换租户和成员角色。MySQL 启动后，`bootstrap` 容器显式应用所有未应用 migration（当前至 V017）并幂等写入 Fake 身份；后端不会在每次启动时自动执行 DDL。
 
 本地员工运行配置入口位于 `/enterprise/workbench` 当前员工旁的“运行配置”；个人/租户全局默认入口位于 `/enterprise/models?tab=runtime-defaults`。EngineProfile 与 ModelRoute 分开选择和保存，改变引擎不会替换模型；Deployment 新修订只影响之后创建的 Session。默认 MySQL/Compose Provider 清单只包含原生 `deepseek_harness`；显式切回 Fake 后只显示模拟 `fake`。ModelRoute 必须指向当前租户可访问的兼容 Endpoint，Worker 才能执行模型请求；Claude Code 尚未注册。
 
@@ -66,7 +66,7 @@ docker compose --env-file deploy/control-plane/.env \
   -f deploy/control-plane/docker-compose.yml up --build -d
 ```
 
-Compose 会等待 MySQL 健康检查，再显式执行所有未应用的 migration（当前至 V009）和 Fake 租户身份 seed，然后启动后端、Run Worker 和前端。backend 与 Worker 使用相同的 `AGENT_PLATFORM_RUNTIME_ENGINE`；DeepSeek profile/provider/model 参数也同步传入，两端不一致时不要开放新 Profile。租户模型 SecretRef 仅映射到 Worker 环境，API 和 Web 容器不接收模型密钥。API 仍以 Fake Identity header 校验当前身份；管理台顶部可切换租户 A 管理员、租户 A 成员和租户 B 管理员。
+Compose 会等待 MySQL 健康检查，再显式执行所有未应用的 migration（当前至 V017）和 Fake 租户身份 seed，然后启动后端、Run Worker 和前端。backend 与 Worker 使用相同的 `AGENT_PLATFORM_RUNTIME_ENGINE`；DeepSeek profile/provider/model 参数也同步传入，两端不一致时不要开放新 Profile。租户模型 SecretRef 仅映射到 Worker 环境，API 和 Web 容器不接收模型密钥。API 仍以 Fake Identity header 校验当前身份；管理台顶部可切换租户 A 管理员、租户 A 成员和租户 B 管理员。
 
 MySQL 仅绑定到本机 `127.0.0.1:3309`，可用于本机检查 schema 或运行 MySQL 集成测试；应用流量仍通过 Web 容器代理到后端。
 
@@ -77,6 +77,41 @@ Fake seed 只创建身份、租户和角色，不创建员工/Skill/Tool 演示�
 旧 `/workspace/gallery`、`/enterprise/platform` 地址由 Nginx 直接重定向到 `/enterprise/resources`；根路径 `/` 重定向到 `/enterprise/employees`。若浏览器仍停留在旧页，刷新该标签即可触发重定向。
 
 已验证 Docker Compose 启动 `mysql`、`bootstrap`、`backend`、`worker`、`approval-worker`、`web` 服务；MySQL health check、migration 和身份 seed、后端 health check、Nginx 管理台路由、DeepSeek Provider 清单及带 Fake 身份的 MySQL 读取均成功。DeepSeek Harness 通过本机确定性 ModelRoute 完成的 Run/Trace 验收记录见[验证记录](验证记录.md)。当前浏览器 URL 只绑定 `127.0.0.1`。V009 本地验收已执行备份、preflight、apply 和 postflight；详情见[验证记录](验证记录.md)。
+
+## 沙箱 Provider 当前状态
+
+Docker 本机受限容器 lifecycle smoke 与本机 runc RunRequest→SandboxRuntimeExecutor→Provider→Harness Runtime 集成测试通过：固定 digest 镜像、非 root、只读根文件系统、capabilities 全部丢弃、no-new-privileges、无网络、CPU/内存/PID 限制；运行期间生成的文件只回收到当前授权 Workspace，其他 Conversation 文件不可见。模型请求通过 Provider IPC 回到 Worker 的固定 ModelRoute egress lease，实际测试密钥只送到 Worker 侧假模型端点。当前 Compose Worker/API 镜像没有 Docker CLI 或宿主 Docker socket，Runtime attestation 默认关闭，故服务端 Provider 状态仍为 unavailable。不得只设置 `AGENT_PLATFORM_DOCKER_SANDBOX_ATTESTED=1` 来启用 Run；需要隔离 Controller/Provider 执行权限、外部 MCP Profile 沙箱映射、Workspace/Secret/取消/回收验收通过后，再单独设置 Runtime execution attestation。
+
+已增加独立 `Dockerfile.sandbox` 和 `sandbox-runtime/package-lock.json`，用固定 Node 镜像与 DeepSeek CLI 0.2.2-rc.5 构建独立 Runtime 镜像；该 CLI 不进入控制面/Worker 镜像。镜像在 Docker runc 下完成本机 Mock Harness 调用实测，限制为 UID/GID 65532、只读根文件系统、无网络、drop ALL capabilities、512 MiB、128 PID。`/tmp` 保持 noexec；只给 32 MiB 临时 native cache 挂载 exec，以便 Node 扩展完成 dlopen。Docker/Kubernetes Provider 已为 Runtime home 与该缓存准备独立临时卷。
+
+本地构建和检查镜像：
+
+```bash
+docker compose --env-file deploy/control-plane/.env \
+  -f deploy/control-plane/docker-compose.yml build backend
+docker build -f deploy/control-plane/Dockerfile.sandbox \
+  --build-arg CONTROL_PLANE_IMAGE=agent-platform/control-plane-api:local \
+  -t agent-platform/sandbox-runtime:local .
+docker run --rm --entrypoint /opt/dsh/node_modules/.bin/dsh \
+  agent-platform/sandbox-runtime:local --version
+AGENT_PLATFORM_DOCKER_SANDBOX_TEST=1 \
+AGENT_PLATFORM_SANDBOX_TEST_IMAGE=agent-platform/sandbox-runtime@sha256:<本地镜像摘要> \
+PYTHONPATH=backend/src:harness-engine/src \
+  python -m pytest backend/tests/integration/test_docker_sandbox_provider.py -q
+```
+
+此镜像现已通过 `SandboxRuntimeExecutor` 固定入口运行 DeepSeek Harness Runtime；本地 runc 集成把模型 API 调用经 Provider IPC 代理到 Worker 侧假模型服务，容器不需要外网。`AGENT_PLATFORM_DOCKER_SANDBOX_RUNTIME_EXECUTION_ATTESTED` 和 `AGENT_PLATFORM_KUBERNETES_RUNTIME_EXECUTION_ATTESTED` 默认关闭。Compose Worker 继续不挂载 Docker socket；生产 Controller/Provider 的 egress route、外部 MCP Profile 的 sandbox command/cwd 映射和跨 Conversation Workspace 授权尚待目标环境验收，当前部署仍不启用该能力。
+
+只读检查当前 Provider 状态：
+
+```bash
+curl -fsS -H 'X-Fake-User: admin-local' http://127.0.0.1:8088/api/v1/sandbox-providers
+docker info --format '{{json .Runtimes}}'
+```
+
+Docker Desktop Engine 的 RuntimeClass 中 runc 可用于本机 hardened container smoke，Docker Engine 本身仍未注册 runsc。已在临时 kind v1.35.8/arm64、Linux 6.10.14、containerd 2.3.4 环境验证 runsc Pod、文件同步、Pod 安全配置和 NetworkPolicy 入/出站默认拒绝；containerd 1.7.24 与新版 gVisor shim v3 不兼容。后端镜像现带 SHA-256 固定的 kubectl v1.35.8；接入不同 Kubernetes 小版本时需在构建时将 `KUBECTL_VERSION` 和对应官方校验值一并调整。Kubernetes Pod Provider 默认不注册；需在隔离集群为 Worker 提供只读 kubeconfig/短期 ServiceAccount Token、沙箱 namespace 的最小 RBAC，并完成 CNI NetworkPolicy 和 RuntimeClass 验收后再设置 `AGENT_PLATFORM_KUBERNETES_PROVIDER_ENABLED=1`。`*_ATTESTED` 标志只是运维验收输入，不能使尚未迁入的 Run Runtime 变为可执行；Registry 仍因 `runtime_execution=false` 阻止领取。CubeSandbox 已完成接口/部署边界评估，但本机无 KVM 目标节点，Provider 保持 unavailable。无沙箱 Worker 模式仅可执行平台审核的固定只读能力；包含工作区、MCP、任意代码/命令或未审核工具的 Run 必须等待已验收沙箱，不得在 Worker 宿主机执行。策略、Provider 状态、隔离边界和回收流程见[沙箱执行隔离策略数据与 API 说明](沙箱执行隔离策略数据与API说明.md)。
+
+当前 Worker 已实现按 RunSnapshot 路由可信 Worker 白名单与沙箱所需任务，并按用户/Conversation/Run scope 进行租约串行、配额排队、fencing、TTL 回收和状态审计。Harness Runtime 可经 `SandboxRuntimeExecutor` 使用固定 Provider 入口在容器内执行；生产 Provider 默认仍因 Runtime execution attestation 关闭而返回 `unavailable`。排查状态时先读取 API 返回的 `reason`，再检查 `SANDBOX_PROVIDER_UNAVAILABLE`、`SANDBOX_SCOPE_OR_QUOTA_BUSY` 稳定错误码和对应审计事件；不要把 Docker socket 挂给 Run 容器，也不要手工修改数据库将 Provider 标为 available。
 
 查看容器与日志：
 

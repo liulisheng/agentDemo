@@ -1,6 +1,8 @@
 # 多租户不可信任务沙箱设计
 
-状态：接口与状态规则已冻结；当前实施范围为 Docker/Kubernetes 容器后端；microVM 延后评估；Docker 单 worker 和临时 kind Kubernetes smoke test 已通过，目标生产 Linux/Kubernetes 集群仍待验收；2026-11-14。
+状态：多 Provider 执行策略、V017 策略/租约 schema、租户默认及 Deployment 配置 API、MySQL scope claim、Docker/Kubernetes Provider 生命周期、gVisor RuntimeClass 和 PER_USER 跨 Conversation 工作区授权聚合已实现；服务端仅按 Run 提交者重新查询参与者工作区，逐目录加锁、套用独立策略/配额/fencing，并通过独立子目录同步。Provider Runtime execution attestation 默认关闭；外部 MCP Profile 的 sandbox command/cwd 映射、runsc/Kubernetes 上的完整 Worker Runtime/egress IPC 仍待验证。Docker Desktop 主 Engine runsc、目标生产集群 HA/配额/节点失联、CubeSandbox KVM 环境待验收。执行策略数据、API 和状态见[沙箱执行隔离策略数据与 API 说明](沙箱执行隔离策略数据与API说明.md)。
+
+PER_USER 的落地行为：同一 tenant/user 共用沙箱运行状态，并可访问该用户当前参与的 Conversation 工作区；目录仍按 opaque workspace_id 独立挂载。`workspace_list` 只返回本 Run 授权列表，文件工具路径以 workspace_id 为首段，并分别检查目录操作、扩展名、文件/容量配额和 fencing lease。Run 开始前按 workspace_id 稳定顺序取得全部租约；任一租约忙则释放已取得的租约并排队。容器复用前会清除授权集合之外的旧目录。跨 Conversation 模式不开放 delete/restore，因为 tombstone 数据尚未参与 Provider 同步；其余当前 Run 工作区仍按原策略收集发布，额外共享目录只更新各自 manifest，不发布到当前对话的 Run 产物。模型 Secret 只在 Worker 的 Run-scoped egress lease 内使用，通过固定 Route 请求转发；Run 完成、取消、超时或 lease 过期后关闭代理连接，Sandbox Env/文件不保存密钥。
 
 ## 1. 场景与边界
 
@@ -32,7 +34,22 @@ worker 属于可被攻陷的执行域。其输出、路径、事件和产物都�
 
 ## 4. 抽象与生命周期
 
-新增 SandboxProvider：create、start、inspect、stop、destroy；新增 SandboxSpec：受信镜像摘要、资源限额、网络策略、运行时类别和数据引用；SandboxHandle 提供运行状态与受控通信句柄。实现 `DockerSandboxProvider` 和 `KubernetesSandboxProvider`，引擎协议保持业务语义，不混入 Docker 或 Kubernetes 类型。
+新增 SandboxProvider：create、start、inspect、stop、destroy；新增 SandboxSpec：受信镜像摘要、资源限额、网络策略、运行时类别和数据引用；SandboxHandle 提供运行状态与受控通信句柄。Provider 协议只表达平台生命周期和受控通信，不把 Docker、Kubernetes、gVisor 或外部沙箱产品类型泄漏到 Runtime 业务协议。
+
+当前阶段优先使用 Docker 环境完成执行链路；受信的固定只读任务可按策略留在 Worker，处理用户文件、模型生成代码、命令或不可信工具的 Run 必须进入独立沙箱。每个 Conversation 工作区由一个活动 Run 持有租约；Run 排队，结束后收集变更并释放租约。沙箱不可用时排队或失败，禁止回退到 Worker 宿主机。
+
+### 后续 SandboxProvider 待办
+
+- [x] 执行隔离策略配置化：支持受信 Worker 执行（不启动沙箱）、每用户沙箱复用、每 Conversation 沙箱复用、每 Run 新沙箱；由管理员按租户/员工 Deployment/执行配置授权，任务请求不能自行降低隔离级别。
+- [ ] 定义配置组合和冲突校验：沙箱后端选择、复用范围、单用户/租户并发上限、空闲回收时间与任务能力要求独立建模；只有策略允许时才复用；同一用户严格 Conversation 隔离时不得挂载或暴露其他 Conversation 数据。
+- [ ] 定义无沙箱执行能力白名单：仅允许平台审核的固定工具/API 和受限凭据代理；禁止任意代码/命令、用户文件读写、依赖安装及未审查插件；无法证明能力满足策略时必须启动沙箱或拒绝。
+- [ ] 多 Provider 路由：按部署能力和经管理员批准的执行策略，选择 Docker、Kubernetes、CubeSandbox 等 Provider；RunSnapshot 固定 Provider/策略版本，禁止任务请求自行选择后端或降低隔离级别。
+- [ ] Docker + gVisor：在受支持的 Linux Docker 主机验证 `runsc` RuntimeClass/运行时、Runtime 与工具兼容性、资源开销、取消和回收；普通 Docker 容器不得默认视为不可信多租户任务的强隔离边界。
+- [ ] Kubernetes：实现 Kubernetes Pod/Job Provider，使用受限安全上下文、网络默认拒绝、资源配额、受控工作区挂载和孤儿回收；目标集群验收前保持 `unavailable`。
+- [ ] CubeSandbox：评估把其 API/SDK 接入独立 Provider，覆盖沙箱创建/续租/销毁、模板、文件导入导出、网络策略、凭据边界和故障回收；验证其自建部署要求与目标 Linux 裸金属/KVM 环境、架构和运维能力是否匹配。
+- [ ] 建立统一能力矩阵和验收矩阵：记录各 Provider 的隔离边界、网络控制、持久工作区、并发/配额、启动时延、成本、可观测性、取消与回收证据；能力缺失时拒绝不可信 Run，不静默降级。
+
+CubeSandbox 自建部署目前作为候选方案而非已选型依赖。其官方本地部署指南要求 Linux 裸金属并启用 KVM，服务组件包含宿主机进程，Docker Compose 用于 MySQL/Redis 等依赖；因此需要独立部署和安全评审，不能因为环境里已有 Docker 就认为 CubeSandbox 已经可用。参见[CubeSandbox 本地构建部署指南](https://cubesandbox.com/zh/guide/self-build-deploy)。
 
 调度状态为 queued → provisioning → running → stopping → stopped → destroyed；失败单独记录。取消先请求 Harness 停止，超过清理期限后由 Docker/Kubernetes 管理器终止容器或删除 Pod。控制面撤销凭据、解除网络授权并回收卷及进程，不依赖任务主动清理。
 

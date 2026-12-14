@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.conversations import ConversationMode
@@ -19,6 +20,16 @@ from agent_platform.domain.workspaces import (
 from agent_platform.ports.conversation_repository import ConversationRepository
 from agent_platform.ports.workspace_repository import ConversationWorkspaceRepository
 from agent_platform.ports.workspaces import WorkspaceMode, WorkspaceProfile
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizedParticipantWorkspace:
+    """当前用户参与者权限确认后的 Conversation Workspace 访问记录。"""
+
+    workspace: ConversationWorkspace
+    conversation_title: str
+    profile: WorkspaceProfile
+    root: Path = field(repr=False)
 
 
 class ConversationWorkspaceService:
@@ -38,6 +49,56 @@ class ConversationWorkspaceService:
         self._profile_lookup = profile_lookup
         self._clock = clock or (lambda: datetime.now(UTC))
         self._storage_provider = storage_provider
+
+    def list_authorized_participant_workspaces(
+        self, identity: IdentityContext
+    ) -> tuple[AuthorizedParticipantWorkspace, ...]:
+        """按当前用户 participant 行列出可读工作区，并再次验证每个 Conversation。"""
+
+        conversations = self._conversations.list_participant_conversations(identity)
+        if not conversations:
+            return ()
+        conversation_by_id = {item.conversation_id: item for item in conversations}
+        workspaces = self._repository.list_workspaces_for_conversations(
+            identity,
+            tuple(sorted(conversation_by_id)),
+        )
+        now = self._clock()
+        result: list[AuthorizedParticipantWorkspace] = []
+        for workspace in workspaces:
+            conversation = conversation_by_id.get(workspace.conversation_id)
+            if conversation is None or conversation.status == "DELETED":
+                continue
+            # DB 查询按 participant 过滤；再做逐对象读取，防止替换后的仓储漏掉授权边界。
+            self._conversations.get_conversation(identity, workspace.conversation_id)
+            if workspace.status.value in {"DELETING", "DELETED", "FAILED", "INIT"}:
+                continue
+            if workspace.expires_at is not None and workspace.expires_at <= now:
+                continue
+            profile = self._profile_lookup(
+                identity,
+                workspace.workspace_profile_id,
+                version=workspace.workspace_profile_version,
+            )
+            self._validate_profile(profile)
+            if not profile.files:
+                continue
+            if self._storage_provider is None:
+                raise DomainError("WORKSPACE_PROVIDER_UNAVAILABLE", "未配置工作区存储 Provider")
+            root = self._storage_provider.root_for_id(
+                identity.platform_id,
+                identity.tenant_id,
+                workspace.workspace_id,
+            )
+            result.append(
+                AuthorizedParticipantWorkspace(
+                    workspace=workspace,
+                    conversation_title=conversation.title,
+                    profile=profile,
+                    root=root,
+                )
+            )
+        return tuple(sorted(result, key=lambda item: item.workspace.workspace_id))
 
     def ensure_workspace(
         self,
@@ -198,6 +259,41 @@ class ConversationWorkspaceService:
             self._storage_provider.write_lease_state(released)
         return released
 
+    def release_worker_lease_if_owned(
+        self,
+        identity: IdentityContext,
+        workspace_id: str,
+        *,
+        run_id: str,
+        worker_id: str,
+        fencing_token: int,
+    ) -> ConversationWorkspace | None:
+        """幂等释放本 Run 仍持有的 fencing lease；迟到清理不能释放新 Run 的租约。"""
+
+        try:
+            workspace = self._repository.get_workspace(identity, workspace_id)
+        except DomainError as error:
+            if error.code == "RESOURCE_NOT_FOUND":
+                return None
+            raise
+        if (
+            workspace.status.value != "LEASED"
+            or workspace.lease_run_id != run_id
+            or workspace.lease_worker_id != worker_id
+            or workspace.lease_fencing_token != fencing_token
+        ):
+            return None
+        released = self._repository.release_lease(
+            identity,
+            workspace_id,
+            run_id=run_id,
+            worker_id=worker_id,
+            fencing_token=fencing_token,
+        )
+        if self._storage_provider is not None:
+            self._storage_provider.write_lease_state(released)
+        return released
+
     def validate_run_workspace(
         self,
         identity: IdentityContext,
@@ -247,6 +343,16 @@ class ConversationWorkspaceService:
             identity, workspace.workspace_profile_id, version=workspace.workspace_profile_version
         )
         return workspace, profile
+
+    def root_for_worker(self, identity: IdentityContext, workspace_id: str) -> Path:
+        """仅受信 Worker 沙箱装配侧读取租户范围的目录，API 不序列化绝对路径。"""
+        workspace = self._repository.get_workspace(identity, workspace_id)
+        if self._storage_provider is None:
+            raise DomainError("WORKSPACE_UNAVAILABLE", "当前工作区没有文件存储 Provider")
+        root_for = getattr(self._storage_provider, "root_for", None)
+        if not callable(root_for):
+            raise DomainError("WORKSPACE_UNAVAILABLE", "当前存储 Provider 不支持沙箱目录挂载")
+        return Path(root_for(workspace))
 
     def list_files_for_run(
         self,

@@ -78,6 +78,22 @@ class InMemoryConversationWorkspaceRepository:
                 return None
             return self._workspaces[(identity.platform_id, identity.tenant_id, workspace_id)]
 
+    def list_workspaces_for_conversations(
+        self, identity: IdentityContext, conversation_ids: tuple[str, ...]
+    ) -> tuple[ConversationWorkspace, ...]:
+        """返回 tenant scope 候选；应用服务还要按当前 user 参与权过滤。"""
+
+        wanted = set(conversation_ids)
+        with self._lock:
+            values = tuple(
+                workspace
+                for workspace in self._workspaces.values()
+                if (workspace.platform_id, workspace.tenant_id)
+                == (identity.platform_id, identity.tenant_id)
+                and workspace.conversation_id in wanted
+            )
+        return tuple(sorted(values, key=lambda item: item.workspace_id))
+
     def acquire_lease(
         self,
         identity: IdentityContext,

@@ -112,6 +112,35 @@ Harness Engine 全量：178 passed，3 skipped；Backend 类型化上下文、Se
 
 结果：startup、model call、`final_response=sdk-0.2.2-ok`、`finish_reason=completed` 和 close 均通过；实时 delta/resume 仍未验证。将同一 SDK/runtime 安装到 Docker Linux 镜像后，arm64 与 amd64 两种容器均因 `node-addon-require-builtin` 原生 binding 缺失无法启动，真实容器 Harness/MCP 链路仍未通过。
 
+## 容器 Runtime 与 gVisor 兼容性复验（2026-12-14）
+
+在 Linux Docker Engine 29.10.2 临时 DinD 中注册并验证 `runsc release-20261207.4`。使用只读 rootfs、`--network=none`、非 root UID、drop ALL capabilities、no-new-privileges、内存/PID 限额运行 Alpine 和项目 Python `HarnessRuntimeAdapter` Fake Engine 请求，runc 与 runsc 均通过。将真实 `DeepSeekHarnessEngine` 指向容器内 loopback OpenAI-compatible mock 后，`deepseek-harness-sdk==0.2.2rc2` 在 runc 和 runsc 下都失败：`No usable native binding found for node-addon-require-builtin-linux-arm64-gnu`。这表明失败来自当前 arm64 runtime-bin 包装，不是 runsc 的系统调用边界。
+
+又将临时镜像中的运行时升级到 PyPI 预发布版 `deepseek-harness-sdk==0.2.3a3` / `deepseek-harness-runtime-bin==0.2.3a3`，arm64 runc/runsc 下仍出现相同错误；[PyPI 对 0.2.3a3 明确标注预发布版本](https://pypi.org/project/deepseek-harness-sdk/0.2.3a3/)，故未修改项目固定依赖。当前正式 Runtime 镜像不能执行实际 DeepSeek Harness model call，必须等待上游修复/验证 ARM64 runtime 包或换用已通过验收的 Runtime 镜像，才可完成真实沙箱 Run 链路。
+
+## npm CLI 启动路径探测（2026-12-14）
+
+为确认 Python SDK 的 `DSH_BIN` 配置能否使用官方 CLI 而避开 runtime-bin wheel，现以独立 `deploy/control-plane/Dockerfile.sandbox` 和 `deploy/control-plane/sandbox-runtime/package-lock.json` 固定 `@deepseek-ai/dsh@0.2.2-rc.5`；Node 24.22.3 镜像通过 digest 固定。`HarnessRuntimeAdapter` 经 `SandboxRuntimeExecutor` 和 Docker Provider 在沙箱镜像中启动 Python SDK/CLI，模型 API 请求经 loopback relay + 双向 Provider IPC 返回 Worker；Worker 侧固定 ModelRoute egress lease 注入测试密钥给本机假模型。Runtime 还通过 MCP 调用 `workspace_create`，回收结果到唯一授权 Conversation Workspace。测试确认容器 Env/文件中没有上游密钥，也无法看到第二 Conversation 工作区。
+
+安全参数复验使用只读 rootfs、UID/GID 65532、drop ALL capabilities、no-new-privileges、`--network=none`、512 MiB 内存、128 PID、`/tmp` noexec，以及仅供 native binding 的 32 MiB `/run/native-cache` tmpfs。Node native loader 会将 `.node` 文件复制到缓存后执行 `dlopen`：若把 `/tmp` 设为 noexec 且未单独配置缓存，启动失败；设置 `NARB_NATIVE_CACHE_DIR=/run/native-cache` 并单独挂载允许 exec 的缓存后完整调用通过。只允许在容器内为这一受控目录提供 exec，不应移除 `/tmp` 的 noexec。
+
+复验入口命令（native binding 加载）：
+
+~~~bash
+docker run --rm --network none --read-only --user 65532:65532 \\
+  --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 128 \\
+  --memory 512m --cpus 1 \\
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \\
+  --tmpfs /run/native-cache:rw,exec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=32m \\
+  -e HOME=/tmp -e NARB_NATIVE_CACHE_DIR=/run/native-cache \\
+  --entrypoint node <临时 npm CLI 镜像> -e \\
+  'require("/opt/dsh/node_modules/node-addon-require-builtin-linux-arm64-gnu"); console.log("native-loaded")'
+~~~
+
+现已把该调用接入 `SandboxRuntimeExecutor` 与 `HarnessRuntimeAdapter`：平台 RuntimeRequest 经过长度/类型检查后从 Provider stdin 进入容器固定入口；模型 Secret 随单次消息传递，容器运行期间只注入 Runtime 子进程，退出后不在容器 Env 或 Workspace 留存；Run 结果按标准 RuntimeResult 返回。Docker runc 集成测试通过一次真实的 Harness 模型 Mock 调用和 `workspace_create` MCP 工具，确认输出只写回当前授权 Conversation Workspace，测试中第二个 Conversation Workspace 不存在于容器；Adapter 使用的 Worker 本地 Engine factory 被断言不得调用。
+
+Run egress lease 在运行完成或超时后关闭，关闭/到期后继续请求返回 401；用户取消会先关闭 lease 并停止容器，Run Worker 将取消的 Sandbox 销毁而不复用。仍未覆盖 runsc/Kubernetes 的同等 Runtime IPC 实测、外部 MCP Profile 的 command/cwd/Secret 映射，以及 PER_USER 下按参与者授权同步全部 Conversation 工作区。Provider Runtime execution attestation 保持默认关闭；本地成功不能单独启用生产 Provider。
+
 ## 未通过时的处理
 
 若官方 SDK 的真实公开接口与设计不一致，先修改适配器设计和本记录，不实现自建 JSON-RPC。若本地运行时可用但不支持目标沙箱通信，则保持沙箱调度器拒绝状态，先完成 worker 协议验证。

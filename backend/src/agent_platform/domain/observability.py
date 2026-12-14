@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 TraceId = str
@@ -11,8 +11,10 @@ TraceId = str
 from .context import ContextSnapshot
 from .deployment_runtime import RuntimeOptions
 from .execution import RuntimeReference, RuntimeStatus, UsageRecord
+from .execution_isolation import ExecutionIsolationPolicy
 from .model_routes import ModelRouteSnapshot
 from .reasoning_debug import ReasoningPolicy
+from .sandbox import sandbox_policy_hash, sandbox_scope_hash, sha256_scope_key
 
 
 class SpanType(StrEnum):
@@ -105,6 +107,9 @@ class RunSnapshot:
     runtime_profile_source: str | None = None
     runtime_model_route_source: str | None = None
     runtime_options: RuntimeOptions = field(default_factory=RuntimeOptions.defaults)
+    execution_isolation_policy: ExecutionIsolationPolicy = field(
+        default_factory=ExecutionIsolationPolicy
+    )
     reasoning_policy: ReasoningPolicy = field(default_factory=ReasoningPolicy.default)
     reasoning_prompt_private: bool = False
     hub_resource_refs: tuple[HubResourceSnapshot, ...] = ()
@@ -119,6 +124,9 @@ class RunSnapshot:
     workspace_max_files: int | None = None
     workspace_max_total_bytes: int | None = None
     workspace_delete_recovery_days: int | None = None
+    sandbox_scope_key_hash: str = ""
+    sandbox_owner_user_hash: str = ""
+    sandbox_policy_fingerprint: str = ""
 
     def __post_init__(self) -> None:
         if (
@@ -200,6 +208,35 @@ class RunRecord:
     attempt_no: int | None = None
     worker_id: str | None = None
     fencing_token: int = 0
+
+    def __post_init__(self) -> None:
+        """Run 创建时固定复用键，队列 Worker 不读取可变租户/Deployment 默认。"""
+        if not self.snapshot.sandbox_policy_fingerprint:
+            self.snapshot = replace(
+                self.snapshot,
+                sandbox_policy_fingerprint=sandbox_policy_hash(
+                    self.snapshot.execution_isolation_policy
+                ),
+            )
+        if not self.snapshot.sandbox_scope_key_hash and self.submitted_by_user_id:
+            if not self.snapshot.sandbox_owner_user_hash:
+                self.snapshot = replace(
+                    self.snapshot,
+                    sandbox_owner_user_hash=sha256_scope_key(
+                        self.tenant_id, self.submitted_by_user_id
+                    ),
+                )
+            try:
+                scope_hash = sandbox_scope_hash(
+                    self.snapshot.execution_isolation_policy,
+                    tenant_id=self.tenant_id,
+                    user_id=self.submitted_by_user_id,
+                    conversation_id=self.snapshot.conversation_id,
+                    run_id=self.run_id,
+                )
+            except ValueError:
+                return
+            self.snapshot = replace(self.snapshot, sandbox_scope_key_hash=scope_hash)
 
 
 @dataclass(frozen=True, slots=True)

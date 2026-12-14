@@ -24,6 +24,9 @@ from agent_platform.adapters.runtime.codex_app_server import (
     CodexAppServerRuntimeAdapter,
 )
 from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
+from agent_platform.adapters.sandbox.docker import DockerSandboxProvider
+from agent_platform.adapters.sandbox.fake import FakeSandboxProvider
+from agent_platform.adapters.sandbox.kubernetes import KubernetesSandboxProvider
 from agent_platform.adapters.secrets import EnvironmentSecretProvider
 from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
 from agent_platform.api.routes import router
@@ -34,7 +37,6 @@ from agent_platform.application.conversation_turns import ConversationTurnServic
 from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
 from agent_platform.application.conversations import ConversationService
 from agent_platform.application.deployment_runtime import DeploymentRuntimeConfigService
-from agent_platform.application.workspace_artifacts import WorkspaceArtifactCollector
 from agent_platform.application.engine_providers import (
     EngineProviderCapabilities,
     EngineProviderRegistry,
@@ -44,6 +46,8 @@ from agent_platform.application.model_routes import ModelRouteService
 from agent_platform.application.orchestration import OrchestrationService
 from agent_platform.application.resource_center import ResourceCenterService
 from agent_platform.application.runtime_defaults import RuntimeDefaultsService
+from agent_platform.application.sandbox_leases import SandboxLeaseService
+from agent_platform.application.sandbox_providers import SandboxProviderRegistry
 from agent_platform.application.skill_files import SkillFilePackageService
 from agent_platform.application.team_conversations import TeamConversationService
 from agent_platform.application.team_task_execution import TeamTaskExecutionService
@@ -51,6 +55,7 @@ from agent_platform.application.team_turns import TeamTurnService
 from agent_platform.application.teams import TeamService
 from agent_platform.application.tool_approval import ToolApprovalService
 from agent_platform.application.worker_pools import WorkerPoolRegistry
+from agent_platform.application.workspace_artifacts import WorkspaceArtifactCollector
 from agent_platform.domain.common import DomainError
 from agent_platform.infrastructure.artifact_repository import InMemoryArtifactRepository
 from agent_platform.infrastructure.migrations import (
@@ -67,10 +72,12 @@ from agent_platform.infrastructure.mysql_execution import MySqlExecutionReposito
 from agent_platform.infrastructure.mysql_mcp import MySqlMcpRepository
 from agent_platform.infrastructure.mysql_orchestration import MySqlOrchestrationRepository
 from agent_platform.infrastructure.mysql_reasoning_debug import MySqlReasoningDebugRepository
+from agent_platform.infrastructure.mysql_sandbox_repository import MySqlSandboxInstanceRepository
 from agent_platform.infrastructure.mysql_storage import MySqlMediaAssetRepository
 from agent_platform.infrastructure.mysql_teams import MySqlTeamRepository
 from agent_platform.infrastructure.mysql_workspaces import MySqlConversationWorkspaceRepository
 from agent_platform.infrastructure.orchestration_repository import InMemoryOrchestrationRepository
+from agent_platform.infrastructure.sandbox_repository import InMemorySandboxInstanceRepository
 from agent_platform.infrastructure.workspace_repository import (
     InMemoryConversationWorkspaceRepository,
 )
@@ -109,6 +116,8 @@ def create_app(
     mode: str | None = None,
     lifecycle_resources: Sequence[object] = (),
     reasoning_debug_repository=None,
+    sandbox_instance_repository=None,
+    sandbox_provider_registry: SandboxProviderRegistry | None = None,
 ) -> FastAPI:
     """建立应用依赖图；无仓储时只构造 Fake 测试/演示模式。"""
 
@@ -170,6 +179,56 @@ def create_app(
         simulate_known_engines=runtime_adapter is None,
     )
     app.state.engine_provider_registry = resolved_engine_providers
+    resolved_sandbox_repository = sandbox_instance_repository
+    if resolved_sandbox_repository is None and resolved_mode == "mysql":
+        connection_factory = getattr(execution_repository, "_connection_factory", None)
+        if not callable(connection_factory):
+            raise ValueError("MySQL 模式必须提供 Sandbox Instance 仓储 connection factory")
+        resolved_sandbox_repository = MySqlSandboxInstanceRepository(connection_factory)
+    resolved_sandbox_repository = resolved_sandbox_repository or InMemorySandboxInstanceRepository()
+    if sandbox_provider_registry is None:
+        providers = (
+            [FakeSandboxProvider()]
+            if resolved_mode == "fake"
+            else [
+                DockerSandboxProvider(
+                    attested=os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_ATTESTED") == "1",
+                    runtime_execution_attested=(
+                        os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_RUNTIME_EXECUTION_ATTESTED") == "1"
+                    ),
+                )
+            ]
+        )
+        if (
+            resolved_mode != "fake"
+            and os.environ.get("AGENT_PLATFORM_KUBERNETES_PROVIDER_ENABLED") == "1"
+        ):
+            providers.append(KubernetesSandboxProvider(
+                kubectl_binary=os.environ.get("AGENT_PLATFORM_KUBECTL_BINARY", "kubectl"),
+                kubeconfig_path=os.environ.get("AGENT_PLATFORM_KUBECTL_KUBECONFIG"),
+                namespace=os.environ.get(
+                    "AGENT_PLATFORM_KUBERNETES_SANDBOX_NAMESPACE",
+                    "agent-platform-sandbox",
+                ),
+                attested=os.environ.get("AGENT_PLATFORM_KUBERNETES_SANDBOX_ATTESTED") == "1",
+                runtime_execution_attested=(
+                    os.environ.get("AGENT_PLATFORM_KUBERNETES_RUNTIME_EXECUTION_ATTESTED") == "1"
+                ),
+                network_policy_attested=(
+                    os.environ.get("AGENT_PLATFORM_KUBERNETES_NETWORK_POLICY_ATTESTED") == "1"
+                ),
+            ))
+        sandbox_provider_registry = SandboxProviderRegistry(providers)
+    app.state.sandbox_instance_repository = resolved_sandbox_repository
+    app.state.sandbox_provider_registry = sandbox_provider_registry
+    configured_adapters: set[int] = set()
+    for engine_name in resolved_engine_providers.available_names():
+        adapter = resolved_engine_providers.resolve(engine_name).adapter
+        configure = getattr(adapter, "configure_sandbox_provider_registry", None)
+        if callable(configure) and id(adapter) not in configured_adapters:
+            configure(sandbox_provider_registry)
+            configured_adapters.add(id(adapter))
+    app.state.sandbox_lease_service = SandboxLeaseService(resolved_sandbox_repository)
     app.state.conversation_service = ConversationService(conversation_repository, object_store)
     resolved_workspace_repository = workspace_repository
     if resolved_workspace_repository is None and resolved_mode == "mysql":
@@ -246,6 +305,8 @@ def create_app(
         reasoning_payload_repository=reasoning_debug_repository,
         workspace_service=app.state.workspace_service,
         workspace_artifact_collector=app.state.workspace_artifact_collector,
+        sandbox_lease_service=app.state.sandbox_lease_service,
+        sandbox_provider_registry=app.state.sandbox_provider_registry,
     )
     app.state.conversation_turn_service = ConversationTurnService(
         app.state.conversation_service,
@@ -271,6 +332,7 @@ def create_app(
         resolved_catalog_repository,
         app.state.model_management_service,
         resolved_engine_providers,
+        sandbox_provider_registry,
     )
     app.state.model_test_executor = app.state.model_management_service.execute_test_record
     app.state.resource_center_service = (
@@ -301,6 +363,7 @@ def create_app(
             "ENGINE_PROVIDER_UNAVAILABLE": 409,
             "ENGINE_CAPABILITY_UNSUPPORTED": 409,
             "ENGINE_CONFIGURATION_REQUIRED": 409,
+            "SANDBOX_PROVIDER_UNAVAILABLE": 409,
             "DEPLOYMENT_DISABLED": 409,
             "IMMUTABLE_VERSION": 409,
             "IDEMPOTENCY_CONFLICT": 409,
@@ -308,6 +371,7 @@ def create_app(
             "MODEL_ROUTE_VERSION_CONFLICT": 409,
             "RUNTIME_CONFIGURATION_REQUIRED": 409,
             "RUNTIME_CONFIG_REVISION_CONFLICT": 409,
+            "EXECUTION_ISOLATION_REVISION_CONFLICT": 409,
             "TEAM_VERSION_CONFLICT": 409,
             "INVALID_STATE": 409,
             "CONVERSATION_MODE_MISMATCH": 409,
@@ -539,6 +603,7 @@ def _build_runtime_adapter(
     )
     from agent_platform.adapters.mcp.stdio import McpStdioHost
     from agent_platform.adapters.runtime.harness import HarnessRuntimeAdapter
+    from agent_platform.application.sandbox_runtime import SandboxRuntimeExecutor
 
     harness_profile = os.environ.get("AGENT_PLATFORM_DEEPSEEK_PROFILE", "sdk-minimal")
     provider = os.environ.get("AGENT_PLATFORM_DEEPSEEK_PROVIDER", "deepseek-official")
@@ -572,6 +637,12 @@ def _build_runtime_adapter(
     def create_engine(engine_request: EngineRequest, runtime_request: RuntimeRequest) -> object:
         mcp_servers = runtime_request.mcp_servers
         model_environment: dict[str, str] = {}
+        # 仅沙箱镜像挂载了该受限临时卷；需要把固定路径传给 node native loader。
+        if os.environ.get("NARB_NATIVE_CACHE_DIR") == "/run/native-cache":
+            model_environment["NARB_NATIVE_CACHE_DIR"] = "/run/native-cache"
+        if runtime_request.metadata.get("sandbox_model_proxy") == "1":
+            # SDK 需要 API Key 字段才加载自定义 Provider；该占位值只指向容器 loopback relay。
+            model_environment["AGENT_PLATFORM_MODEL_API_KEY"] = "sandbox-loopback-proxy"
         model_snapshot = runtime_request.model_route_snapshot
         if model_snapshot is not None and model_snapshot.secret_ref is not None:
             # SecretRef 仅在 Worker 创建本次 Engine 时解析，不进入持久化快照或 EngineRequest。
@@ -629,6 +700,51 @@ def _build_runtime_adapter(
                 workspace_environment["AGENT_PLATFORM_WORKSPACE_DELETE_RECOVERY_DAYS"] = str(
                     runtime_request.workspace_delete_recovery_days
                 )
+            if len(runtime_request.authorized_workspaces) > 1:
+                workspace_accesses = []
+                for access in runtime_request.authorized_workspaces:
+                    workspace_accesses.append(
+                        {
+                            "workspace_id": access.workspace_id,
+                            "conversation_title": access.conversation_title,
+                            "root": str(
+                                workspace_provider.root_for_id(
+                                    platform_id,
+                                    tenant_id,
+                                    access.workspace_id,
+                                )
+                            ),
+                            "lease_file": str(
+                                workspace_provider.lease_file_for(
+                                    platform_id,
+                                    tenant_id,
+                                    access.workspace_id,
+                                )
+                            ),
+                            "trash_root": str(
+                                workspace_provider.trash_root_for(
+                                    platform_id,
+                                    tenant_id,
+                                    access.workspace_id,
+                                )
+                            ),
+                            "operations": access.operations,
+                            "allowed_extensions": access.allowed_extensions,
+                            "max_file_bytes": access.max_file_bytes,
+                            "max_files": access.max_files,
+                            "max_total_bytes": access.max_total_bytes,
+                            "fencing_token": access.fencing_token,
+                            "lease_expires_at": access.lease_expires_at,
+                            "workspace_profile_id": access.workspace_profile_id,
+                            "workspace_profile_version": access.workspace_profile_version,
+                            "conversation_id": access.conversation_id,
+                        }
+                    )
+                workspace_environment["AGENT_PLATFORM_WORKSPACE_ACCESS_JSON"] = json.dumps(
+                    workspace_accesses,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
         for runtime_server in mcp_servers:
             server_profile = runtime_server.profile
             host = McpStdioHost(
@@ -681,4 +797,5 @@ def _build_runtime_adapter(
     return HarnessRuntimeAdapter(
         create_engine,
         engine_name="deepseek",
+        sandbox_runtime_executor=SandboxRuntimeExecutor(model_secret_resolver),
     )

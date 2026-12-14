@@ -245,3 +245,99 @@ def test_new_deployment_requires_configuration_and_runtime_revisions_are_concurr
     }
     assert "DEPLOYMENT_RUNTIME_CONFIG_UPDATED" in audit_types
     client.close()
+
+
+def test_deployment_cannot_weaken_platform_default_to_worker_without_tenant_allowance() -> None:
+    client = TestClient(create_app())
+    admin = {"X-Fake-User": "admin-local"}
+    employee_id = _published_employee(client, admin)
+    profile = client.post(
+        "/api/v1/execution-profiles", headers=admin, json={"engine_name": "fake"}
+    )
+    assert profile.status_code == 201
+    deployment = client.post(
+        "/api/v1/deployments",
+        headers=admin,
+        json={"employee_id": employee_id, "version": 1},
+    )
+    assert deployment.status_code == 201
+    response = client.put(
+        f"/api/v1/deployments/{deployment.json()['id']}/runtime-config",
+        headers=admin,
+        json={
+            "expected_config_version": None,
+            "mode": "OVERRIDE",
+            "execution_profile_id": profile.json()["id"],
+            "execution_profile_version": profile.json()["version"],
+            "execution_isolation_policy": {
+                "mode": "TRUSTED_WORKER",
+                "trusted_capabilities": ["workflow.status.read"],
+            },
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "INVALID_ARGUMENT"
+
+
+def test_deployment_runtime_config_exposes_effective_isolation_and_rejects_unavailable_provider():
+    client = TestClient(create_app())
+    admin = {"X-Fake-User": "admin-local"}
+    member = {"X-Fake-User": "member-local"}
+    employee_id = _published_employee(client, admin)
+    profile = client.post(
+        "/api/v1/execution-profiles", headers=admin, json={"engine_name": "fake"}
+    ).json()
+    deployment = client.post(
+        "/api/v1/deployments",
+        headers=admin,
+        json={"employee_id": employee_id, "version": 1},
+    ).json()
+    policy = {
+        "mode": "SANDBOX_REQUIRED",
+        "reuse_scope": "PER_CONVERSATION",
+        "provider_kind": "AUTO",
+        "runtime_class": "default",
+        "trusted_capabilities": [],
+        "max_active_sandboxes_per_user": 1,
+        "max_active_sandboxes_per_tenant": 10,
+        "idle_ttl_seconds": 600,
+        "cpu_limit_millis": 1000,
+        "memory_limit_mb": 512,
+        "max_execution_seconds": 300,
+        "network_policy": "default-deny",
+    }
+    saved = client.put(
+        f"/api/v1/deployments/{deployment['id']}/runtime-config",
+        headers=admin,
+        json={
+            "expected_config_version": None,
+            "mode": "OVERRIDE",
+            "execution_profile_id": profile["id"],
+            "execution_profile_version": profile["version"],
+            "execution_isolation_policy": policy,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["revision"]["execution_isolation_policy"]["reuse_scope"] == "PER_CONVERSATION"
+    effective = client.get(
+        f"/api/v1/deployments/{deployment['id']}/runtime-config", headers=admin
+    )
+    assert effective.json()["execution_isolation_policy_source"] == "DEPLOYMENT_OVERRIDE"
+    read_only = client.get(
+        f"/api/v1/deployments/{deployment['id']}/runtime-config", headers=member
+    )
+    assert read_only.status_code == 200
+    assert read_only.json()["effective_execution_isolation_policy"] == policy | {"version": 1}
+    unavailable = client.put(
+        f"/api/v1/deployments/{deployment['id']}/runtime-config",
+        headers=admin,
+        json={
+            "expected_config_version": 1,
+            "mode": "OVERRIDE",
+            "execution_profile_id": profile["id"],
+            "execution_profile_version": profile["version"],
+            "execution_isolation_policy": {**policy, "provider_kind": "DOCKER"},
+        },
+    )
+    assert unavailable.status_code == 409
+    assert unavailable.json()["code"] == "SANDBOX_PROVIDER_UNAVAILABLE"

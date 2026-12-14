@@ -113,6 +113,11 @@ def _deployment_runtime_config_response(
             "workspace_profile_version": config.workspace_profile_version,
             "sandbox_profile_id": config.sandbox_profile_id,
             "sandbox_profile_version": config.sandbox_profile_version,
+            "execution_isolation_policy": (
+                config.execution_isolation_policy.to_mapping()
+                if config.execution_isolation_policy is not None
+                else None
+            ),
             "approval_policy": dict(config.approval_policy),
             "runtime_options": dict(config.runtime_options),
             "created_by": config.created_by,

@@ -144,6 +144,17 @@ class ExecutionRepository(Protocol):
         self, identity: IdentityContext, run_id: str, worker_id: str, fencing_token: int
     ) -> bool: ...
 
+    def defer_claimed_run(
+        self,
+        identity: IdentityContext,
+        run_id: str,
+        worker_id: str,
+        fencing_token: int,
+        reason: str,
+    ) -> bool:
+        """在启动 Runtime 前释放 STARTING claim，保留稳定 queue reason。"""
+        ...
+
     def is_run_lease_current(
         self, identity: IdentityContext, run_id: str, worker_id: str, fencing_token: int
     ) -> bool: ...

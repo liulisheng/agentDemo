@@ -53,6 +53,10 @@ class ConversationRepository(Protocol):
 
     def get_conversation(self, identity: IdentityContext, conversation_id: str) -> Conversation: ...
 
+    def list_participant_conversations(self, identity: IdentityContext) -> tuple[Conversation, ...]:
+        """列出当前认证用户仍参与的同平台/租户 Conversation，排除已删除记录。"""
+        ...
+
     def get_conversation_id_for_run(self, identity: IdentityContext, run_id: str) -> str:
         """通过 Run 绑定的用户消息读取 Conversation，避免跨表猜测会话归属。"""
         ...

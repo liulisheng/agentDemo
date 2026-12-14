@@ -75,6 +75,7 @@ class WorkspaceArtifactCollector:
         worker_id: str,
         fencing_token: int,
         source_engine: str | None,
+        publish_artifacts: bool = True,
     ) -> WorkspaceCollectionResult:
         workspace = self._workspaces.validate_run_workspace(
             identity,
@@ -117,30 +118,40 @@ class WorkspaceArtifactCollector:
         }
         for file in files:
             previous = existing_by_path.get(file.relative_path)
-            if previous is not None and previous.content_sha256 == file.content_sha256 and previous.artifact_id:
+            if previous is not None and previous.content_sha256 == file.content_sha256 and (
+                previous.artifact_id or not publish_artifacts
+            ):
                 unchanged += 1
                 continue
-            artifact_id = self._artifact_id(
-                identity.tenant_id, conversation_id, run_id, file.relative_path, file.content_sha256
-            )
             try:
-                artifact = self._get_existing_artifact(identity, artifact_id)
-                if artifact is None:
-                    artifact = self._artifacts.create_bytes(
-                        identity,
-                        conversation_id,
-                        None,
-                        None,
-                        run_id,
-                        file.relative_path.rsplit("/", 1)[-1],
-                        file.content,
-                        file.mime_type,
-                        source_engine,
-                        visibility=ArtifactVisibility.USER,
-                        artifact_id=artifact_id,
-                        status=ArtifactStatus.SCANNING,
+                artifact = None
+                if publish_artifacts:
+                    artifact_id = self._artifact_id(
+                        identity.tenant_id, conversation_id, run_id, file.relative_path, file.content_sha256
                     )
-                if artifact.status is ArtifactStatus.SCANNING:
+                    artifact = self._get_existing_artifact(identity, artifact_id)
+                    if artifact is None:
+                        artifact = self._artifacts.create_bytes(
+                            identity,
+                            conversation_id,
+                            None,
+                            None,
+                            run_id,
+                            file.relative_path.rsplit("/", 1)[-1],
+                            file.content,
+                            file.mime_type,
+                            source_engine,
+                            visibility=ArtifactVisibility.USER,
+                            artifact_id=artifact_id,
+                            status=ArtifactStatus.SCANNING,
+                        )
+                if artifact is None:
+                    try:
+                        self._scanner(file.relative_path, file.content)
+                    except Exception:
+                        failures.append(WorkspaceCollectionFailure(file.relative_path, "ARTIFACT_SCAN_REJECTED"))
+                        continue
+                elif artifact.status is ArtifactStatus.SCANNING:
                     try:
                         self._scanner(file.relative_path, file.content)
                         artifact = self._artifacts.transition(
@@ -153,6 +164,7 @@ class WorkspaceArtifactCollector:
                         failures.append(WorkspaceCollectionFailure(file.relative_path, "ARTIFACT_SCAN_REJECTED"))
                 elif artifact.status is ArtifactStatus.FAILED:
                     failures.append(WorkspaceCollectionFailure(file.relative_path, "ARTIFACT_SCAN_REJECTED"))
+                    continue
                 updated_workspace = self._workspaces.record_file(
                     identity,
                     workspace_id,
@@ -162,11 +174,12 @@ class WorkspaceArtifactCollector:
                     worker_id=worker_id,
                     fencing_token=fencing_token,
                     expected_revision=revision,
-                    artifact_id=artifact.artifact_id,
+                    artifact_id=artifact.artifact_id if artifact is not None else None,
                     mime_type=file.mime_type,
                 )
                 revision = updated_workspace.manifest_revision
-                artifacts.append(artifact)
+                if artifact is not None:
+                    artifacts.append(artifact)
             except Exception as error:  # noqa: BLE001 - keep collecting other completed files
                 failures.append(WorkspaceCollectionFailure(file.relative_path, self._stable_error(error)))
 

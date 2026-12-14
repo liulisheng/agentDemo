@@ -23,6 +23,8 @@ class EngineProviderCapabilities:
     mcp: bool = False
     workspace: bool = False
     sandbox: bool = False
+    trusted_worker_execution: bool = False
+    simulation: bool = False
     approvals: bool = False
     model_route_required: bool = False
     route_secret_required: bool = False
@@ -42,6 +44,8 @@ class EngineProviderCapabilities:
             mcp=value.mcp,
             workspace=value.workspace,
             sandbox=value.sandbox,
+            trusted_worker_execution=value.trusted_worker_execution,
+            simulation=value.simulation,
             approvals=value.approvals,
             reasoning=value.reasoning,
             reasoning_effort=value.reasoning_effort,
@@ -59,6 +63,8 @@ class EngineProviderCapabilities:
             "mcp": self.mcp,
             "workspace": self.workspace,
             "sandbox": self.sandbox,
+            "trusted_worker_execution": self.trusted_worker_execution,
+            "simulation": self.simulation,
             "approvals": self.approvals,
             "model_route_required": self.model_route_required,
             "route_secret_required": self.route_secret_required,
@@ -211,6 +217,7 @@ class EngineProviderRegistry:
                     mcp=runtime_capabilities.mcp,
                     workspace=runtime_capabilities.workspace,
                     sandbox=runtime_capabilities.sandbox,
+                    trusted_worker_execution=runtime_capabilities.trusted_worker_execution,
                     approvals=runtime_capabilities.approvals,
                     reasoning=runtime_capabilities.reasoning,
                     reasoning_effort=runtime_capabilities.reasoning_effort,

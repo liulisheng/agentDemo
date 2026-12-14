@@ -94,7 +94,19 @@ def get_deployment_runtime_config(
     service: DeploymentRuntimeConfigManagement,
 ) -> dict[str, object]:
     deployment, config = service.get(identity, deployment_id)
-    return _deployment_runtime_config_response(deployment, config)
+    policy, tenant_default = service.get_effective_execution_isolation_policy(identity, config)
+    return {
+        **_deployment_runtime_config_response(deployment, config),
+        "effective_execution_isolation_policy": policy.to_mapping(),
+        "execution_isolation_policy_source": (
+            "DEPLOYMENT_OVERRIDE"
+            if config is not None and config.execution_isolation_policy is not None
+            else "TENANT_DEFAULT" if tenant_default is not None else "PLATFORM_DEFAULT"
+        ),
+        "tenant_execution_isolation_policy_version": (
+            tenant_default.policy_version if tenant_default is not None else None
+        ),
+    }
 
 
 @router.put("/deployments/{deployment_id}/runtime-config")
@@ -117,6 +129,7 @@ def save_deployment_runtime_config(
         workspace_profile_version=request.workspace_profile_version,
         sandbox_profile_id=request.sandbox_profile_id,
         sandbox_profile_version=request.sandbox_profile_version,
+        execution_isolation_policy=request.execution_isolation_policy,
         approval_policy=request.approval_policy,
         runtime_options=request.runtime_options,
     )

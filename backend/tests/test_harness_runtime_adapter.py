@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import pytest
 
 from agent_platform.adapters.runtime.harness import HarnessRuntimeAdapter
+from agent_platform.domain.common import DomainError
 from agent_platform.domain.deployment_runtime import RuntimeOptions
 from agent_platform.domain.model_routes import ModelRouteSnapshot, SecretRef
 from agent_platform.domain.observability import SkillFilePackageSnapshot, SkillFileSnapshotEntry
@@ -103,6 +104,30 @@ def test_harness_adapter_only_translates_lifecycle_and_keeps_engine_loop_opaque(
     assert "员工系统指令" not in repr(harness.last_request)
     assert "只读查询后再预览" not in repr(harness.last_request)
     assert harness.closed is True
+
+
+def test_sandbox_request_without_executor_fails_closed_before_local_engine_creation():
+    created: list[bool] = []
+    adapter = HarnessRuntimeAdapter(
+        lambda *_args: created.append(True),
+        engine_name="deepseek",
+    )
+    request = RuntimeRequest(
+        run_id="run-sandbox-required",
+        session_ref=None,
+        prompt="run only inside sandbox",
+        skill_instructions=(),
+        allowed_tools=(),
+        sandbox_ref="container-ref",
+        sandbox_provider_kind="DOCKER",
+        sandbox_instance_id="a" * 26,
+    )
+
+    with pytest.raises(DomainError) as error:
+        adapter.run(request)
+
+    assert error.value.code == "SANDBOX_RUNTIME_UNAVAILABLE"
+    assert created == []
 
 
 def test_harness_adapter_passes_pinned_model_config_without_secret_reference() -> None:

@@ -57,9 +57,18 @@ def mysql_catalog_database():
                 ("plt-local", "tenant-a", "tenant-a", "租户 A", "ACTIVE"),
             )
             cursor.execute(
+                "INSERT INTO tenants (platform_id, tenant_id, code, name, status) VALUES (%s, %s, %s, %s, %s)",
+                ("plt-local", "tenant-b", "tenant-b", "租户 B", "ACTIVE"),
+            )
+            cursor.execute(
                 "INSERT INTO users (platform_id, tenant_id, user_id, external_subject, username, display_name, status) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 ("plt-local", "tenant-a", "admin-local", "subject-admin-local", "admin-local", "本地管理员", "ACTIVE"),
+            )
+            cursor.execute(
+                "INSERT INTO users (platform_id, tenant_id, user_id, external_subject, username, display_name, status) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                ("plt-local", "tenant-b", "admin-other", "subject-admin-other", "admin-other", "租户 B 管理员", "ACTIVE"),
             )
             connection.commit()
         finally:
@@ -90,6 +99,16 @@ def test_mysql_catalog_repository_round_trips_versioned_resources_and_tenant_sco
         ToolVersion,
     )
     from agent_platform.domain.common import DomainError
+    from agent_platform.domain.deployment_runtime import (
+        DeploymentRuntimeConfig,
+        DeploymentRuntimeMode,
+    )
+    from agent_platform.domain.execution_isolation import (
+        ExecutionIsolationMode,
+        ExecutionIsolationPolicy,
+        SandboxProviderKind,
+        SandboxReuseScope,
+    )
     from agent_platform.domain.model_routes import (
         ModelCatalogItem,
         ModelCatalogSource,
@@ -144,6 +163,36 @@ def test_mysql_catalog_repository_round_trips_versioned_resources_and_tenant_sco
     loaded = repository.get_deployment(identity, deployment.deployment_id)
     assert loaded.employee_version == version
     assert repository.list_deployments(identity) == (deployment,)
+    isolation_policy = ExecutionIsolationPolicy(
+        mode=ExecutionIsolationMode.SANDBOX_REQUIRED,
+        reuse_scope=SandboxReuseScope.PER_CONVERSATION,
+        provider_kind=SandboxProviderKind.DOCKER,
+    )
+    config_revision = DeploymentRuntimeConfig(
+        platform_id=identity.platform_id,
+        tenant_id=identity.tenant_id,
+        deployment_id=deployment.deployment_id,
+        config_version=1,
+        config_mode=DeploymentRuntimeMode.OVERRIDE,
+        execution_profile_id=profile.profile_id,
+        execution_profile_version=profile.version,
+        execution_isolation_policy=isolation_policy,
+        created_by=identity.user_id,
+    )
+    saved_config = repository.save_deployment_runtime_config(
+        identity, deployment.deployment_id, None, config_revision
+    )
+    assert saved_config.execution_isolation_policy == isolation_policy
+    assert repository.get_deployment_runtime_config(
+        identity, deployment.deployment_id
+    ).execution_isolation_policy == isolation_policy
+    tenant_default = repository.set_tenant_execution_isolation_default(
+        identity, None, isolation_policy
+    )
+    assert tenant_default.policy_version == 1
+    assert repository.get_tenant_execution_isolation_default(identity) == tenant_default
+
+
     bindings = repository.list_capability_bindings(identity, employee.employee_id, 1)
     assert [(binding.slot, binding.module_id, binding.module_version) for binding in bindings] == [
         ("skill", skill.skill_id, 1), ("tool", tool.tool_id, 1)
@@ -474,3 +523,313 @@ def test_mysql_model_test_queue_claims_and_fences_terminal_result(mysql_catalog_
     assert expired.state is ModelTestState.UNKNOWN
     assert expired.error_category == "WORKER_LEASE_EXPIRED"
     assert expired.fencing_token == old_claim.fencing_token + 1
+
+
+def test_mysql_sandbox_instances_serialize_reuse_and_fence_stale_workers(mysql_catalog_database) -> None:
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from agent_platform.adapters.identity.fake import FakeIdentityProvider
+    from agent_platform.domain.common import DomainError, generate_database_id
+    from agent_platform.domain.execution_isolation import (
+        ExecutionIsolationPolicy,
+        SandboxProviderKind,
+        SandboxReuseScope,
+    )
+    from agent_platform.domain.identity import IdentityContext
+    from agent_platform.domain.sandbox import sha256_scope_key
+    from agent_platform.infrastructure.mysql_execution import MySqlExecutionRepository
+    from agent_platform.infrastructure.mysql_sandbox_repository import (
+        MySqlSandboxInstanceRepository,
+    )
+
+    database, config = mysql_catalog_database
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    repository = MySqlSandboxInstanceRepository(lambda: mysql.connect(**config, database=database))
+    profile_id = generate_database_id()
+    employee_id = generate_database_id()
+    deployment_id = generate_database_id()
+    session_id = generate_database_id()
+    session_b_id = generate_database_id()
+    run_a = generate_database_id()
+    run_b = generate_database_id()
+    policy = ExecutionIsolationPolicy(
+        reuse_scope=SandboxReuseScope.PER_CONVERSATION,
+        provider_kind=SandboxProviderKind.DOCKER,
+    )
+    owner_hash = sha256_scope_key(identity.tenant_id, identity.user_id)
+    scope_hash = sha256_scope_key(identity.tenant_id, "conversation", "conversation-a")
+    fingerprint = sha256_scope_key("docker", "conversation-v1")
+    run_snapshot = json.dumps(
+        {
+            "employee_id": employee_id,
+            "employee_version": 1,
+            "skill_version_ids": [],
+            "tool_version_ids": [],
+            "skill_version_refs": [],
+            "tool_version_refs": [],
+            "execution_profile_id": profile_id,
+            "execution_profile_version": 1,
+            "execution_isolation_policy": policy.to_mapping(),
+            "sandbox_scope_key_hash": scope_hash,
+            "sandbox_owner_user_hash": owner_hash,
+            "sandbox_policy_fingerprint": fingerprint,
+            "workspace_id": None,
+        }
+    )
+    connection = mysql.connect(**config, database=database)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO execution_profiles "
+            "(platform_id,tenant_id,profile_id,version,engine_name,model_alias,tool_policy_json,"
+            "approval_policy_json,context_policy_json,status) VALUES (%s,%s,%s,1,'fake',NULL,'[]','{}','{}','PUBLISHED')",
+            (identity.platform_id, identity.tenant_id, profile_id),
+        )
+        cursor.execute(
+            "INSERT INTO digital_employees "
+            "(platform_id,tenant_id,employee_id,owner_user_id,name,role_name,description,status) "
+            "VALUES (%s,%s,%s,%s,'测试员工','测试','沙箱仓储测试','ACTIVE')",
+            (identity.platform_id, identity.tenant_id, employee_id, identity.user_id),
+        )
+        cursor.execute(
+            "INSERT INTO digital_employee_versions "
+            "(platform_id,tenant_id,employee_id,version,system_prompt,execution_profile_id,"
+            "execution_profile_version,approval_policy_json,status) "
+            "VALUES (%s,%s,%s,1,'测试',%s,1,'{}','PUBLISHED')",
+            (identity.platform_id, identity.tenant_id, employee_id, profile_id),
+        )
+        cursor.execute(
+            "INSERT INTO deployments "
+            "(platform_id,tenant_id,deployment_id,employee_id,employee_version,status) "
+            "VALUES (%s,%s,%s,%s,1,'ACTIVE')",
+            (identity.platform_id, identity.tenant_id, deployment_id, employee_id),
+        )
+        cursor.execute(
+            "INSERT INTO sessions "
+            "(platform_id,tenant_id,session_id,user_id,engine_name,engine_session_id,status,deployment_id) "
+            "VALUES (%s,%s,%s,%s,'fake',%s,'ACTIVE',%s)",
+            (identity.platform_id, identity.tenant_id, session_id, identity.user_id, session_id, deployment_id),
+        )
+        cursor.execute(
+            "INSERT INTO sessions "
+            "(platform_id,tenant_id,session_id,user_id,engine_name,engine_session_id,status,deployment_id) "
+            "VALUES (%s,%s,%s,%s,'fake',%s,'ACTIVE',%s)",
+            (
+                identity.platform_id, identity.tenant_id, session_b_id,
+                identity.user_id, session_b_id, deployment_id,
+            ),
+        )
+        for run_id, run_session_id in ((run_a, session_id), (run_b, session_b_id)):
+            cursor.execute(
+                "INSERT INTO runs "
+                "(platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state,snapshot_json) "
+                "VALUES (%s,%s,%s,%s,%s,%s,'QUEUED',%s)",
+                (
+                    identity.platform_id,
+                    identity.tenant_id,
+                    run_id,
+                    run_session_id,
+                    run_id,
+                    "a" * 64,
+                    run_snapshot,
+                ),
+            )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+
+    now = datetime.now(UTC)
+    execution_repository = MySqlExecutionRepository(
+        lambda: mysql.connect(**config, database=database)
+    )
+    claim = execution_repository.claim_next_queued_run(
+        identity.platform_id, "worker-old", lease_seconds=300
+    )
+    assert claim is not None
+    first = repository.reserve(
+        identity,
+        owner_user_hash=owner_hash,
+        scope_type=SandboxReuseScope.PER_CONVERSATION,
+        scope_key_hash=scope_hash,
+        policy_fingerprint=fingerprint,
+        policy_version=policy.version,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=claim.run_id,
+        worker_id=claim.worker_id,
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=5,
+        now=now,
+    )
+    assert first is not None
+    other_identity = FakeIdentityProvider().resolve_identity("admin-other")
+    with pytest.raises(DomainError) as cross_tenant:
+        repository.mark_stopped(
+            other_identity,
+            first.sandbox_instance_id,
+            provider_ref="container:opaque",
+        )
+    assert cross_tenant.value.code == "RESOURCE_NOT_FOUND"
+    blocked_user_scope = repository.reserve(
+        identity,
+        owner_user_hash=owner_hash,
+        scope_type=SandboxReuseScope.PER_CONVERSATION,
+        scope_key_hash=sha256_scope_key(identity.tenant_id, "conversation", "conversation-b"),
+        policy_fingerprint=fingerprint,
+        policy_version=policy.version,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=run_b,
+        worker_id="worker-quota",
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=5,
+        now=now,
+    )
+    assert blocked_user_scope is None
+    blocked_tenant_slot = repository.reserve(
+        identity,
+        owner_user_hash=sha256_scope_key(identity.tenant_id, "user-b"),
+        scope_type=SandboxReuseScope.PER_CONVERSATION,
+        scope_key_hash=sha256_scope_key(identity.tenant_id, "conversation", "conversation-c"),
+        policy_fingerprint=fingerprint,
+        policy_version=policy.version,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=run_b,
+        worker_id="worker-tenant-quota",
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=1,
+        now=now,
+    )
+    assert blocked_tenant_slot is None
+    second_claim = execution_repository.claim_next_queued_run(
+        identity.platform_id, "worker-new", lease_seconds=300
+    )
+    assert second_claim is None
+    worker = IdentityContext(
+        identity.platform_id, identity.tenant_id, "worker-old", frozenset(), auth_source="worker"
+    )
+    assert execution_repository.defer_claimed_run(
+        worker, claim.run_id, claim.worker_id, claim.fencing_token,
+        "SANDBOX_SCOPE_OR_QUOTA_BUSY",
+    )
+    deferred_run = execution_repository.get_run(identity, claim.run_id)
+    assert deferred_run.status.value == "queued"
+    assert deferred_run.error_category == "SANDBOX_SCOPE_OR_QUOTA_BUSY"
+    assert execution_repository.claim_next_queued_run(
+        identity.platform_id, "worker-new", lease_seconds=300
+    ) is None
+    running = repository.mark_running(
+        identity,
+        first.sandbox_instance_id,
+        run_id=claim.run_id,
+        worker_id=claim.worker_id,
+        fencing_token=first.fencing_token,
+        provider_ref="container:opaque",
+        now=now + timedelta(seconds=1),
+    )
+    released = repository.release(
+        identity,
+        first.sandbox_instance_id,
+        run_id=claim.run_id,
+        worker_id=claim.worker_id,
+        fencing_token=running.fencing_token,
+        idle_expires_at=now + timedelta(minutes=10),
+        now=now + timedelta(seconds=2),
+    )
+    assert released.status == "IDLE"
+    next_claim = execution_repository.claim_next_queued_run(
+        identity.platform_id, "worker-new", lease_seconds=300
+    )
+    assert next_claim is not None
+    reused = repository.reserve(
+        identity,
+        owner_user_hash=owner_hash,
+        scope_type=SandboxReuseScope.PER_CONVERSATION,
+        scope_key_hash=scope_hash,
+        policy_fingerprint=fingerprint,
+        policy_version=policy.version,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=next_claim.run_id,
+        worker_id=next_claim.worker_id,
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=5,
+        now=now + timedelta(seconds=3),
+    )
+    assert reused is not None
+    assert reused.sandbox_instance_id == first.sandbox_instance_id
+    assert reused.fencing_token == first.fencing_token + 1
+    worker = IdentityContext(
+        identity.platform_id, identity.tenant_id, "worker-old", frozenset(), auth_source="worker"
+    )
+    with pytest.raises(DomainError) as error:
+        repository.release(
+            worker,
+            first.sandbox_instance_id,
+            run_id=run_a,
+            worker_id="worker-old",
+            fencing_token=running.fencing_token,
+            idle_expires_at=None,
+            now=now + timedelta(seconds=4),
+        )
+    assert error.value.code == "SANDBOX_STALE_FENCE"
+    expired = repository.reclaim_expired_leases(now + timedelta(minutes=6))
+    assert len(expired) == 1
+    assert expired[0].sandbox_instance_id == first.sandbox_instance_id
+    assert expired[0].status == "STOPPING"
+    assert expired[0].fencing_token == reused.fencing_token + 1
+    stopped = repository.mark_stopped(
+        identity,
+        first.sandbox_instance_id,
+        provider_ref="container:opaque",
+    )
+    assert stopped.status == "STOPPED"
+
+def test_v017_execution_isolation_schema_has_tenant_keys_and_chinese_comments(mysql_catalog_database) -> None:
+    """使用 information_schema 锁定本 change 新增对象的租户边界与中文元数据。"""
+    database, config = mysql_catalog_database
+    connection = mysql.connect(**config, database=database)
+    cursor = connection.cursor()
+    try:
+        expected_tables = {
+            "tenant_execution_isolation_defaults": "租户作用域的默认执行隔离策略",
+            "sandbox_instances": "平台管理的租户沙箱实例及复用租约",
+        }
+        for table, expected_comment in expected_tables.items():
+            cursor.execute(
+                "SELECT table_comment FROM information_schema.TABLES "
+                "WHERE table_schema = DATABASE() AND table_name = %s",
+                (table,),
+            )
+            row = cursor.fetchone()
+            assert row is not None and expected_comment in row[0]
+            cursor.execute(
+                "SELECT column_name, column_comment FROM information_schema.COLUMNS "
+                "WHERE table_schema = DATABASE() AND table_name = %s",
+                (table,),
+            )
+            columns = cursor.fetchall()
+            assert columns and all(comment and any("\u3400" <= char <= "\u9fff" for char in comment) for _, comment in columns)
+            assert any(name == "tenant_id" for name, _ in columns)
+
+        cursor.execute(
+            "SELECT column_comment FROM information_schema.COLUMNS "
+            "WHERE table_schema = DATABASE() AND table_name = 'deployment_runtime_config_versions' "
+            "AND column_name = 'execution_isolation_policy_json'"
+        )
+        row = cursor.fetchone()
+        assert row is not None and row[0] and any("\u3400" <= char <= "\u9fff" for char in row[0])
+    finally:
+        cursor.close()
+        connection.close()

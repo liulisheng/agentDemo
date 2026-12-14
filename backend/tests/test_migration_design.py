@@ -114,3 +114,26 @@ def test_v010_runtime_strategy_defaults_has_chinese_comments_and_reversal() -> N
     assert "ck_runtime_strategy_scope" in text
     assert "INSERT INTO schema_version (version) VALUES (10)" in text
     assert "DROP TABLE IF EXISTS runtime_strategy_bindings" in rollback
+
+
+def test_v017_execution_isolation_schema_has_chinese_comments_and_reversal() -> None:
+    root = Path(__file__).parents[2]
+    up = root / "docs/migrations/V017__execution_isolation_policies.sql"
+    down = root / "docs/migrations/V017__execution_isolation_policies.down.sql"
+    text = up.read_text(encoding="utf-8")
+    rollback = down.read_text(encoding="utf-8")
+
+    assert "ADD COLUMN execution_isolation_policy_json JSON NULL" in text
+    assert "CREATE TABLE tenant_execution_isolation_defaults" in text
+    assert "CREATE TABLE sandbox_instances" in text
+    assert "scope_key_hash CHAR(64) NOT NULL COMMENT" in text
+    assert "policy_fingerprint CHAR(64) NOT NULL COMMENT" in text
+    assert "fencing_token BIGINT UNSIGNED NOT NULL" in text
+    assert "uk_sandbox_instance_scope_policy" in text
+    assert "idx_sandbox_instance_reclaim" in text
+    assert "COMMENT='租户作用域的默认执行隔离策略'" in text
+    assert "COMMENT='平台管理的租户沙箱实例及复用租约'" in text
+    assert "INSERT INTO schema_version (version) VALUES (17)" in text
+    assert "DROP TABLE IF EXISTS sandbox_instances" in rollback
+    assert "DROP TABLE IF EXISTS tenant_execution_isolation_defaults" in rollback
+    assert "DROP COLUMN execution_isolation_policy_json" in rollback

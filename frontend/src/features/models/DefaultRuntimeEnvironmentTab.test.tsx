@@ -11,6 +11,23 @@ let versions: Record<string, unknown>[] = []
 let latestProfiles: Record<string, unknown>[] = []
 let failEffectiveRouteOnce = false
 let emptyRuntimeCatalogs = false
+let tenantIsolationVersion = 1
+let rejectTenantIsolationSaveAsStale = false
+let tenantIsolationPolicy = {
+  version: 1,
+  mode: 'SANDBOX_REQUIRED',
+  reuse_scope: 'PER_CONVERSATION',
+  provider_kind: 'AUTO',
+  runtime_class: 'default',
+  trusted_capabilities: [],
+  max_active_sandboxes_per_user: 1,
+  max_active_sandboxes_per_tenant: 10,
+  idle_ttl_seconds: 900,
+  cpu_limit_millis: 1000,
+  memory_limit_mb: 512,
+  max_execution_seconds: 300,
+  network_policy: 'default-deny',
+}
 const profileV1 = {
   id: 'profile-a', tenant_id: 'tenant-a', version: 1, engine_name: 'codex_cli',
   engine_available: true, engine_execution_mode: 'SIMULATION', model_alias: null,
@@ -35,6 +52,23 @@ beforeEach(() => {
   latestProfiles = [profileV1]
   failEffectiveRouteOnce = false
   emptyRuntimeCatalogs = false
+  tenantIsolationVersion = 1
+  rejectTenantIsolationSaveAsStale = false
+  tenantIsolationPolicy = {
+    version: 1,
+    mode: 'SANDBOX_REQUIRED',
+    reuse_scope: 'PER_CONVERSATION',
+    provider_kind: 'AUTO',
+    runtime_class: 'default',
+    trusted_capabilities: [],
+    max_active_sandboxes_per_user: 1,
+    max_active_sandboxes_per_tenant: 10,
+    idle_ttl_seconds: 900,
+    cpu_limit_millis: 1000,
+    memory_limit_mb: 512,
+    max_execution_seconds: 300,
+    network_policy: 'default-deny',
+  }
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
@@ -43,6 +77,14 @@ beforeEach(() => {
       return { ok: true, status: 200, json: async () => ({ items: [
         { engine_name: 'codex_cli', display_name: 'Codex CLI', supported_model_protocols: ['openai-responses'], capabilities: {}, execution_mode: 'SIMULATION' },
         { engine_name: 'deepseek_harness', display_name: 'DeepSeek Harness', supported_model_protocols: ['openai-chat-completions'], capabilities: {}, execution_mode: 'SIMULATION' },
+      ] }) }
+    }
+    if (method === 'GET' && url === '/api/v1/execution-isolation-policy/tenant') {
+      return { ok: true, status: 200, json: async () => ({ policy_version: tenantIsolationVersion, policy: tenantIsolationPolicy }) }
+    }
+    if (method === 'GET' && url === '/api/v1/sandbox-providers') {
+      return { ok: true, status: 200, json: async () => ({ items: [
+        { provider_kind: 'DOCKER', runtime_class: 'runc', status: 'unavailable', reason: 'Docker runc 本机链路已验证；当前部署 Runtime attestation 未启用', capabilities: { persistent_workspace_mount: true, network_policy: true, resource_limits: true, supports_reuse: true, runtime_execution: false, supported_network_policies: ['default-deny'] } },
       ] }) }
     }
     if (method === 'GET' && url === '/api/v1/execution-profiles') {
@@ -113,6 +155,15 @@ beforeEach(() => {
       latestProfiles = [versions[1]]
       return { ok: true, status: 200, json: async () => versions[1] }
     }
+    if (method === 'PUT' && url === '/api/v1/execution-isolation-policy/tenant') {
+      if (rejectTenantIsolationSaveAsStale) {
+        return { ok: false, status: 409, json: async () => ({ code: 'EXECUTION_ISOLATION_REVISION_CONFLICT', message: '租户执行隔离默认已被其他管理员更新' }) }
+      }
+      const body = JSON.parse(String(init?.body))
+      tenantIsolationVersion += 1
+      tenantIsolationPolicy = { ...body.policy, version: body.policy.version ?? 1 }
+      return { ok: true, status: 200, json: async () => ({ policy_version: tenantIsolationVersion, policy: tenantIsolationPolicy }) }
+    }
     if (method === 'PUT') {
       return { ok: true, status: 200, json: async () => ({ binding: {} }) }
     }
@@ -175,6 +226,49 @@ test('members can edit personal defaults but cannot edit tenant defaults', async
   expect(screen.getByText(/租户默认只读：/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '保存租户默认' })).not.toBeInTheDocument()
 })
+
+test('tenant admin edits and saves the tenant execution isolation default', async () => {
+  const user = userEvent.setup()
+  renderTab()
+  await screen.findByText('默认运行环境', { exact: false })
+  const scope = screen.getByRole('combobox', { name: '默认作用域' })
+  await user.click(scope)
+  await user.click(await screen.findByRole('option', { name: '租户默认（成员回退值）' }))
+
+  expect(await screen.findByText('租户执行隔离默认')).toBeInTheDocument()
+  await user.click(screen.getByRole('radio', { name: '受信 Worker（无沙箱）' }))
+  expect(screen.getByText(/无沙箱只允许固定受信只读能力/)).toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: '工作流运行状态查询' })).toBeChecked()
+  await user.click(screen.getByRole('button', { name: '保存租户隔离默认' }))
+
+  await waitFor(() => {
+    const call = vi.mocked(fetch).mock.calls.find(
+      ([input, init]) => String(input) === '/api/v1/execution-isolation-policy/tenant' && init?.method === 'PUT',
+    )
+    expect(call).toBeDefined()
+    const body = JSON.parse(String(call?.[1]?.body))
+    expect(body.expected_policy_version).toBe(1)
+    expect(body.policy.mode).toBe('TRUSTED_WORKER')
+    expect(body.policy.trusted_capabilities).toEqual(['workflow.status.read'])
+  })
+  expect(await screen.findByText('租户执行隔离默认已保存；新 Run 会固定此策略修订。')).toBeInTheDocument()
+}, 15000)
+
+test('shows a retryable conflict when another admin changed the tenant policy', async () => {
+  rejectTenantIsolationSaveAsStale = true
+  const user = userEvent.setup()
+  renderTab()
+  await screen.findByText('默认运行环境', { exact: false })
+  const scope = screen.getByRole('combobox', { name: '默认作用域' })
+  await user.click(scope)
+  await user.click(await screen.findByRole('option', { name: '租户默认（成员回退值）' }))
+  expect(await screen.findByText('租户执行隔离默认')).toBeInTheDocument()
+  expect(screen.getByText('DOCKER · runc')).toBeInTheDocument()
+  expect(screen.getAllByText('未接入/待验证').length).toBeGreaterThan(0)
+
+  await user.click(screen.getByRole('button', { name: '保存租户隔离默认' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('租户执行隔离默认已被其他管理员更新')
+}, 15000)
 
 test('saves the prototype answer strategy as a scoped default', async () => {
   const user = userEvent.setup()

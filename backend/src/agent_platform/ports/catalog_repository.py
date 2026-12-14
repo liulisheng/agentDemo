@@ -17,6 +17,10 @@ from agent_platform.domain.catalog import (
 )
 from agent_platform.domain.conversations import CapabilityBinding
 from agent_platform.domain.deployment_runtime import DeploymentRuntimeConfig, RuntimeOptions
+from agent_platform.domain.execution_isolation import (
+    ExecutionIsolationPolicy,
+    TenantExecutionIsolationDefault,
+)
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import (
     ModelCatalogItem,
@@ -160,6 +164,17 @@ class CatalogRepository(Protocol):
         scope_id: str,
         runtime_options: RuntimeOptions | None,
     ) -> RuntimeStrategyDefaultBinding | None: ...
+
+    def get_tenant_execution_isolation_default(
+        self, identity: IdentityContext
+    ) -> TenantExecutionIsolationDefault | None: ...
+
+    def set_tenant_execution_isolation_default(
+        self,
+        identity: IdentityContext,
+        expected_policy_version: int | None,
+        policy: ExecutionIsolationPolicy,
+    ) -> TenantExecutionIsolationDefault: ...
 
     def save_model_route(self, identity: IdentityContext, value: ModelRoute) -> None: ...
 

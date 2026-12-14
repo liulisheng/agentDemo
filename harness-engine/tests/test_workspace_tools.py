@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+
 from harness_engine.mcp_server import McpToolServer
 from harness_engine.tools import ToolExecutionError, ToolRegistry, build_tool_registry
 from harness_engine.workspace_tools import (
@@ -14,6 +15,7 @@ from harness_engine.workspace_tools import (
     workspace_create_tool_definition,
     workspace_delete_tool_definition,
     workspace_edit_tool_definition,
+    workspace_list_tool_definition,
     workspace_read_tool_definition,
     workspace_restore_tool_definition,
 )
@@ -142,9 +144,11 @@ def test_workspace_delete_is_scoped_and_restorable_for_seven_days(tmp_path: Path
 
 
 def test_workspace_tools_are_discovered_only_when_named_in_the_mcp_allowlist() -> None:
-    registry = build_tool_registry(("workspace_read", "workspace_create"))
-    assert [tool.name for tool in registry.list_tools()] == ["workspace_create", "workspace_read"]
-    assert registry.allowlist == ("workspace_create", "workspace_read")
+    registry = build_tool_registry(("workspace_read", "workspace_create", "workspace_list"))
+    assert [tool.name for tool in registry.list_tools()] == [
+        "workspace_create", "workspace_list", "workspace_read"
+    ]
+    assert registry.allowlist == ("workspace_create", "workspace_list", "workspace_read")
 
 
 def test_official_mcp_server_surface_lists_only_workspace_allowlist(tmp_path: Path, monkeypatch) -> None:
@@ -173,3 +177,104 @@ def test_workspace_tools_reject_stale_or_expired_fencing_tokens(tmp_path: Path, 
     with pytest.raises(ToolExecutionError) as expired:
         registry.invoke("workspace_create", {"path": "expired.txt", "content": "old"})
     assert "token 已过期" in str(expired.value.__cause__)
+
+
+def test_per_user_workspace_tools_scope_each_conversation_by_id_and_policy(tmp_path: Path, monkeypatch) -> None:
+    workspace_a = "a" * 26
+    workspace_b = "b" * 26
+    workspace_other_user = "c" * 26
+    roots = {workspace_id: tmp_path / workspace_id for workspace_id in (workspace_a, workspace_b)}
+    accesses = []
+    for workspace_id, root in roots.items():
+        root.mkdir()
+        lease_file = tmp_path / ".leases" / f"{workspace_id}.json"
+        lease_file.parent.mkdir(exist_ok=True)
+        lease_file.write_text(json.dumps({
+            "workspace_id": workspace_id,
+            "fencing_token": 7,
+            "active": True,
+            "expires_at": time.time() + 120,
+        }))
+        accesses.append({
+            "workspace_id": workspace_id,
+            "conversation_title": "对话甲" if workspace_id == workspace_a else "对话乙",
+            "root": f"/workspace/{workspace_id}",
+            "lease_file": f"/workspace/.leases/{workspace_id}.json",
+            "trash_root": f"/workspace/.deleted/{workspace_id}",
+            "operations": (
+                ["read", "create", "edit", "delete"]
+                if workspace_id == workspace_a
+                else ["read", "create", "delete"]
+            ),
+            "allowed_extensions": [".md"],
+            "max_file_bytes": 100,
+            "max_files": 2,
+            "max_total_bytes": 150,
+            "fencing_token": 7,
+            "lease_expires_at": time.time() + 120,
+        })
+    monkeypatch.setenv("AGENT_PLATFORM_WORKSPACE_ID", workspace_a)
+    # `_authorized_workspace_map` 只接受容器固定布局，运行时用 /workspace；测试通过 Path 映射替换。
+    from harness_engine import workspace_tools
+
+    original_map = workspace_tools._authorized_workspace_map
+
+    def mapped_accesses():
+        values = original_map()
+        for workspace_id, access in values.items():
+            access["root"] = str(roots[workspace_id])
+            access["lease_file"] = str(tmp_path / ".leases" / f"{workspace_id}.json")
+            access["trash_root"] = str(tmp_path / ".deleted" / workspace_id)
+        return values
+
+    monkeypatch.setattr(workspace_tools, "_authorized_workspace_map", mapped_accesses)
+    monkeypatch.setenv("AGENT_PLATFORM_WORKSPACE_ACCESS_JSON", json.dumps([
+        {**access, "root": f"/workspace/{access['workspace_id']}",
+         "lease_file": f"/workspace/.leases/{access['workspace_id']}.json",
+         "trash_root": f"/workspace/.deleted/{access['workspace_id']}"}
+        for access in accesses
+    ]))
+    registry = ToolRegistry((
+        "workspace_list", "workspace_read", "workspace_create", "workspace_edit"
+    ))
+    for definition in (
+        workspace_list_tool_definition(),
+        workspace_read_tool_definition(),
+        workspace_create_tool_definition(),
+        workspace_edit_tool_definition(),
+    ):
+        registry.register(definition)
+
+    listed = registry.invoke("workspace_list", {})["workspaces"]
+    assert {item["workspace_id"] for item in listed} == {workspace_a, workspace_b}
+    assert all("delete" not in item["operations"] for item in listed)
+    registry.invoke("workspace_create", {"path": f"{workspace_a}/notes.md", "content": "own"})
+    assert registry.invoke("workspace_create", {
+        "path": f"{workspace_b}/notes.md", "content": "shared conversation"
+    })["workspace_id"] == workspace_b
+    registry.invoke("workspace_create", {"path": f"{workspace_b}/second.md", "content": "second"})
+    assert (roots[workspace_b] / "notes.md").read_text() == "shared conversation"
+    assert registry.invoke("workspace_read", {"path": f"{workspace_b}/notes.md"})["content"] == "shared conversation"
+    assert registry.invoke("workspace_edit", {
+        "path": f"{workspace_a}/notes.md", "old_text": "own", "new_text": "updated"
+    })["status"] == "EDITED"
+    assert (roots[workspace_a] / "notes.md").read_text() == "updated"
+    with pytest.raises(ToolExecutionError) as per_workspace_denied:
+        registry.invoke("workspace_edit", {
+            "path": f"{workspace_b}/notes.md", "old_text": "shared", "new_text": "changed"
+        })
+    assert per_workspace_denied.value.code == "WORKSPACE_ACCESS_DENIED"
+
+    with pytest.raises(ToolExecutionError) as unauthorized:
+        registry.invoke("workspace_read", {"path": f"{workspace_other_user}/private.md"})
+    assert unauthorized.value.code == "WORKSPACE_ACCESS_DENIED"
+    with pytest.raises(ToolExecutionError) as quota:
+        registry.invoke("workspace_create", {"path": f"{workspace_b}/too-many.md", "content": "x"})
+    assert quota.value.code == "WORKSPACE_QUOTA_EXCEEDED"
+
+    lease = json.loads((tmp_path / ".leases" / f"{workspace_b}.json").read_text())
+    lease["fencing_token"] = 8
+    (tmp_path / ".leases" / f"{workspace_b}.json").write_text(json.dumps(lease))
+    with pytest.raises(ToolExecutionError) as stale:
+        registry.invoke("workspace_create", {"path": f"{workspace_b}/stale.md", "content": "x"})
+    assert stale.value.code == "WORKSPACE_ACCESS_DENIED"

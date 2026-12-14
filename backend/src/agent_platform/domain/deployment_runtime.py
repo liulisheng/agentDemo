@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from agent_platform.domain.execution_isolation import ExecutionIsolationPolicy
+
 
 class DeploymentRuntimeMode(StrEnum):
     """Deployment 配置继承全局默认或固定员工专属覆盖。"""
@@ -182,6 +184,7 @@ class DeploymentRuntimeConfig:
     workspace_profile_version: int | None = None
     sandbox_profile_id: str | None = None
     sandbox_profile_version: int | None = None
+    execution_isolation_policy: ExecutionIsolationPolicy | None = None
     approval_policy: Mapping[str, object] = field(default_factory=dict)
     runtime_options: Mapping[str, object] = field(default_factory=dict)
     created_by: str | None = None
@@ -219,6 +222,10 @@ class DeploymentRuntimeConfig:
             raise TypeError("approval_policy must be a mapping")
         if not isinstance(self.runtime_options, Mapping):
             raise TypeError("runtime_options must be a mapping")
+        if self.execution_isolation_policy is not None and not isinstance(
+            self.execution_isolation_policy, ExecutionIsolationPolicy
+        ):
+            raise TypeError("execution_isolation_policy must be an ExecutionIsolationPolicy")
         RuntimeOptions.from_mapping(self.runtime_options)
         if self.model_route_snapshot is not None and not isinstance(
             self.model_route_snapshot, Mapping

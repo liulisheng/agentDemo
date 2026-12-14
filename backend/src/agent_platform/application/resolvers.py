@@ -24,6 +24,11 @@ from agent_platform.domain.catalog import (
 )
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.deployment_runtime import RuntimeOptions
+from agent_platform.domain.execution_isolation import (
+    ExecutionIsolationMode,
+    ExecutionIsolationPolicy,
+    RunExecutionCapabilities,
+)
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.mcp import McpProfileStatus, McpRiskLevel, McpServerProfile
 from agent_platform.domain.model_routes import ModelRouteSnapshot
@@ -53,6 +58,10 @@ _CURRENT_MODEL_ALIAS = object()
 _CURRENT_RUNTIME_PROFILE = object()
 _CURRENT_WORKSPACE_PROFILE = object()
 _CURRENT_RUNTIME_OPTIONS = object()
+_CURRENT_EXECUTION_ISOLATION_POLICY = object()
+_CURRENT_SANDBOX_SCOPE_HASH = object()
+_CURRENT_SANDBOX_OWNER_HASH = object()
+_CURRENT_SANDBOX_POLICY_FINGERPRINT = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -444,6 +453,10 @@ class AgentResolver:
         runtime_profile_source: str | None = None,
         runtime_model_route_source: str | None = None,
         runtime_options: RuntimeOptions | object = _CURRENT_RUNTIME_OPTIONS,
+        runtime_execution_isolation_policy: ExecutionIsolationPolicy | object = _CURRENT_EXECUTION_ISOLATION_POLICY,
+        sandbox_scope_key_hash: str | object = _CURRENT_SANDBOX_SCOPE_HASH,
+        sandbox_owner_user_hash: str | object = _CURRENT_SANDBOX_OWNER_HASH,
+        sandbox_policy_fingerprint: str | object = _CURRENT_SANDBOX_POLICY_FINGERPRINT,
         runtime_workspace_profile_id: str | None | object = _CURRENT_WORKSPACE_PROFILE,
         runtime_workspace_profile_version: int | None = None,
         conversation_id: str | None = None,
@@ -507,6 +520,27 @@ class AgentResolver:
                     runtime_options = RuntimeOptions.from_mapping(
                         deployment_config.runtime_options
                     ).resolve()
+                if runtime_execution_isolation_policy is _CURRENT_EXECUTION_ISOLATION_POLICY:
+                    tenant_default = self.catalog.repository.get_tenant_execution_isolation_default(
+                        identity
+                    )
+                    runtime_execution_isolation_policy = ExecutionIsolationPolicy.resolve(
+                        tenant_default.policy if tenant_default is not None else None,
+                        deployment_config.execution_isolation_policy,
+                    )
+        if runtime_execution_isolation_policy is _CURRENT_EXECUTION_ISOLATION_POLICY:
+            tenant_default = self.catalog.repository.get_tenant_execution_isolation_default(
+                identity
+            )
+            runtime_execution_isolation_policy = ExecutionIsolationPolicy.resolve(
+                tenant_default.policy if tenant_default is not None else None,
+                None,
+            )
+        if not isinstance(runtime_execution_isolation_policy, ExecutionIsolationPolicy):
+            raise DomainError(
+                "DEPENDENCY_VALIDATION_ERROR",
+                "Run 缺少有效的执行隔离策略",
+            )
         if runtime_options is _CURRENT_RUNTIME_OPTIONS:
             runtime_options = RuntimeOptions.defaults()
         elif not isinstance(runtime_options, RuntimeOptions):
@@ -993,6 +1027,39 @@ class AgentResolver:
                     model_route_snapshot,
                     authorization_identity=model_authorization_identity,
                 )
+        if runtime_execution_isolation_policy.mode is ExecutionIsolationMode.TRUSTED_WORKER:
+            if self.engine_providers is None:
+                raise DomainError(
+                    "EXECUTION_ISOLATION_REQUIRED",
+                    "Runtime 未声明受信 Worker 执行能力",
+                )
+            runtime_provider = self.engine_providers.resolve(profile.engine_name)
+            if not runtime_provider.capabilities.trusted_worker_execution:
+                raise DomainError(
+                    "EXECUTION_ISOLATION_REQUIRED",
+                    "当前 Runtime 不支持 Worker 无沙箱执行",
+                    {"engine_name": profile.engine_name},
+                )
+            try:
+                runtime_execution_isolation_policy.validate_run_capabilities(
+                    RunExecutionCapabilities(
+                        capability_ids=tuple(item.name for item in tool_definitions),
+                        has_workspace=workspace_profile is not None,
+                        has_mcp=bool(mcp_servers),
+                        executes_code=any(
+                            any(marker in item.name.lower() for marker in ("shell", "terminal", "python", "code"))
+                            for item in tool_definitions
+                        ),
+                        has_non_read_only_tools=any(
+                            item.risk_level != "READ" for item in tool_definitions
+                        ),
+                    )
+                )
+            except ValueError as error:
+                raise DomainError(
+                    "EXECUTION_ISOLATION_REQUIRED",
+                    f"当前 Runtime 能力不能在 Worker 无沙箱运行：{error}",
+                ) from error
         snapshot = RunSnapshot(
             employee_id=version.employee_id,
             employee_version=version.version,
@@ -1010,6 +1077,17 @@ class AgentResolver:
             runtime_profile_source=runtime_profile_source,
             runtime_model_route_source=runtime_model_route_source,
             runtime_options=runtime_options,
+            execution_isolation_policy=runtime_execution_isolation_policy,
+            sandbox_scope_key_hash=(
+                "" if sandbox_scope_key_hash is _CURRENT_SANDBOX_SCOPE_HASH else str(sandbox_scope_key_hash)
+            ),
+            sandbox_owner_user_hash=(
+                "" if sandbox_owner_user_hash is _CURRENT_SANDBOX_OWNER_HASH else str(sandbox_owner_user_hash)
+            ),
+            sandbox_policy_fingerprint=(
+                "" if sandbox_policy_fingerprint is _CURRENT_SANDBOX_POLICY_FINGERPRINT
+                else str(sandbox_policy_fingerprint)
+            ),
             reasoning_policy=reasoning_policy or ReasoningPolicy.default(),
             reasoning_prompt_private=reasoning_prompt_private,
             hub_resource_refs=tuple(unique_refs.values()),
@@ -1078,6 +1156,10 @@ class AgentResolver:
             runtime_profile_source=snapshot.runtime_profile_source,
             runtime_model_route_source=snapshot.runtime_model_route_source,
             runtime_options=snapshot.runtime_options,
+            runtime_execution_isolation_policy=snapshot.execution_isolation_policy,
+            sandbox_scope_key_hash=snapshot.sandbox_scope_key_hash,
+            sandbox_owner_user_hash=snapshot.sandbox_owner_user_hash,
+            sandbox_policy_fingerprint=snapshot.sandbox_policy_fingerprint,
             model_route_snapshot_override=snapshot.model_route_snapshot,
             model_authorization_identity=authorization_identity,
             reasoning_policy=snapshot.reasoning_policy,

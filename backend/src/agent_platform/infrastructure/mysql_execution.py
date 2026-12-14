@@ -13,6 +13,7 @@ from agent_platform.domain.context import ContextSnapshot, ContextSource, Contex
 from agent_platform.domain.conversations import Message, MessageSource
 from agent_platform.domain.deployment_runtime import RuntimeOptions
 from agent_platform.domain.execution import RuntimeReference, RuntimeStatus, UsageRecord
+from agent_platform.domain.execution_isolation import ExecutionIsolationPolicy
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import ModelRouteSnapshot
 from agent_platform.domain.observability import (
@@ -72,6 +73,10 @@ def _snapshot_data(snapshot: RunSnapshot) -> dict[str, object]:
         "runtime_profile_source": snapshot.runtime_profile_source,
         "runtime_model_route_source": snapshot.runtime_model_route_source,
         "runtime_options": snapshot.runtime_options.to_mapping(include_none=True),
+        "execution_isolation_policy": snapshot.execution_isolation_policy.to_mapping(),
+        "sandbox_scope_key_hash": snapshot.sandbox_scope_key_hash,
+        "sandbox_owner_user_hash": snapshot.sandbox_owner_user_hash,
+        "sandbox_policy_fingerprint": snapshot.sandbox_policy_fingerprint,
         "reasoning_policy": {
             "enabled": snapshot.reasoning_policy.enabled,
             "retention_days": snapshot.reasoning_policy.retention_days,
@@ -1166,7 +1171,46 @@ class MySqlExecutionRepository:
                 "LEFT JOIN session_runtime_leases l ON l.platform_id=r.platform_id "
                 "AND l.tenant_id=r.tenant_id AND l.session_id=r.session_id "
                 "WHERE r.platform_id=%s AND r.state='QUEUED' AND s.status='ACTIVE' "
-                "AND l.session_id IS NULL" + engine_clause + " ORDER BY r.created_at, r.run_id "
+                "AND l.session_id IS NULL" + engine_clause +
+                " AND (JSON_EXTRACT(r.snapshot_json,'$.workspace_id') IS NULL "
+                "OR NOT EXISTS (SELECT 1 FROM conversation_workspaces cw WHERE cw.platform_id=r.platform_id "
+                "AND cw.tenant_id=r.tenant_id "
+                "AND cw.workspace_id=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.workspace_id')) "
+                "AND cw.status='LEASED' AND cw.lease_expires_at>CURRENT_TIMESTAMP(6))) "
+                " AND (JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode') IS NULL "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode'))<>'SANDBOX_REQUIRED' "
+                "OR JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash') IS NULL "
+                "OR NOT EXISTS (SELECT 1 FROM sandbox_instances si WHERE si.platform_id=r.platform_id "
+                "AND si.tenant_id=r.tenant_id "
+                "AND si.scope_key_hash=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash')) "
+                "AND si.policy_fingerprint=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_policy_fingerprint')) "
+                "AND si.status IN ('PROVISIONING','RUNNING','STOPPING','UNKNOWN'))) "
+                "AND (JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode') IS NULL "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode'))<>'SANDBOX_REQUIRED' "
+                "OR JSON_EXTRACT(r.snapshot_json,'$.sandbox_owner_user_hash') IS NULL "
+                "OR EXISTS (SELECT 1 FROM sandbox_instances same_scope WHERE same_scope.platform_id=r.platform_id "
+                "AND same_scope.tenant_id=r.tenant_id "
+                "AND same_scope.scope_key_hash=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash')) "
+                "AND same_scope.policy_fingerprint=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_policy_fingerprint')) "
+                "AND same_scope.status='IDLE' AND same_scope.idle_expires_at>CURRENT_TIMESTAMP(6)) "
+                "OR (SELECT COUNT(*) FROM sandbox_instances user_slots WHERE user_slots.platform_id=r.platform_id "
+                "AND user_slots.tenant_id=r.tenant_id "
+                "AND user_slots.owner_user_hash=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_owner_user_hash')) "
+                "AND user_slots.status IN ('PROVISIONING','RUNNING','IDLE','STOPPING','UNKNOWN')) "
+                "< CAST(JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.max_active_sandboxes_per_user')) AS UNSIGNED)) "
+                "AND (JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode') IS NULL "
+                "OR JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode'))<>'SANDBOX_REQUIRED' "
+                "OR JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash') IS NULL "
+                "OR EXISTS (SELECT 1 FROM sandbox_instances same_tenant_scope WHERE same_tenant_scope.platform_id=r.platform_id "
+                "AND same_tenant_scope.tenant_id=r.tenant_id "
+                "AND same_tenant_scope.scope_key_hash=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash')) "
+                "AND same_tenant_scope.policy_fingerprint=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_policy_fingerprint')) "
+                "AND same_tenant_scope.status='IDLE' AND same_tenant_scope.idle_expires_at>CURRENT_TIMESTAMP(6)) "
+                "OR (SELECT COUNT(*) FROM sandbox_instances tenant_slots WHERE tenant_slots.platform_id=r.platform_id "
+                "AND tenant_slots.tenant_id=r.tenant_id "
+                "AND tenant_slots.status IN ('PROVISIONING','RUNNING','IDLE','STOPPING','UNKNOWN')) "
+                "< CAST(JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.max_active_sandboxes_per_tenant')) AS UNSIGNED)) "
+                " ORDER BY r.created_at, r.run_id "
                 "LIMIT 1 FOR UPDATE SKIP LOCKED",
                 (platform_id, *engine_parameters),
             )
@@ -1254,6 +1298,73 @@ class MySqlExecutionRepository:
             if cursor.rowcount != 1:
                 return False
             self._touch_conversations_for_run(cursor, identity, run_id)
+            return True
+
+    def defer_claimed_run(
+        self,
+        identity: IdentityContext,
+        run_id: str,
+        worker_id: str,
+        fencing_token: int,
+        reason: str,
+    ) -> bool:
+        """资源配额或 workspace scope 暂忙时释放尚未出站的 claim 并重新排队。"""
+        allowed_reasons = {
+            "SANDBOX_SCOPE_OR_QUOTA_BUSY",
+            "SANDBOX_QUOTA_REACHED",
+            "WORKSPACE_SCOPE_BUSY",
+        }
+        if reason not in allowed_reasons:
+            raise ValueError("reason must be a stable sandbox queue reason")
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "SELECT session_id FROM runs WHERE platform_id=%s AND tenant_id=%s AND run_id=%s "
+                "AND state='STARTING' AND worker_id=%s AND fencing_token=%s "
+                "AND lease_expires_at>CURRENT_TIMESTAMP(6) FOR UPDATE",
+                (identity.platform_id, identity.tenant_id, run_id, worker_id, fencing_token),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return False
+            session_id = str(row[0])
+            cursor.execute(
+                "SELECT state,worker_id,fencing_token FROM session_runtime_leases "
+                "WHERE platform_id=%s AND tenant_id=%s AND session_id=%s AND run_id=%s FOR UPDATE",
+                (identity.platform_id, identity.tenant_id, session_id, run_id),
+            )
+            lease = cursor.fetchone()
+            if (
+                lease is None
+                or str(lease[0]) != "ACTIVE"
+                or str(lease[1]) != worker_id
+                or int(lease[2]) != fencing_token
+            ):
+                return False
+            cursor.execute(
+                "DELETE FROM session_runtime_leases WHERE platform_id=%s AND tenant_id=%s "
+                "AND session_id=%s AND run_id=%s AND worker_id=%s AND fencing_token=%s AND state='ACTIVE'",
+                (
+                    identity.platform_id, identity.tenant_id, session_id, run_id,
+                    worker_id, fencing_token,
+                ),
+            )
+            if cursor.rowcount != 1:
+                return False
+            cursor.execute(
+                "UPDATE runs SET state='QUEUED',worker_id=NULL,lease_expires_at=NULL,error_code=%s "
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s AND state='STARTING' "
+                "AND worker_id=%s AND fencing_token=%s AND lease_expires_at>CURRENT_TIMESTAMP(6)",
+                (
+                    reason,
+                    identity.platform_id,
+                    identity.tenant_id,
+                    run_id,
+                    worker_id,
+                    fencing_token,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise _SessionRuntimeLeaseLost("claimed Run changed while deferring sandbox queue")
             return True
 
     def is_run_lease_current(
@@ -2037,6 +2148,12 @@ class MySqlExecutionRepository:
             runtime_options=RuntimeOptions.from_mapping(
                 snapshot_data.get("runtime_options", {})
             ).resolve(),
+            execution_isolation_policy=ExecutionIsolationPolicy.from_mapping(
+                snapshot_data.get("execution_isolation_policy")
+            ),
+            sandbox_scope_key_hash=str(snapshot_data.get("sandbox_scope_key_hash", "")),
+            sandbox_owner_user_hash=str(snapshot_data.get("sandbox_owner_user_hash", "")),
+            sandbox_policy_fingerprint=str(snapshot_data.get("sandbox_policy_fingerprint", "")),
             reasoning_policy=ReasoningPolicy.from_mapping(
                 snapshot_data.get("reasoning_policy", {})
             )

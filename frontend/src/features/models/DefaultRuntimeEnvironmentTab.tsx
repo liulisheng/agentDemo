@@ -3,9 +3,12 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Empty,
   Form,
+  InputNumber,
   Modal,
+  Radio,
   Select,
   Space,
   Spin,
@@ -27,6 +30,8 @@ import {
   getEngineProfileDefault,
   getModelRouteDefault,
   getRuntimeStrategyDefault,
+  getSandboxProviders,
+  getTenantExecutionIsolationDefault,
   listEngineProviders,
   listExecutionProfileVersions,
   listExecutionProfiles,
@@ -35,18 +40,37 @@ import {
   setEngineProfileDefault,
   setModelRouteDefault,
   setRuntimeStrategyDefault,
+  saveTenantExecutionIsolationDefault,
   updateExecutionProfileDraft,
 } from '../../api/client'
 import type {
   EngineProviderSummary,
+  ExecutionIsolationPolicy,
   ExecutionProfileSummary,
   RuntimeDefaultBinding,
   RuntimeOptions,
+  SandboxProviderOption,
 } from '../../api/client'
 import { useTenantContext } from '../management/TenantContext'
 import { RuntimeStrategyPanel } from '../platform/RuntimeStrategyPanel'
 
 const { Paragraph, Text } = Typography
+
+const DEFAULT_TENANT_ISOLATION_POLICY: ExecutionIsolationPolicy = {
+  version: 1,
+  mode: 'SANDBOX_REQUIRED',
+  reuse_scope: 'PER_CONVERSATION',
+  provider_kind: 'AUTO',
+  runtime_class: 'default',
+  trusted_capabilities: [],
+  max_active_sandboxes_per_user: 1,
+  max_active_sandboxes_per_tenant: 10,
+  idle_ttl_seconds: 900,
+  cpu_limit_millis: 1000,
+  memory_limit_mb: 512,
+  max_execution_seconds: 300,
+  network_policy: 'default-deny',
+}
 
 function profileKey(profile: ExecutionProfileSummary) {
   return `${profile.id}#${profile.version ?? 0}`
@@ -84,6 +108,10 @@ export function DefaultRuntimeEnvironmentTab() {
   const [tenantRouteValue, setTenantRouteValue] = useState<string>()
   const [userRuntimeOptions, setUserRuntimeOptions] = useState<RuntimeOptions>({})
   const [tenantRuntimeOptions, setTenantRuntimeOptions] = useState<RuntimeOptions>({})
+  const [tenantIsolationVersion, setTenantIsolationVersion] = useState<number | null>(null)
+  const [tenantIsolationPolicy, setTenantIsolationPolicy] = useState<ExecutionIsolationPolicy>(
+    DEFAULT_TENANT_ISOLATION_POLICY,
+  )
   const [profileModal, setProfileModal] = useState<
     | { mode: 'create' }
     | { mode: 'edit'; profile: ExecutionProfileSummary }
@@ -145,6 +173,14 @@ export function DefaultRuntimeEnvironmentTab() {
     queryKey: ['runtime-default-strategy', fakeUser, 'tenant'],
     queryFn: () => getRuntimeStrategyDefault('tenant', fakeUser),
   })
+  const tenantIsolationQuery = useQuery({
+    queryKey: ['execution-isolation-default', fakeUser, 'tenant'],
+    queryFn: () => getTenantExecutionIsolationDefault(fakeUser),
+  })
+  const sandboxProviderQuery = useQuery({
+    queryKey: ['sandbox-providers', fakeUser],
+    queryFn: () => getSandboxProviders(fakeUser),
+  })
 
   const allProfiles = useMemo(
     () => profileVersionsQuery.data?.flatMap((page) => page.items) ?? [],
@@ -170,6 +206,8 @@ export function DefaultRuntimeEnvironmentTab() {
     .map((item) => ({ value: item.route_id, label: `${item.alias} · ${item.profile.model_name}` }))
   const providers = providerQuery.data?.items ?? []
   const providerOptions = providers.map((item) => ({ value: item.engine_name, label: providerLabel(item) }))
+  const sandboxProviderRows: SandboxProviderOption[] = (sandboxProviderQuery.data?.items ?? [])
+    .filter((item) => item.provider_kind !== 'FAKE')
   const pageLoading = [
     providerQuery.isPending,
     baseProfilesQuery.isPending,
@@ -183,6 +221,8 @@ export function DefaultRuntimeEnvironmentTab() {
     effectiveStrategyQuery.isPending,
     userStrategyQuery.isPending,
     tenantStrategyQuery.isPending,
+    tenantIsolationQuery.isPending,
+    sandboxProviderQuery.isPending,
   ].some(Boolean)
   const pageError = [
     providerQuery.error,
@@ -198,6 +238,8 @@ export function DefaultRuntimeEnvironmentTab() {
     effectiveStrategyQuery.error,
     userStrategyQuery.error,
     tenantStrategyQuery.error,
+    tenantIsolationQuery.error,
+    sandboxProviderQuery.error,
   ].find(Boolean)
 
   useEffect(() => setUserProfileValue(bindingProfileKey(userEngineQuery.data?.binding)), [userEngineQuery.data])
@@ -206,6 +248,12 @@ export function DefaultRuntimeEnvironmentTab() {
   useEffect(() => setTenantRouteValue(tenantRouteQuery.data?.binding?.route_id), [tenantRouteQuery.data])
   useEffect(() => setUserRuntimeOptions(userStrategyQuery.data?.binding?.runtime_options ?? {}), [userStrategyQuery.data])
   useEffect(() => setTenantRuntimeOptions(tenantStrategyQuery.data?.binding?.runtime_options ?? {}), [tenantStrategyQuery.data])
+  useEffect(() => {
+    setTenantIsolationVersion(tenantIsolationQuery.data?.policy_version ?? null)
+    setTenantIsolationPolicy(
+      tenantIsolationQuery.data?.policy ?? DEFAULT_TENANT_ISOLATION_POLICY,
+    )
+  }, [tenantIsolationQuery.data])
   useEffect(() => {
     if (!isAdmin && defaultScope === 'tenant') setDefaultScope('user')
   }, [defaultScope, isAdmin])
@@ -218,6 +266,8 @@ export function DefaultRuntimeEnvironmentTab() {
       queryClient.invalidateQueries({ queryKey: ['runtime-default-route-effective', fakeUser] }),
       queryClient.invalidateQueries({ queryKey: ['runtime-default-strategy', fakeUser] }),
       queryClient.invalidateQueries({ queryKey: ['runtime-default-strategy-effective', fakeUser] }),
+      queryClient.invalidateQueries({ queryKey: ['execution-isolation-default', fakeUser, 'tenant'] }),
+      queryClient.invalidateQueries({ queryKey: ['execution-isolation-default', fakeUser] }),
     ])
   }
   const invalidateProfiles = async () => {
@@ -241,6 +291,8 @@ export function DefaultRuntimeEnvironmentTab() {
       tenantRouteQuery.refetch(),
       userStrategyQuery.refetch(),
       tenantStrategyQuery.refetch(),
+      tenantIsolationQuery.refetch(),
+      sandboxProviderQuery.refetch(),
     ])
   }
 
@@ -276,6 +328,23 @@ export function DefaultRuntimeEnvironmentTab() {
       message.success(feedback)
     },
     onError: (error) => setSaveFeedback(error instanceof Error ? error.message : '回答策略默认保存失败'),
+  })
+  const saveTenantIsolationMutation = useMutation({
+    mutationFn: () => saveTenantExecutionIsolationDefault(
+      tenantIsolationVersion,
+      tenantIsolationPolicy,
+      fakeUser,
+    ),
+    onSuccess: async (value) => {
+      setTenantIsolationVersion(value.policy_version)
+      setTenantIsolationPolicy(value.policy)
+      await queryClient.invalidateQueries({
+        queryKey: ['execution-isolation-default', fakeUser, 'tenant'],
+      })
+      setSaveFeedback('租户执行隔离默认已保存；新 Run 会固定此策略修订。')
+      message.success('租户执行隔离默认已保存')
+    },
+    onError: (error) => setSaveFeedback(error instanceof Error ? error.message : '租户执行隔离策略保存失败'),
   })
   const createProfileMutation = useMutation({
     mutationFn: (values: Record<string, unknown>) => createExecutionProfile({
@@ -464,6 +533,7 @@ export function DefaultRuntimeEnvironmentTab() {
               <Form.Item label="默认作用域">
                 <Select
                   aria-label="默认作用域"
+                  virtual={false}
                   value={defaultScope}
                   options={isAdmin
                     ? [
@@ -514,6 +584,164 @@ export function DefaultRuntimeEnvironmentTab() {
                 onChange={setSelectedRuntimeOptions}
               />
             </Form>
+            {defaultScope === 'tenant' ? (
+              <section className="runtime-isolation-default-box" aria-labelledby="tenant-isolation-default-title">
+                <div className="runtime-isolation-heading">
+                  <div>
+                    <Text strong id="tenant-isolation-default-title">租户执行隔离默认</Text>
+                    <Text type="secondary">用于没有 Deployment 覆盖的员工；只影响新 Run。</Text>
+                  </div>
+                  <Tag color="blue">策略修订 {tenantIsolationVersion ?? '新建'}</Tag>
+                </div>
+                <label className="runtime-isolation-label">执行方式</label>
+                <Radio.Group
+                  aria-label="租户默认执行方式"
+                  disabled={!isAdmin}
+                  value={tenantIsolationPolicy.mode}
+                  onChange={(event) => setTenantIsolationPolicy((current) => ({
+                    ...current,
+                    mode: event.target.value,
+                    trusted_capabilities: event.target.value === 'TRUSTED_WORKER'
+                      ? (current.trusted_capabilities.length ? current.trusted_capabilities : ['workflow.status.read'])
+                      : [],
+                  }))}
+                >
+                  <Radio value="TRUSTED_WORKER">受信 Worker（无沙箱）</Radio>
+                  <Radio value="SANDBOX_REQUIRED">必须使用沙箱</Radio>
+                </Radio.Group>
+                {tenantIsolationPolicy.mode === 'TRUSTED_WORKER' ? (
+                  <>
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message="无沙箱只允许固定受信只读能力"
+                      description="代码、命令、Workspace、MCP、依赖安装和未审核工具仍会被服务端拒绝。成员不能编辑此默认。"
+                    />
+                    <label className="runtime-isolation-label">受信能力白名单</label>
+                    <Checkbox.Group
+                      disabled={!isAdmin}
+                      options={[
+                        { label: '工作流运行状态查询', value: 'workflow.status.read' },
+                        { label: '员工目录查询', value: 'employee.directory.read' },
+                        { label: '数据目录查询', value: 'data.catalog.read' },
+                      ]}
+                      value={tenantIsolationPolicy.trusted_capabilities}
+                      onChange={(values) => setTenantIsolationPolicy((current) => ({
+                        ...current,
+                        trusted_capabilities: values.map(String),
+                      }))}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <label className="runtime-isolation-label">沙箱复用范围</label>
+                    <Radio.Group
+                      aria-label="租户默认沙箱复用范围"
+                      disabled={!isAdmin}
+                      value={tenantIsolationPolicy.reuse_scope}
+                      onChange={(event) => setTenantIsolationPolicy((current) => ({
+                        ...current,
+                        reuse_scope: event.target.value,
+                        idle_ttl_seconds: event.target.value === 'PER_RUN' ? 0 : current.idle_ttl_seconds,
+                      }))}
+                    >
+                      <Radio value="PER_USER">同一用户复用</Radio>
+                      <Radio value="PER_CONVERSATION">每个 Conversation 独立</Radio>
+                      <Radio value="PER_RUN">每轮 Run 新建</Radio>
+                    </Radio.Group>
+                    {tenantIsolationPolicy.reuse_scope === 'PER_USER' && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        message="同一用户的不同 Conversation 会共享运行状态和工作区文件"
+                        description="本策略 scope 将作为 Run 默认边界；如需对话间严格隔离，请选每个 Conversation 独立。其他用户/租户仍隔离。"
+                      />
+                    )}
+                    <div className="runtime-isolation-grid">
+                      <label>Provider
+                        <Select
+                          aria-label="租户默认沙箱后端"
+                          disabled={!isAdmin}
+                          value={tenantIsolationPolicy.provider_kind}
+                          options={[
+                            { value: 'AUTO', label: '自动选择已验收后端' },
+                            { value: 'DOCKER', label: 'Docker' },
+                            { value: 'KUBERNETES', label: 'Kubernetes' },
+                            { value: 'CUBESANDBOX', label: 'CubeSandbox' },
+                          ]}
+                          onChange={(value) => setTenantIsolationPolicy((current) => ({
+                            ...current,
+                            provider_kind: value,
+                          }))}
+                        />
+                      </label>
+                      <label>RuntimeClass
+                        <Select
+                          aria-label="租户默认沙箱 RuntimeClass"
+                          disabled={!isAdmin}
+                          value={tenantIsolationPolicy.runtime_class}
+                          options={[
+                            { value: 'default', label: 'default / runc' },
+                            { value: 'runsc', label: 'runsc（gVisor）' },
+                            { value: 'cubesandbox-vm', label: 'CubeSandbox VM' },
+                          ]}
+                          onChange={(value) => setTenantIsolationPolicy((current) => ({
+                            ...current,
+                            runtime_class: value,
+                          }))}
+                        />
+                      </label>
+                      <label>每用户并发上限<InputNumber aria-label="租户默认每用户并发上限" min={1} max={8} value={tenantIsolationPolicy.max_active_sandboxes_per_user} disabled={!isAdmin} onChange={(value) => setTenantIsolationPolicy((current) => ({ ...current, max_active_sandboxes_per_user: Number(value ?? 1) }))} /></label>
+                      <label>每租户并发上限<InputNumber aria-label="租户默认每租户并发上限" min={1} max={1000} value={tenantIsolationPolicy.max_active_sandboxes_per_tenant} disabled={!isAdmin} onChange={(value) => setTenantIsolationPolicy((current) => ({ ...current, max_active_sandboxes_per_tenant: Number(value ?? 1) }))} /></label>
+                      <label>空闲回收（秒）<InputNumber aria-label="租户默认空闲回收（秒）" min={0} max={86400} value={tenantIsolationPolicy.idle_ttl_seconds} disabled={!isAdmin || tenantIsolationPolicy.reuse_scope === 'PER_RUN'} onChange={(value) => setTenantIsolationPolicy((current) => ({ ...current, idle_ttl_seconds: Number(value ?? 0) }))} /></label>
+                      <label>网络策略
+                        <Select
+                          aria-label="租户默认网络策略"
+                          disabled={!isAdmin}
+                          value={tenantIsolationPolicy.network_policy}
+                          options={[
+                            { value: 'default-deny', label: '默认拒绝' },
+                            { value: 'model-gateway', label: '仅模型网关' },
+                            { value: 'approved-egress', label: '批准的出网' },
+                          ]}
+                          onChange={(value) => setTenantIsolationPolicy((current) => ({
+                            ...current,
+                            network_policy: value,
+                          }))}
+                        />
+                      </label>
+                    </div>
+                    <div className="runtime-isolation-provider-status">
+                      {sandboxProviderRows.length === 0
+                        ? <Text type="secondary">暂无已注册后端；必须沙箱的 Run 不会退回 Worker 执行。</Text>
+                        : sandboxProviderRows.map((item) => (
+                          <div key={item.provider_kind + '-' + item.runtime_class}>
+                            <strong>{item.provider_kind} · {item.runtime_class}</strong>
+                            <Tag color={item.status === 'available' && item.capabilities.runtime_execution ? 'success' : 'default'}>
+                              {item.status === 'available' && item.capabilities.runtime_execution ? '可用' : '未接入/待验证'}
+                            </Tag>
+                            <Text type="secondary">{item.reason}</Text>
+                          </div>
+                        ))}
+                    </div>
+                  </>
+                )}
+                <div className="runtime-isolation-save-row">
+                  <Text type="secondary">未验收的 Provider 保持 unavailable；新 Run 使用保存时固定的策略修订。</Text>
+                  {isAdmin && (
+                    <Button
+                      type="primary"
+                      loading={saveTenantIsolationMutation.isPending}
+                      onClick={() => saveTenantIsolationMutation.mutate()}
+                    >保存租户隔离默认</Button>
+                  )}
+                </div>
+              </section>
+            ) : (
+              <Text className="runtime-default-member-note" type="secondary">
+                租户执行隔离默认：{tenantIsolationPolicy.mode} · {tenantIsolationPolicy.reuse_scope} · {tenantIsolationVersion ? '策略修订 ' + tenantIsolationVersion : '平台安全默认'}
+              </Text>
+            )}
             <div className="runtime-default-priority-note" aria-label="默认解析优先级">
               <span>优先级</span><strong>Deployment 覆盖 → 个人默认 → 租户默认 → 平台/系统</strong>
             </div>
@@ -540,8 +768,8 @@ export function DefaultRuntimeEnvironmentTab() {
               </Text>
             )}
             {saveFeedback && <div className="runtime-default-feedback" role="status">{saveFeedback}</div>}
-            {(saveEngineMutation.isError || saveRouteMutation.isError || saveStrategyMutation.isError) && (
-              <Alert className="runtime-default-action-error" type="error" showIcon message="默认配置保存失败" description={((saveEngineMutation.error ?? saveRouteMutation.error ?? saveStrategyMutation.error) as Error).message} />
+            {(saveEngineMutation.isError || saveRouteMutation.isError || saveStrategyMutation.isError || saveTenantIsolationMutation.isError) && (
+              <Alert className="runtime-default-action-error" type="error" showIcon message="默认配置保存失败" description={((saveEngineMutation.error ?? saveRouteMutation.error ?? saveStrategyMutation.error ?? saveTenantIsolationMutation.error) as Error).message} />
             )}
             <div className="runtime-default-save-actions">
               <Text type="secondary">{defaultScope === 'user' ? `仅影响 ${currentIdentity.label} 新建的 Session` : '没有个人默认的成员会继承此值'}</Text>

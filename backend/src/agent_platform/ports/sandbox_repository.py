@@ -1,0 +1,68 @@
+"""跨 Worker 协调沙箱复用范围、租约、配额和回收的持久化端口。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Protocol
+
+from agent_platform.domain.execution_isolation import SandboxReuseScope
+from agent_platform.domain.identity import IdentityContext
+from agent_platform.domain.sandbox import SandboxInstance
+
+
+class SandboxInstanceRepository(Protocol):
+    """所有方法都必须使用认证租户上下文并校验当前 fencing token。"""
+
+    def reserve(
+        self,
+        identity: IdentityContext,
+        *,
+        owner_user_hash: str,
+        scope_type: SandboxReuseScope,
+        scope_key_hash: str,
+        policy_fingerprint: str,
+        policy_version: int,
+        provider_kind: str,
+        runtime_class: str,
+        run_id: str,
+        worker_id: str,
+        lease_expires_at: datetime,
+        idle_ttl_seconds: int,
+        max_active_sandboxes_per_user: int,
+        max_active_sandboxes_per_tenant: int,
+        now: datetime,
+    ) -> SandboxInstance | None: ...
+
+    def mark_running(
+        self,
+        identity: IdentityContext,
+        sandbox_instance_id: str,
+        *,
+        run_id: str,
+        worker_id: str,
+        fencing_token: int,
+        provider_ref: str,
+        now: datetime,
+    ) -> SandboxInstance: ...
+
+    def release(
+        self,
+        identity: IdentityContext,
+        sandbox_instance_id: str,
+        *,
+        run_id: str,
+        worker_id: str,
+        fencing_token: int,
+        idle_expires_at: datetime | None,
+        now: datetime,
+    ) -> SandboxInstance: ...
+
+    def list_expired_idle(self, now: datetime, *, limit: int = 100) -> tuple[SandboxInstance, ...]: ...
+
+    def reclaim_expired_leases(
+        self, now: datetime, *, limit: int = 100
+    ) -> tuple[SandboxInstance, ...]: ...
+
+    def mark_stopped(
+        self, identity: IdentityContext, sandbox_instance_id: str, *, provider_ref: str
+    ) -> SandboxInstance: ...

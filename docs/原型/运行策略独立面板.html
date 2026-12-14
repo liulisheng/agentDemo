@@ -90,6 +90,15 @@
     .field select { width:100%; min-height:36px; padding:6px 9px; border:1px solid var(--line); border-radius:7px; background:#fff; font-size:10px; }
     .default-fields { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
     .priority-note { margin-top:12px; padding:9px 10px; border-left:3px solid #d7a14a; border-radius:4px; color:#6f5928; background:#fff8e9; font-size:9px; line-height:1.5; }
+    .tenant-isolation { display:grid; gap:10px; margin-top:13px; padding-top:12px; border-top:1px solid var(--line); }
+    .tenant-isolation[hidden] { display:none; }
+    .tenant-isolation h3 { margin:0; font-size:11px; }
+    .tenant-isolation .field-row { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+    .tenant-isolation .field-row .field { min-width:0; }
+    .tenant-isolation .field-row select,.tenant-isolation .field-row input { width:100%; min-height:34px; padding:6px 8px; border:1px solid var(--line); border-radius:7px; background:white; font-size:10px; }
+    .tenant-isolation .capability-list { display:grid; gap:5px; color:#4f6368; font-size:10px; }
+    .tenant-isolation-warning { padding:8px 9px; border-left:3px solid #d7a14a; border-radius:4px; color:#6f5928; background:#fff8e9; font-size:9px; line-height:1.5; }
+    .tenant-isolation-status { min-height:15px; color:var(--pine); font-size:10px; }
     .defaults-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:13px; }
     .profile-list { display:grid; gap:7px; margin-top:12px; }
     .profile-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 8px; padding:9px 10px; border:1px solid #e0e8e4; border-radius:7px; background:#fbfdfc; }
@@ -253,6 +262,30 @@
                     <div class="field"><label for="default-profile">默认执行引擎（ExecutionProfile）</label><select id="default-profile"><option value="">不设置（继承下一作用域）</option><option value="codex_profile@2">Codex CLI · Profile v2</option><option value="deepseek_profile@1">DeepSeek Harness · Profile v1</option><option value="claude_profile@1" disabled>Claude Code · adapter 尚未启用</option></select></div>
                     <div class="field"><label for="default-route">默认模型（ModelRoute）</label><select id="default-route"><option value="">不设置（继承下一作用域）</option><option value="local-gpt">本地模型测试 · gpt-6.1-sol</option><option value="openai-gpt">北岸 OpenAI · GPT-5.4</option><option value="openai-gpt-mini">北岸 OpenAI Mini · GPT-5.4 Mini</option><option value="deepseek-v3">北岸 DeepSeek · V3</option></select></div>
                   </div>
+                  <section class="tenant-isolation" id="tenant-isolation-policy" hidden aria-labelledby="tenant-isolation-title">
+                    <h3 id="tenant-isolation-title">租户执行隔离默认 <span class="route-subtitle"> · 成员新 Run 的回退策略</span></h3>
+                    <div class="field"><label for="tenant-isolation-mode">执行方式</label><select id="tenant-isolation-mode"><option value="SANDBOX_REQUIRED">必须使用沙箱</option><option value="TRUSTED_WORKER">受信 Worker（无沙箱）</option></select></div>
+                    <div id="tenant-worker-capabilities" class="capability-list" hidden aria-label="受信 Worker 能力白名单">
+                      <label><input type="checkbox" value="workflow.status.read" checked> 工作流运行状态查询（固定只读 API）</label>
+                      <label><input type="checkbox" value="employee.directory.read"> 员工目录查询（固定只读 API）</label>
+                      <label><input type="checkbox" value="data.catalog.read"> 数据目录查询（固定只读 API）</label>
+                      <div class="tenant-isolation-warning">Shell、任意代码、Workspace、MCP 和未审核插件不能在 Worker 无沙箱模式运行。</div>
+                    </div>
+                    <div id="tenant-sandbox-settings">
+                      <div class="field-row">
+                        <div class="field"><label for="tenant-reuse-scope">沙箱复用范围</label><select id="tenant-reuse-scope"><option value="PER_USER">同一用户复用</option><option value="PER_CONVERSATION" selected>每个 Conversation 独立</option><option value="PER_RUN">每轮 Run 新建</option></select></div>
+                        <div class="field"><label for="tenant-provider">沙箱后端</label><select id="tenant-provider"><option value="AUTO">自动选择已验收后端</option><option disabled>Docker · Runtime 未接入</option><option disabled>Kubernetes · 未部署</option><option disabled>CubeSandbox · 待评估</option></select></div>
+                        <div class="field"><label for="tenant-runtime-class">RuntimeClass</label><select id="tenant-runtime-class"><option value="default">default / runc</option><option disabled>runsc（gVisor）· 待验证</option><option disabled>CubeSandbox VM · 待评估</option></select></div>
+                        <div class="field"><label for="tenant-concurrency">每用户并发上限</label><input id="tenant-concurrency" type="number" min="1" max="8" value="1"></div>
+                        <div class="field"><label for="tenant-idle-ttl">空闲回收时间（秒）</label><input id="tenant-idle-ttl" type="number" min="0" max="86400" value="900"></div>
+                        <div class="field"><label for="tenant-network-policy">网络策略</label><select id="tenant-network-policy"><option value="default-deny">默认拒绝</option><option disabled>仅模型网关 · 待接入</option><option disabled>批准的出网 · 待接入</option></select></div>
+                      </div>
+                      <div class="tenant-isolation-warning" id="tenant-user-share-warning" hidden>同一用户的不同 Conversation 会共享运行状态和该用户的所有工作区文件；其他用户与租户仍隔离。需要对话间文件隔离时请选择 PER_CONVERSATION。</div>
+                      <div class="route-subtitle">当前真实 Runtime 执行后端未验收；必须沙箱的 Run 会排队或失败，不会退回 Worker 宿主机。</div>
+                    </div>
+                    <div class="tenant-isolation-status" id="tenant-isolation-status" role="status" aria-live="polite"></div>
+                    <div class="defaults-actions"><button type="button" class="primary" id="save-tenant-isolation">保存租户隔离默认</button></div>
+                  </section>
                   <div class="priority-note">引擎和模型分别解析：Deployment 对应字段覆盖 → 个人默认 → 租户默认 → 平台/系统默认。两项分别保存；不兼容时提示错误，不会自动换模型。</div>
                   <div class="model-status" id="defaults-feedback" role="status" aria-live="polite"></div>
                   <div class="defaults-actions"><button type="button" class="secondary" id="save-default-profile">保存引擎默认</button><button type="button" class="primary" id="save-default-route">保存模型默认</button></div>
@@ -782,6 +815,13 @@
       const isMember = role.value === 'member'
       tenantOption.disabled = isMember
       if (isMember && document.getElementById('default-scope').value === 'tenant') document.getElementById('default-scope').value = 'user'
+      const tenantScope = document.getElementById('default-scope').value === 'tenant'
+      const isolationPanel = document.getElementById('tenant-isolation-policy')
+      isolationPanel.hidden = !tenantScope
+      isolationPanel.querySelectorAll('input,select,button').forEach((control) => {
+        control.disabled = isMember
+      })
+      document.getElementById('save-tenant-isolation').disabled = isMember || !tenantScope
       document.getElementById('create-profile').disabled = isMember
       document.getElementById('publish-profile').disabled = isMember
       document.getElementById('new-engine').disabled = isMember
@@ -994,6 +1034,21 @@
     document.querySelectorAll('[data-result="model"]').forEach((button) => button.addEventListener('click', () => setModelStatus('route-status', '模型测试完成：成功，延迟 420ms（模拟结果）')))
     document.getElementById('default-scope').addEventListener('change', updateDefaultScopeRole)
     role.addEventListener('change', updateDefaultScopeRole)
+    document.getElementById('tenant-isolation-mode').addEventListener('change', (event) => {
+      const worker = event.target.value === 'TRUSTED_WORKER'
+      document.getElementById('tenant-worker-capabilities').hidden = !worker
+      document.getElementById('tenant-sandbox-settings').hidden = worker
+    })
+    document.getElementById('tenant-reuse-scope').addEventListener('change', (event) => {
+      const share = event.target.value === 'PER_USER'
+      document.getElementById('tenant-user-share-warning').hidden = !share
+      document.getElementById('tenant-idle-ttl').disabled = role.value === 'member' || event.target.value === 'PER_RUN'
+    })
+    document.getElementById('save-tenant-isolation').addEventListener('click', () => {
+      if (role.value !== 'admin' || document.getElementById('default-scope').value !== 'tenant') return
+      document.getElementById('tenant-isolation-status').textContent = '租户执行隔离默认已保存（静态演示）；新 Run 使用新修订。'
+      setModelStatus('defaults-feedback', '租户执行隔离默认已保存（静态演示）。')
+    })
     document.getElementById('save-default-profile').addEventListener('click', () => saveScopeBinding('profile'))
     document.getElementById('save-default-route').addEventListener('click', () => saveScopeBinding('route'))
     document.getElementById('open-builder').addEventListener('click', () => startProfileDraft())

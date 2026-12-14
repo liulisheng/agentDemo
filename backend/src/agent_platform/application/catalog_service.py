@@ -30,6 +30,10 @@ from agent_platform.domain.catalog import (
 )
 from agent_platform.domain.common import DomainError, generate_database_id
 from agent_platform.domain.deployment_runtime import DeploymentRuntimeConfig, RuntimeOptions
+from agent_platform.domain.execution_isolation import (
+    ExecutionIsolationPolicy,
+    TenantExecutionIsolationDefault,
+)
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import (
     ModelCatalogItem,
@@ -85,6 +89,9 @@ class InMemoryCatalogRepository:
         ] = {}
         self.runtime_strategy_defaults: dict[
             tuple[str, str, str, str], RuntimeStrategyDefaultBinding
+        ] = {}
+        self.tenant_execution_isolation_defaults: dict[
+            tuple[str, str], TenantExecutionIsolationDefault
         ] = {}
         self.model_connections: dict[tuple[str, str, str], ModelConnection] = {}
         self.model_catalog_items: dict[tuple[str, str, str, str], ModelCatalogItem] = {}
@@ -1167,6 +1174,53 @@ class InMemoryCatalogRepository:
         )
         return current
 
+    def get_tenant_execution_isolation_default(
+        self, identity: IdentityContext
+    ) -> TenantExecutionIsolationDefault | None:
+        return self.tenant_execution_isolation_defaults.get(
+            (identity.platform_id, identity.tenant_id)
+        )
+
+    def set_tenant_execution_isolation_default(
+        self,
+        identity: IdentityContext,
+        expected_policy_version: int | None,
+        policy: ExecutionIsolationPolicy,
+    ) -> TenantExecutionIsolationDefault:
+        key = (identity.platform_id, identity.tenant_id)
+        with self._employee_version_lock:
+            previous = self.tenant_execution_isolation_defaults.get(key)
+            current_version = previous.policy_version if previous else None
+            expected = None if expected_policy_version in {None, 0} else expected_policy_version
+            if current_version != expected:
+                raise DomainError(
+                    "EXECUTION_ISOLATION_REVISION_CONFLICT",
+                    "租户执行隔离默认已被其他管理员更新",
+                    {"current_policy_version": current_version},
+                )
+            current = TenantExecutionIsolationDefault(
+                policy_version=(current_version or 0) + 1,
+                policy=policy,
+            )
+            self.tenant_execution_isolation_defaults[key] = current
+            self._record_runtime_default_event(
+                identity,
+                event_type="TENANT_EXECUTION_ISOLATION_DEFAULT_UPDATED",
+                resource_type="tenant_execution_isolation_default",
+                scope_type="tenant",
+                scope_id=identity.tenant_id,
+                previous_value=(
+                    {"policy_version": previous.policy_version,
+                     "policy": previous.policy.to_mapping()}
+                    if previous else None
+                ),
+                current_value={
+                    "policy_version": current.policy_version,
+                    "policy": current.policy.to_mapping(),
+                },
+            )
+            return current
+
     def _record_runtime_default_event(
         self,
         identity: IdentityContext,
@@ -1211,6 +1265,17 @@ class CatalogService:
 
     def _new_id(self, prefix: str) -> str:
         return self._id_factory(prefix)
+
+    def record_audit_event(self, identity: IdentityContext, event: AuditEventRecord) -> None:
+        """写入受控应用服务产生的审计事件，兼容内存与持久化仓储。"""
+        recorder = getattr(self.repository, "record_audit_event", None)
+        if callable(recorder):
+            recorder(identity, event)
+            return
+        events = getattr(self.repository, "audit_events", None)
+        if events is None:
+            raise RuntimeError("AUDIT_REPOSITORY_UNAVAILABLE")
+        events.append(event)
 
     @staticmethod
     def _require_employee_admin(identity: IdentityContext) -> None:

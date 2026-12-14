@@ -8,14 +8,80 @@ from agent_platform.api.schemas import (
     ExecutionProfileDefaultRequest,
     ModelRouteDefaultRequest,
     RuntimeStrategyDefaultRequest,
+    TenantExecutionIsolationPolicyRequest,
 )
 from agent_platform.application.engine_providers import unsupported_profile_runtime_fields
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.deployment_runtime import RuntimeOptions
 
-from .common import Identity, RuntimeDefaults, _check_tenant
+from .common import (
+    DeploymentRuntimeConfigManagement,
+    Identity,
+    RuntimeDefaults,
+    _check_tenant,
+)
 
 router = APIRouter()
+
+
+@router.get("/sandbox-providers")
+def list_sandbox_providers(
+    identity: Identity,
+    service: DeploymentRuntimeConfigManagement,
+) -> dict[str, object]:
+    """返回只读 Provider capability/availability，不接受客户端自报健康状态。"""
+    options = service.list_sandbox_provider_options(identity)
+    return {
+        "items": [
+            {
+                "provider_kind": item.provider_kind,
+                "runtime_class": item.runtime_class,
+                "status": item.availability.state.value,
+                "reason": item.availability.reason,
+                "capabilities": {
+                    "persistent_workspace_mount": item.availability.capabilities.persistent_workspace_mount,
+                    "network_policy": item.availability.capabilities.network_policy,
+                    "resource_limits": item.availability.capabilities.resource_limits,
+                    "supports_reuse": item.availability.capabilities.supports_reuse,
+                    "runtime_execution": item.availability.capabilities.runtime_execution,
+                    "supported_network_policies": list(
+                        item.availability.capabilities.supported_network_policies
+                    ),
+                },
+            }
+            for item in options
+        ]
+    }
+
+
+@router.get("/execution-isolation-policy/tenant")
+def get_tenant_execution_isolation_policy(
+    identity: Identity,
+    service: DeploymentRuntimeConfigManagement,
+) -> dict[str, object]:
+    default = service.get_tenant_execution_isolation_default(identity)
+    return {
+        "policy_version": default.policy_version if default else None,
+        "policy": default.policy.to_mapping() if default else None,
+    }
+
+
+@router.put("/execution-isolation-policy/tenant")
+def set_tenant_execution_isolation_policy(
+    request: TenantExecutionIsolationPolicyRequest,
+    identity: Identity,
+    service: DeploymentRuntimeConfigManagement,
+) -> dict[str, object]:
+    _check_tenant(identity, request)
+    default = service.set_tenant_execution_isolation_default(
+        identity,
+        expected_policy_version=request.expected_policy_version,
+        policy_mapping=request.policy,
+    )
+    return {
+        "policy_version": default.policy_version,
+        "policy": default.policy.to_mapping(),
+    }
 
 
 def _parse_runtime_options(value: dict[str, object] | None) -> RuntimeOptions | None:

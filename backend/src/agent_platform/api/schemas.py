@@ -287,6 +287,11 @@ class ModelRouteDefaultRequest(TenantAwareRequest):
 class RuntimeStrategyDefaultRequest(TenantAwareRequest):
     runtime_options: dict[str, object] | None = Field(default=None)
 
+
+class TenantExecutionIsolationPolicyRequest(TenantAwareRequest):
+    expected_policy_version: int | None = Field(default=None, ge=0)
+    policy: dict[str, object]
+
 class DeploymentRollbackRequest(TenantAwareRequest):
     employee_id: str
     version: int
@@ -302,6 +307,7 @@ class DeploymentRuntimeConfigRequest(TenantAwareRequest):
     workspace_profile_version: int | None = Field(default=None, ge=1)
     sandbox_profile_id: str | None = Field(default=None, min_length=1, max_length=64)
     sandbox_profile_version: int | None = Field(default=None, ge=1)
+    execution_isolation_policy: dict[str, object] | None = Field(default=None)
     approval_policy: dict[str, object] = Field(default_factory=dict)
     runtime_options: dict[str, object] = Field(default_factory=dict)
 

@@ -4,12 +4,40 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/backend/src
 
+ARG TARGETARCH
+ARG KUBECTL_VERSION=v1.35.8
+
 WORKDIR /app
 COPY backend /app/backend
 COPY harness-engine /app/harness-engine
 COPY docs/migrations /app/docs/migrations
 
 RUN python -m pip install --no-cache-dir '/app/harness-engine[deepseek,mcp]' '/app/backend[mysql,mcp]' \
+    && python - "$TARGETARCH" "$KUBECTL_VERSION" <<'PY'
+import hashlib
+import platform
+import sys
+from urllib.request import urlopen
+
+architecture, version = sys.argv[1:]
+architecture = architecture or platform.machine()
+architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(architecture, architecture)
+checksums = {
+    "amd64": "874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf",
+    "arm64": "cc749967b62f4422260bc9c0aa7a7c55f45175ae38cb8d95767b5d2b7e04c1fd",
+}
+if architecture not in checksums:
+    raise SystemExit(f"unsupported kubectl architecture: {architecture}")
+base = f"https://dl.k8s.io/release/{version}/bin/linux/{architecture}/kubectl"
+expected = checksums[architecture]
+with urlopen(base, timeout=60) as response:
+    binary = response.read()
+if hashlib.sha256(binary).hexdigest() != expected:
+    raise SystemExit("kubectl checksum verification failed")
+with open("/usr/local/bin/kubectl", "wb") as output:
+    output.write(binary)
+PY
+RUN chmod 0755 /usr/local/bin/kubectl \
     && useradd --system --uid 10001 --create-home agent-platform \
     && mkdir -p /var/lib/agent-platform \
     && chown -R 10001:10001 /var/lib/agent-platform

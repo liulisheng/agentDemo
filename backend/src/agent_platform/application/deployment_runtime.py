@@ -10,12 +10,18 @@ from agent_platform.application.engine_providers import (
     validate_profile_worker_policy,
 )
 from agent_platform.application.model_management import ModelManagementService
+from agent_platform.application.sandbox_providers import SandboxProviderRegistry
 from agent_platform.domain.catalog import Deployment, LifecycleStatus
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.deployment_runtime import (
     DeploymentRuntimeConfig,
     DeploymentRuntimeMode,
     RuntimeOptions,
+)
+from agent_platform.domain.execution_isolation import (
+    ExecutionIsolationMode,
+    ExecutionIsolationPolicy,
+    TenantExecutionIsolationDefault,
 )
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import ModelRouteSnapshot
@@ -34,10 +40,12 @@ class DeploymentRuntimeConfigService:
         repository: CatalogRepository & DeploymentRepository,
         model_management: ModelManagementService,
         engine_providers: EngineProviderRegistry | None = None,
+        sandbox_providers: SandboxProviderRegistry | None = None,
     ) -> None:
         self.repository = repository
         self.model_management = model_management
         self.engine_providers = engine_providers
+        self.sandbox_providers = sandbox_providers
 
     @staticmethod
     def _require_member(identity: IdentityContext) -> None:
@@ -55,6 +63,48 @@ class DeploymentRuntimeConfigService:
         self._require_member(identity)
         deployment = self.repository.get_deployment(identity, deployment_id)
         return deployment, self.repository.get_deployment_runtime_config(identity, deployment_id)
+
+    def get_effective_execution_isolation_policy(
+        self,
+        identity: IdentityContext,
+        config: DeploymentRuntimeConfig | None,
+    ) -> tuple[ExecutionIsolationPolicy, TenantExecutionIsolationDefault | None]:
+        """解析 Deployment 覆盖或租户默认；再无租户值时采用强制沙箱平台默认。"""
+        self._require_member(identity)
+        tenant_default = self.repository.get_tenant_execution_isolation_default(identity)
+        policy = ExecutionIsolationPolicy.resolve(
+            tenant_default.policy if tenant_default is not None else None,
+            config.execution_isolation_policy if config is not None else None,
+        )
+        return policy, tenant_default
+
+    def set_tenant_execution_isolation_default(
+        self,
+        identity: IdentityContext,
+        *,
+        expected_policy_version: int | None,
+        policy_mapping: Mapping[str, object],
+    ) -> TenantExecutionIsolationDefault:
+        self._require_admin(identity)
+        try:
+            policy = ExecutionIsolationPolicy.from_mapping(policy_mapping)
+        except (TypeError, ValueError) as error:
+            raise DomainError("INVALID_ARGUMENT", f"执行隔离策略无效：{error}") from error
+        return self.repository.set_tenant_execution_isolation_default(
+            identity, expected_policy_version, policy
+        )
+
+    def get_tenant_execution_isolation_default(
+        self, identity: IdentityContext
+    ) -> TenantExecutionIsolationDefault | None:
+        self._require_member(identity)
+        return self.repository.get_tenant_execution_isolation_default(identity)
+
+    def list_sandbox_provider_options(self, identity: IdentityContext):
+        self._require_member(identity)
+        if self.sandbox_providers is None:
+            return ()
+        return self.sandbox_providers.options()
 
     def create_workspace_profile(
         self, identity: IdentityContext, deployment_id: str, *, files: bool,
@@ -105,6 +155,7 @@ class DeploymentRuntimeConfigService:
         workspace_profile_version: int | None = None,
         sandbox_profile_id: str | None = None,
         sandbox_profile_version: int | None = None,
+        execution_isolation_policy: Mapping[str, object] | None = None,
         approval_policy: Mapping[str, object] | None = None,
         runtime_options: Mapping[str, object] | None = None,
     ) -> tuple[Deployment, DeploymentRuntimeConfig]:
@@ -174,6 +225,38 @@ class DeploymentRuntimeConfigService:
             )
         elif sandbox_profile_version is not None:
             raise DomainError("INVALID_ARGUMENT", "Sandbox 版本不能单独提供")
+        try:
+            isolation_policy = (
+                ExecutionIsolationPolicy.from_mapping(execution_isolation_policy)
+                if execution_isolation_policy is not None
+                else None
+            )
+        except (TypeError, ValueError) as error:
+            raise DomainError("INVALID_ARGUMENT", f"执行隔离策略无效：{error}") from error
+        if isolation_policy is not None:
+            tenant_default = self.repository.get_tenant_execution_isolation_default(identity)
+            isolation_floor = (
+                tenant_default.policy.mode
+                if tenant_default is not None
+                else ExecutionIsolationMode.SANDBOX_REQUIRED
+            )
+            try:
+                isolation_policy.validate_platform_floor(isolation_floor)
+            except ValueError as error:
+                raise DomainError("INVALID_ARGUMENT", str(error)) from error
+            if (
+                isolation_policy.provider_kind.value != "AUTO"
+                and self.sandbox_providers is not None
+                and self.sandbox_providers.resolve(isolation_policy) is None
+            ):
+                raise DomainError(
+                    "SANDBOX_PROVIDER_UNAVAILABLE",
+                    "所选 Sandbox Provider 未部署或尚未完成安全验收",
+                    {
+                        "provider_kind": isolation_policy.provider_kind.value,
+                        "runtime_class": isolation_policy.runtime_class,
+                    },
+                )
 
         options = dict(runtime_options or {})
         try:
@@ -197,6 +280,7 @@ class DeploymentRuntimeConfigService:
             workspace_profile_version=workspace_profile_version,
             sandbox_profile_id=sandbox_profile_id,
             sandbox_profile_version=sandbox_profile_version,
+            execution_isolation_policy=isolation_policy,
             approval_policy=approval,
             runtime_options=options,
             created_by=identity.user_id,

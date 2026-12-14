@@ -1,11 +1,17 @@
 import pytest
 
 from agent_platform.adapters.identity.fake import FakeIdentityProvider
+from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
 from agent_platform.application.catalog_service import CatalogService, InMemoryCatalogRepository
+from agent_platform.application.engine_providers import EngineProviderRegistry
 from agent_platform.application.policy import PolicyResolver
 from agent_platform.application.resolvers import AgentResolver, SkillResolver
 from agent_platform.domain.catalog import ExecutionProfile, LifecycleStatus, SkillType
 from agent_platform.domain.common import DomainError
+from agent_platform.domain.execution_isolation import (
+    ExecutionIsolationMode,
+    ExecutionIsolationPolicy,
+)
 from agent_platform.ports.workspaces import WorkspaceProfile
 from tests._runtime_config_helpers import configure_in_memory_deployment
 
@@ -93,3 +99,48 @@ def test_resolver_pins_workspace_profile_and_operations_to_conversation_run_snap
     restored = resolver.resolve_snapshot(identity, resolved.snapshot)
     assert restored.snapshot == resolved.snapshot
     assert restored.workspace_profile == workspace
+
+
+def test_worker_mode_rejects_unmapped_custom_tool_and_accepts_fixed_capability() -> None:
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    repo = InMemoryCatalogRepository()
+    catalog = CatalogService(repo)
+    skill = catalog.create_skill(identity, "只读", SkillType.INSTRUCTION, "只读查询", [])
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "只读员工", "查询", "查询")
+    version = catalog.create_employee_version(identity, employee.employee_id, "只读", [skill.skill_id], [])
+    catalog.publish_employee_version(identity, employee.employee_id, version.version)
+    deployment = configure_in_memory_deployment(
+        catalog, identity, catalog.deploy(identity, employee.employee_id, version.version)
+    )
+    policy = ExecutionIsolationPolicy(
+        mode=ExecutionIsolationMode.TRUSTED_WORKER,
+        trusted_capabilities=("workflow.status.read",),
+    )
+    repo.set_tenant_execution_isolation_default(identity, None, policy)
+    resolver = AgentResolver(
+        catalog,
+        engine_providers=EngineProviderRegistry.for_runtime(FakeRuntimeAdapter()),
+    )
+
+    accepted = resolver.resolve(identity, deployment)
+    assert accepted.snapshot.execution_isolation_policy == policy
+
+    unapproved = catalog.create_tool(identity, "custom_shell", "用户自定义命令", {"type": "object"})
+    catalog.publish_tool(identity, unapproved.tool_id)
+    tool_skill = catalog.create_skill(
+        identity, "命令技能", SkillType.INSTRUCTION, "运行命令", [unapproved.tool_id]
+    )
+    catalog.publish_skill(identity, tool_skill.skill_id)
+    employee_with_tool = catalog.create_employee(identity, "工具员工", "运行", "不应放行")
+    tool_version = catalog.create_employee_version(
+        identity, employee_with_tool.employee_id, "运行", [tool_skill.skill_id], [unapproved.tool_id]
+    )
+    catalog.publish_employee_version(identity, employee_with_tool.employee_id, tool_version.version)
+    tool_deployment = configure_in_memory_deployment(
+        catalog, identity, catalog.deploy(identity, employee_with_tool.employee_id, tool_version.version)
+    )
+
+    with pytest.raises(DomainError) as error:
+        resolver.resolve(identity, tool_deployment)
+    assert error.value.code == "EXECUTION_ISOLATION_REQUIRED"

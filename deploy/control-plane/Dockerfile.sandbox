@@ -1,0 +1,18 @@
+ARG CONTROL_PLANE_IMAGE=agent-platform/control-plane-api:local
+ARG NODE_IMAGE=node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+
+FROM ${NODE_IMAGE} AS harness-cli
+WORKDIR /opt/dsh
+COPY deploy/control-plane/sandbox-runtime/package.json deploy/control-plane/sandbox-runtime/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
+
+FROM ${CONTROL_PLANE_IMAGE}
+USER 0:0
+COPY --from=harness-cli /usr/local/bin/node /usr/local/bin/node
+COPY --from=harness-cli --chown=0:0 /opt/dsh /opt/dsh
+ENV DSH_BIN=/opt/dsh/node_modules/.bin/dsh \
+    NARB_NATIVE_CACHE_DIR=/run/native-cache \
+    HOME=/runtime-home
+WORKDIR /workspace
+USER 65532:65532
+CMD ["tail", "-f", "/dev/null"]

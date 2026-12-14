@@ -5,6 +5,7 @@ from dataclasses import replace
 from agent_platform.adapters.identity.fake import FakeIdentityProvider
 from agent_platform.adapters.runtime.codex_app_server import CodexAppServerRuntimeAdapter
 from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
+from agent_platform.adapters.sandbox.fake import FakeSandboxProvider
 from agent_platform.application.catalog_service import CatalogService, InMemoryCatalogRepository
 from agent_platform.application.control_plane import ControlPlaneService
 from agent_platform.application.engine_providers import (
@@ -13,11 +14,14 @@ from agent_platform.application.engine_providers import (
 )
 from agent_platform.application.model_routes import ModelRouteService
 from agent_platform.application.resolvers import AgentResolver
+from agent_platform.application.sandbox_leases import SandboxLeaseService
+from agent_platform.application.sandbox_providers import SandboxProviderRegistry
 from agent_platform.domain.catalog import SkillType
 from agent_platform.domain.execution import RuntimeStatus, UsageRecord
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.model_routes import ModelCatalogItem, ModelConnection, SecretRef
 from agent_platform.domain.reasoning_debug import ReasoningPolicy
+from agent_platform.infrastructure.sandbox_repository import InMemorySandboxInstanceRepository
 from agent_platform.ports.runtime import RuntimeEvent, RuntimeFailure, RuntimeResult
 from tests._runtime_config_helpers import configure_in_memory_deployment
 
@@ -265,7 +269,7 @@ def test_control_plane_executes_preclaimed_run_with_its_frozen_snapshot() -> Non
     assert runtime.last_request.system_prompt == "Run 入队时的系统指令"
     assert runtime.last_request.skill_instructions == ("入队时 Skill 指令",)
     assert completed.snapshot.employee_version == version_one.version
-    assert completed.status is RuntimeStatus.SUCCEEDED
+    assert completed.status is RuntimeStatus.SUCCEEDED, completed.error_category
     assert persistence.completed is not None
     assert persistence.completed[1] == 11
 
@@ -553,6 +557,8 @@ def test_worker_marks_missing_codex_secret_as_failed_without_fake_fallback(tmp_p
         FakeRuntimeAdapter(),
         persistence=persistence,
         engine_providers=runtime_providers,
+        sandbox_lease_service=SandboxLeaseService(InMemorySandboxInstanceRepository()),
+        sandbox_provider_registry=SandboxProviderRegistry([FakeSandboxProvider()]),
     )
     session = service.create_session(identity, deployment.deployment_id)
     queued = service.prepare_conversation_turn(
@@ -566,6 +572,10 @@ def test_worker_marks_missing_codex_secret_as_failed_without_fake_fallback(tmp_p
         frozenset(),
         auth_source="worker",
     )
+    preparation = service.prepare_claimed_sandbox(
+        worker, queued, worker_id="worker-codex"
+    )
+    assert preparation.prepared is not None
 
     completed = service.execute_claimed_run(
         worker,
@@ -574,6 +584,7 @@ def test_worker_marks_missing_codex_secret_as_failed_without_fake_fallback(tmp_p
         "检查 route secret",
         worker_id="worker-codex",
         fencing_token=21,
+        prepared_sandbox=preparation.prepared,
     )
 
     assert completed.status is RuntimeStatus.FAILED
@@ -656,6 +667,10 @@ def test_worker_marks_missing_deepseek_secret_as_failed_without_fake_fallback(
     deployment = configure_in_memory_deployment(catalog, identity, deployment)
 
     runtime = _build_runtime_adapter("deepseek", tmp_path / "deepseek-state")
+    sandbox_provider = FakeSandboxProvider()
+    runtime.configure_sandbox_provider_registry(
+        SandboxProviderRegistry([sandbox_provider])
+    )
     fake_fallback = _RecordingRuntime()
     providers = EngineProviderRegistry.for_runtime(runtime)
     providers.register(
@@ -671,6 +686,8 @@ def test_worker_marks_missing_deepseek_secret_as_failed_without_fake_fallback(
         fake_fallback,
         persistence=persistence,
         engine_providers=providers,
+        sandbox_lease_service=SandboxLeaseService(InMemorySandboxInstanceRepository()),
+        sandbox_provider_registry=SandboxProviderRegistry([sandbox_provider]),
     )
     session = service.create_session(identity, deployment.deployment_id)
     queued = service.prepare_conversation_turn(
@@ -684,6 +701,10 @@ def test_worker_marks_missing_deepseek_secret_as_failed_without_fake_fallback(
         frozenset(),
         auth_source="worker",
     )
+    preparation = service.prepare_claimed_sandbox(
+        worker, queued, worker_id="worker-deepseek-secret"
+    )
+    assert preparation.prepared is not None
 
     completed = service.execute_claimed_run(
         worker,
@@ -692,6 +713,7 @@ def test_worker_marks_missing_deepseek_secret_as_failed_without_fake_fallback(
         "执行本地模型验收",
         worker_id="worker-deepseek-secret",
         fencing_token=23,
+        prepared_sandbox=preparation.prepared,
     )
 
     assert queued.snapshot.model_route_snapshot is not None

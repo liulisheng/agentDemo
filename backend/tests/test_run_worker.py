@@ -9,7 +9,12 @@ from threading import Event
 
 import pytest
 
+from agent_platform.application.sandbox_leases import SandboxPreparation
 from agent_platform.domain.execution import RuntimeStatus
+from agent_platform.domain.execution_isolation import (
+    ExecutionIsolationMode,
+    ExecutionIsolationPolicy,
+)
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.observability import RunRecord, RunSnapshot, SessionRecord
 from agent_platform.ports.execution_repository import RunClaim, RunInputRef
@@ -38,6 +43,10 @@ class _Repository:
                 skill_version_ids=("skill-1",),
                 tool_version_ids=(),
                 execution_profile_id="profile-1",
+                execution_isolation_policy=ExecutionIsolationPolicy(
+                    mode=ExecutionIsolationMode.TRUSTED_WORKER,
+                    trusted_capabilities=("workflow.status.read",),
+                ),
             ),
             status=RuntimeStatus.QUEUED,
             submitted_by_user_id="user-1",
@@ -63,6 +72,7 @@ class _Repository:
         self.fencing_token = 4
         self.claim_engine_names = None
         self.worker_heartbeats: list[tuple[str, str, str]] = []
+        self.deferred: list[tuple[str, str, int]] = []
 
     def claim_next_queued_run(self, platform_id, worker_id, *, lease_seconds, engine_names=None):
         assert platform_id == "platform-1"
@@ -89,6 +99,11 @@ class _Repository:
             return False
         self.started = True
         self.run.status = RuntimeStatus.RUNNING
+        return True
+
+    def defer_claimed_run(self, identity, run_id, worker_id, fencing_token, reason):
+        self.deferred.append((run_id, worker_id, fencing_token, reason))
+        self.run.status = RuntimeStatus.QUEUED
         return True
 
     def heartbeat(self, identity, run_id, fencing_token, *, worker_id, lease_seconds):
@@ -139,13 +154,43 @@ class _Runtime:
 
 
 class _ControlPlane:
-    def __init__(self, runtime: _Runtime, *, block_until_cancelled: bool = False) -> None:
+    def __init__(
+        self,
+        runtime: _Runtime,
+        *,
+        block_until_cancelled: bool = False,
+        queue_sandbox: bool = False,
+        fail_sandbox: bool = False,
+    ) -> None:
         self.runtime = runtime
         self.block_until_cancelled = block_until_cancelled
         self.requests: list[tuple[IdentityContext, str, int]] = []
         self.repository = None
+        self.queue_sandbox = queue_sandbox
+        self.fail_sandbox = fail_sandbox
 
-    def execute_claimed_run(self, identity, run, session, prompt, *, worker_id, fencing_token):
+    def prepare_claimed_sandbox(self, identity, run, *, worker_id):
+        del identity, run, worker_id
+        if self.fail_sandbox:
+            from agent_platform.domain.common import DomainError
+
+            raise DomainError("SANDBOX_PROVIDER_UNAVAILABLE", "沙箱不可用")
+        if self.queue_sandbox:
+            return SandboxPreparation(True, queue_reason="SANDBOX_SCOPE_BUSY")
+        return SandboxPreparation(False)
+
+    def execute_claimed_run(
+        self,
+        identity,
+        run,
+        session,
+        prompt,
+        *,
+        worker_id,
+        fencing_token,
+        prepared_sandbox=None,
+    ):
+        del prepared_sandbox
         self.requests.append((identity, prompt, fencing_token))
         session.runtime_session_ref = "runtime-session-1"
         if self.block_until_cancelled:
@@ -306,6 +351,41 @@ def test_run_worker_does_not_log_raw_runtime_exception(caplog) -> None:
     assert processed
     assert repository.run.status is RuntimeStatus.UNKNOWN
     assert "sensitive-model-credential" not in caplog.text
+
+
+def test_run_worker_requeues_when_sandbox_scope_is_busy_before_runtime_starts() -> None:
+    repository = _Repository()
+    repository.run.snapshot = replace(
+        repository.run.snapshot,
+        execution_isolation_policy=ExecutionIsolationPolicy(),
+    )
+    runtime = _Runtime()
+    control_plane = _ControlPlane(runtime, queue_sandbox=True)
+    worker = _worker(repository, _ObjectStore(), control_plane)
+
+    assert asyncio.run(worker.run_once())
+
+    assert repository.started is False
+    assert repository.deferred == [("run-1", "worker-1", 4, "SANDBOX_SCOPE_BUSY")]
+    assert control_plane.requests == []
+
+
+def test_run_worker_fails_closed_when_required_sandbox_is_unavailable() -> None:
+    repository = _Repository()
+    repository.run.snapshot = replace(
+        repository.run.snapshot,
+        execution_isolation_policy=ExecutionIsolationPolicy(),
+    )
+    runtime = _Runtime()
+    control_plane = _ControlPlane(runtime, fail_sandbox=True)
+    worker = _worker(repository, _ObjectStore(), control_plane)
+
+    assert asyncio.run(worker.run_once())
+
+    assert repository.started is True
+    assert repository.run.status is RuntimeStatus.FAILED
+    assert repository.run.error_category == "SANDBOX_PROVIDER_UNAVAILABLE"
+    assert control_plane.requests == []
 
 
 def test_worker_entrypoint_rejects_fake_mode(monkeypatch) -> None:

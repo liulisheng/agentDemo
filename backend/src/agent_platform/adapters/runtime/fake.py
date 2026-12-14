@@ -26,6 +26,8 @@ class FakeRuntimeAdapter:
         mcp=False,
         workspace=True,
         sandbox=False,
+        trusted_worker_execution=True,
+        simulation=True,
         reasoning=True,
         reasoning_effort=True,
         reasoning_budget=True,

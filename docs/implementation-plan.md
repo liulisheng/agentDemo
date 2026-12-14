@@ -85,6 +85,18 @@ P3 增加了 `ToolDefinition`/`ToolRegistry`、`agent_harness.tools` 白名单�
 
 Docker Desktop Linux Engine 已用于 P4 MySQL 8.4.13 验证；阶段 5 另已完成一个含固定 SDK/runtime 依赖的 digest 镜像 Fake worker Docker smoke test，并用临时 kind v1.32.2 集群验证受限 Job、Pod Security、default-deny NetworkPolicy、资源限制、无 token 和强制删除回收。固定 `0.2.1rc2` SDK/runtime 在 arm64 与 amd64 Linux 容器启动时都缺少 `node-addon-require-builtin` native binding；目标生产集群、真实 Harness/MCP、NetworkPolicy 实际阻断、节点隔离和跨节点回收仍待目标 Linux/Kubernetes 环境验证。microVM 后端延后，不作为本阶段阻塞项。
 
+### 后续沙箱后端待办
+
+- [ ] 将隔离策略做成管理员配置：支持受信 Worker 无沙箱、每用户复用、每 Conversation 复用、每 Run 新沙箱，并可配置并发上限和空闲回收时间。
+- [ ] 定义无沙箱任务能力白名单；仅审核过的固定工具/API 可留在 Worker，任意代码/命令、用户文件操作和不可信插件必须使用沙箱或被拒绝。
+- [ ] 当前只有 Docker 环境；先完成每 Run 独立容器的执行接入和安全边界验收。受信固定只读任务才允许按策略留在 Worker。
+- [ ] 评估 Docker + gVisor（`runsc`）在目标 Linux 主机上的安装、兼容性、资源开销与安全运行配置。
+- [ ] 未来接入 Kubernetes Pod/Job 沙箱，并验证 gVisor RuntimeClass、网络默认拒绝、配额、工作区挂载和回收。
+- [ ] 设计多 SandboxProvider 路由与统一能力/状态模型；首批候选为 Docker、Kubernetes、CubeSandbox，未验证的 Provider 保持 unavailable。
+- [ ] 评估 CubeSandbox 自建部署：官方指南要求 Linux 裸金属及 KVM；确认目标硬件、部署依赖、API/SDK 集成、文件与网络策略、任务生命周期及运维成本后再决定是否实现。
+
+详细边界和候选方案见[多租户沙箱设计](sandbox-design.md)“后续 SandboxProvider 待办”。以上仅为待办和技术候选，不代表 CubeSandbox 或 Kubernetes 已部署、已接入或已完成安全验收。
+
 P4 验证记录：离线 `pytest` 为 88 passed、1 skipped；真实 MySQL 8.4.13 集成测试为 1 passed；P4 相关源码及测试 Ruff 检查通过；wheel 构建成功；wheel 隔离安装后的 doctor 通过导入检查，并将未打包的 migration 与未请求的 MySQL 标为 `SKIPPED`。仓库全量 Ruff 当前仍有 18 项既存问题，集中在 DeepSeek Demo、沙箱基线和非 P4 测试；P4 验收不把它们记作通过。
 
 完成标准：退出程序后可恢复同一引擎会话；缺失历史不被静默替换；并发请求不覆盖彼此状态；普通容器策略不能被任务修改。

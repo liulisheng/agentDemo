@@ -72,7 +72,7 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
 
     assert first.action is PreflightAction.APPLY_MIGRATIONS
     assert first.applied_migrations == (
-        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016"
+        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016", "V017"
     )
     assert second.action is PreflightAction.UP_TO_DATE
     assert second.applied_migrations == ()
@@ -80,9 +80,9 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
         cursor.execute("SELECT version FROM schema_migration_history ORDER BY version")
-        assert [row[0] for row in cursor.fetchall()] == list(range(1, 17))
+        assert [row[0] for row in cursor.fetchall()] == list(range(1, 18))
     finally:
         cursor.close()
         connection.close()
@@ -475,7 +475,7 @@ def test_runner_blocks_checksum_mismatch_before_any_write(disposable_mysql_datab
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
     finally:
         cursor.close()
         connection.close()
@@ -859,7 +859,7 @@ def test_v007_schema_has_tenant_keys_and_chinese_comments(disposable_mysql_datab
             ("fk_session_runtime_lease_run", "session_runtime_leases", "run_id", "runs"),
         } <= references
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
     finally:
         cursor.close()
         connection.close()
@@ -1054,7 +1054,7 @@ def test_v008_model_management_schema_has_tenant_keys_and_chinese_comments(
         assert ("model_test_records", "connection_id", "model_connections", "connection_id") in foreign_keys
 
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
     finally:
         cursor.close()
         connection.close()
@@ -1132,7 +1132,7 @@ def test_v008_backfills_multiple_legacy_routes_to_one_tenant_connection(
         )
         assert [row[0] for row in cursor.fetchall()] == ["chat-model", "reasoning-model"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
     finally:
         cursor.close()
         connection.close()
@@ -1243,7 +1243,7 @@ def test_v009_runtime_configuration_schema_has_tenant_keys_and_chinese_comments(
         assert "INHERIT" in checks["ck_runtime_config_mode"]
         assert "OVERRIDE" in checks["ck_runtime_config_mode"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
     finally:
         cursor.close()
         connection.close()
@@ -1284,7 +1284,7 @@ def test_v016_conversation_workspace_schema_has_chinese_comments_and_tenant_keys
             assert all(_has_chinese(comment) for comment in columns.values())
 
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
         cursor.execute(
             "SELECT index_name,non_unique FROM information_schema.statistics "
             "WHERE table_schema=DATABASE() AND table_name='conversation_workspace_files' "
@@ -1309,6 +1309,63 @@ def test_v016_conversation_workspace_schema_has_chinese_comments_and_tenant_keys
         assert (
             "conversation_workspace_files", "artifact_id", "execution_artifacts", "artifact_id"
         ) in foreign_keys
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def test_v017_execution_isolation_schema_has_chinese_comments_and_tenant_keys(
+    disposable_mysql_database,
+) -> None:
+    from agent_platform.infrastructure.migrations import MigrationRunner
+
+    database, config = disposable_mysql_database
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    MigrationRunner(
+        connection_factory,
+        Path(__file__).parents[3] / "docs" / "migrations",
+    ).apply()
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        expected_tables = {
+            "tenant_execution_isolation_defaults",
+            "sandbox_instances",
+        }
+        cursor.execute(
+            "SELECT table_name,table_comment FROM information_schema.tables "
+            "WHERE table_schema=DATABASE() AND table_name IN "
+            "('tenant_execution_isolation_defaults','sandbox_instances')"
+        )
+        comments = dict(cursor.fetchall())
+        assert set(comments) == expected_tables
+        assert all(_has_chinese(comment) for comment in comments.values())
+        for table in expected_tables:
+            cursor.execute(
+                "SELECT column_name,column_comment FROM information_schema.columns "
+                "WHERE table_schema=DATABASE() AND table_name=%s",
+                (table,),
+            )
+            columns = dict(cursor.fetchall())
+            assert columns
+            assert all(_has_chinese(comment) for comment in columns.values())
+            assert {"platform_id", "tenant_id"} <= columns.keys()
+        cursor.execute(
+            "SELECT column_comment FROM information_schema.columns "
+            "WHERE table_schema=DATABASE() AND table_name='deployment_runtime_config_versions' "
+            "AND column_name='execution_isolation_policy_json'"
+        )
+        comment = cursor.fetchone()
+        assert comment is not None and _has_chinese(comment[0])
+        cursor.execute(
+            "SELECT index_name,non_unique FROM information_schema.statistics "
+            "WHERE table_schema=DATABASE() AND table_name='sandbox_instances' "
+            "AND index_name='uk_sandbox_instance_scope_policy' ORDER BY seq_in_index"
+        )
+        indexes = cursor.fetchall()
+        assert len(indexes) == 5 and all(row[1] == 0 for row in indexes)
+        cursor.execute("SELECT MAX(version) FROM schema_version")
+        assert cursor.fetchone()[0] == 17
     finally:
         cursor.close()
         connection.close()
@@ -1500,7 +1557,7 @@ def test_v009_backfills_independent_route_defaults_and_active_deployments(
         )
         assert cursor.fetchone()[0] == "legacy-gpt-local"
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 16
+        assert cursor.fetchone()[0] == 17
     finally:
         cursor.close()
         connection.close()

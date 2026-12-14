@@ -393,6 +393,20 @@ class ConversationService:
     def get_conversation(self, identity: IdentityContext, conversation_id: str) -> Conversation:
         return self._get_conversation(identity, conversation_id)
 
+    def list_participant_conversations(self, identity: IdentityContext) -> tuple[Conversation, ...]:
+        """返回当前用户有权访问的对话；Fake 与 MySQL 共用参与者授权语义。"""
+
+        if self.repository is not None:
+            return self.repository.list_participant_conversations(identity)
+        values = [
+            conversation
+            for scope, conversation in self._conversations.items()
+            if scope[:2] == (identity.platform_id, identity.tenant_id)
+            and identity.user_id in self._participants.get(scope, set())
+            and conversation.status != "DELETED"
+        ]
+        return tuple(sorted(values, key=lambda item: item.conversation_id))
+
     def get_conversation_id_for_run(self, identity: IdentityContext, run_id: str) -> str:
         """从持久化仓储或 Fake 摘要恢复 Run 对话归属，随后仍须校验参与者。"""
 
