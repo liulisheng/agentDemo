@@ -289,6 +289,112 @@ test('keeps failed tool actions visible while the raw error event stays in execu
   expect(screen.queryByText('b'.repeat(64))).not.toBeInTheDocument()
 })
 
+test('explains an unavailable sandbox even when the failed Run has no Trace spans', async () => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status: 'FAILED', result: '',
+    error_category: 'SANDBOX_PROVIDER_UNAVAILABLE',
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'FAILED' },
+    spans: [],
+    usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0, source: 'test', estimated: true },
+  })
+
+  renderPage()
+
+  const failure = await screen.findByRole('alert')
+  expect(failure).toHaveTextContent('沙箱执行环境当前不可用')
+  expect(failure).toHaveTextContent('任务尚未执行')
+  expect(failure).toHaveTextContent('没有回退到 Worker 宿主机')
+  expect(failure).toHaveTextContent('联系管理员完成沙箱后端部署和验收')
+  expect(screen.getByText('查看运行日志（0 条）')).toBeInTheDocument()
+})
+
+test.each([
+  ['SANDBOX_RUNTIME_CAPABILITY_UNSUPPORTED', '当前沙箱不支持此任务需要的执行能力', '检查沙箱后端能力和员工运行策略'],
+  ['ENGINE_CONFIGURATION_REQUIRED', '员工的模型运行配置暂不可用', '检查 Engine、ModelRoute 和凭据配置'],
+  ['SANDBOX_RUNTIME_EXECUTION_FAILED', '沙箱内执行失败，未生成可用结果', '确认操作安全后再重新提交'],
+])('maps %s to a safe explanation and next step', async (errorCategory, reason, nextStep) => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status: 'FAILED', result: '', error_category: errorCategory,
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'FAILED' }, spans: [],
+    usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0, source: 'test', estimated: true },
+  })
+
+  renderPage()
+
+  const failure = await screen.findByRole('alert')
+  expect(failure).toHaveTextContent(reason)
+  expect(failure).toHaveTextContent(nextStep)
+  expect(failure).not.toHaveTextContent(errorCategory)
+})
+
+test('uses a generic safe failure explanation for unknown categories or unavailable Run details', async () => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status: 'FAILED', result: '',
+    error_category: 'RAW_EXCEPTION /Users/private/secret',
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'FAILED' }, spans: [],
+    usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0, source: 'test', estimated: true },
+  })
+
+  const first = renderPage()
+  const failure = await screen.findByRole('alert')
+  expect(failure).toHaveTextContent('本轮任务执行失败，当前没有可展示的详细原因。')
+  expect(failure).toHaveTextContent('展开运行日志，或联系管理员排查。')
+  expect(failure).not.toHaveTextContent('RAW_EXCEPTION')
+  expect(failure).not.toHaveTextContent('/Users/private/secret')
+  first.unmount()
+
+  baseApiState()
+  api.listConversations.mockResolvedValue({
+    items: [{
+      conversation_id: 'conversation-1', title: 'ODS 到 DWD 工作流',
+      employee: { employee_id: 'employee-1', employee_name: '海豚调度数仓开发' },
+      session_id: 'session-1', last_message: { message_id: 'message-1', preview: '继续生成工作流', source: 'USER' },
+      last_run: { run_id: 'run-1', status: 'FAILED' }, pending_approval_count: 0,
+      updated_at: '2026-11-19T08:30:00Z',
+    }], next_cursor: null,
+  })
+  api.getRun.mockRejectedValue(new Error('sensitive host path'))
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status: 'FAILED' }, spans: [],
+    usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0, source: 'test', estimated: true },
+  })
+
+  renderPage()
+  const pendingFailure = await screen.findByRole('alert')
+  expect(pendingFailure).toHaveTextContent('本轮任务执行失败，当前没有可展示的详细原因。')
+  expect(pendingFailure).not.toHaveTextContent('sensitive host path')
+})
+
+test.each(['SUCCEEDED', 'UNKNOWN'] as const)('does not show a failed-Run alert for %s Runs', async (status) => {
+  baseApiState()
+  api.getRun.mockResolvedValue({
+    id: 'run-1', session_id: 'session-1', status, result: status === 'SUCCEEDED' ? '完成' : '',
+    snapshot: { employee_id: 'employee-1', employee_version: 3, skill_ids: [], tool_ids: [], execution_profile_id: 'profile-1', execution_profile_version: 1, engine_name: 'deepseek_harness', runtime_options: {} },
+  })
+  api.getRunTrace.mockResolvedValue({
+    run: { id: 'run-1', status }, spans: [],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, source: 'test', estimated: false },
+  })
+
+  renderPage()
+
+  if (status === 'SUCCEEDED') expect(await screen.findByText('完成')).toBeVisible()
+  else expect((await screen.findAllByText('结果待对账')).length).toBeGreaterThan(0)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
 test('does not turn a Markdown download href into a request when no READY Artifact matches', async () => {
   baseApiState()
   api.getRun.mockResolvedValue({

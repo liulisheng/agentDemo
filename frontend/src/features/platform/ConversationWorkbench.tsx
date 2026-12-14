@@ -30,6 +30,7 @@ export interface WorkbenchTimelineEvent {
   status?: string
   createdAt?: string
   internal?: boolean
+  alert?: boolean
   detail?: string
 }
 
@@ -512,6 +513,7 @@ export function ConversationWorkbench({
                       key={event.id}
                       className={`workbench-event workbench-event-${event.role}`}
                       data-event-status={event.status}
+                      role={event.alert ? 'alert' : undefined}
                     >
                       <span className="workbench-event-marker" aria-hidden="true" />
                       <div className="workbench-event-content">
@@ -585,62 +587,66 @@ export function ConversationWorkbench({
                       </div>
                     </article>
                   ))}
-                  {internalTimeline.length > 0 && (
+                  {(internalTimeline.length > 0 || selectedConversation?.runStatus === 'FAILED') && (
                     <details className="workbench-internal-details">
                       <summary>查看运行日志（{internalTimeline.length} 条）</summary>
                       <p className="workbench-internal-intro">
                         这是本轮的系统运行记录，主要用于排查问题，正常使用无需查看。重复记录不代表员工重复执行任务；工具结果中的详细内容会脱敏显示。
                       </p>
-                      <div className="workbench-internal-list">
-                        {internalTimelineGroups.map(({ event, count }) => (
-                          <article
-                            key={event.id}
-                            className="workbench-internal-event"
-                            data-event-status={event.status}
-                          >
-                            <div className="workbench-internal-meta">
-                              <strong>{event.label ?? '其他执行步骤'}{count > 1 && <small className="workbench-internal-repeat">重复 {count} 次</small>}</strong>
-                              {event.status
-                                ? <span className="workbench-internal-status">{event.status}</span>
-                                : <span className="workbench-internal-status workbench-internal-status-empty" aria-hidden="true" />}
-                              {event.createdAt
-                                ? <time dateTime={event.createdAt}>{formatTime(event.createdAt)}</time>
-                                : <span className="workbench-internal-time-empty" aria-hidden="true" />}
-                            </div>
-                            <p>{event.text}</p>
-                            {event.detail && event.label === '其他执行步骤' && <code>原始事件：{event.detail}</code>}
-                            {(event.label?.includes('思考') || event.detail?.includes('reasoning')) && (
-                              <div className="workbench-reasoning-inline">
-                                <button
-                                  type="button"
-                                  className="workbench-reasoning-button"
-                                  onClick={() => {
-                                    if (reasoningOpenId === event.id) {
-                                      setReasoningOpenId(null)
-                                      onCloseReasoning?.()
-                                    } else {
-                                      setReasoningOpenId(event.id)
-                                      onOpenReasoning?.()
-                                    }
-                                  }}
-                                  disabled={reasoningLoading}
-                                >
-                                  {reasoningLoading ? '正在读取思考链…' : reasoningOpenId === event.id ? '收起思考链' : '查看思考链'}
-                                </button>
-                                {reasoningError && <div className="workbench-reasoning-error-row" role="alert"><span>思考链读取失败。</span><button type="button" className="workbench-reasoning-button" onClick={onRetryReasoning} disabled={!onRetryReasoning}>重试</button></div>}
-                                {reasoningOpenId === event.id && reasoning && <div className="workbench-reasoning-content">
-                                  <div className="workbench-reasoning-meta"><span>{reasoning.view} · {reasoningStatusLabel[reasoning.status]}</span>{reasoning.engine_name && <code>{reasoning.engine_name}</code>}</div>
-                                  {reasoningError && <p className="workbench-reasoning-error">{reasoningError}</p>}
-                                  {reasoning.content.length ? reasoning.content.map((segment) => <p key={`${segment.sequence}-${segment.event_type}`}><strong>{segment.sequence}.</strong> {segment.text}</p>) : <p className="workbench-reasoning-empty">{reasoningStatusLabel[reasoning.status]}</p>}
-                                  {canManageReasoning && onDeleteReasoning && ['AVAILABLE', 'TRUNCATED'].includes(reasoning.status) && (
-                                    confirmingReasoningDelete ? <div className="workbench-reasoning-confirm" role="alert"><span>删除后该 Run 的思考链无法恢复；消息和 Trace 会保留。</span><div><button type="button" className="workbench-reasoning-button" onClick={() => setConfirmingReasoningDelete(false)}>取消</button><button type="button" className="workbench-reasoning-delete" disabled={reasoningBusy} onClick={() => { void Promise.resolve(onDeleteReasoning()).then(() => setConfirmingReasoningDelete(false), () => setConfirmingReasoningDelete(false)) }}>{reasoningBusy ? '删除中…' : '确认删除思考链'}</button></div></div> : <button type="button" className="workbench-reasoning-delete" onClick={() => setConfirmingReasoningDelete(true)}>删除思考链</button>
-                                  )}
-                                </div>}
+                      {internalTimelineGroups.length === 0 ? (
+                        <p className="workbench-internal-empty" role="status">该 Run 尚无可用运行日志；失败原因已显示在对话时间线中。如需进一步排查，请联系管理员。</p>
+                      ) : (
+                        <div className="workbench-internal-list">
+                          {internalTimelineGroups.map(({ event, count }) => (
+                            <article
+                              key={event.id}
+                              className="workbench-internal-event"
+                              data-event-status={event.status}
+                            >
+                              <div className="workbench-internal-meta">
+                                <strong>{event.label ?? '其他执行步骤'}{count > 1 && <small className="workbench-internal-repeat">重复 {count} 次</small>}</strong>
+                                {event.status
+                                  ? <span className="workbench-internal-status">{event.status}</span>
+                                  : <span className="workbench-internal-status workbench-internal-status-empty" aria-hidden="true" />}
+                                {event.createdAt
+                                  ? <time dateTime={event.createdAt}>{formatTime(event.createdAt)}</time>
+                                  : <span className="workbench-internal-time-empty" aria-hidden="true" />}
                               </div>
-                            )}
-                          </article>
-                        ))}
-                      </div>
+                              <p>{event.text}</p>
+                              {event.detail && event.label === '其他执行步骤' && <code>原始事件：{event.detail}</code>}
+                              {(event.label?.includes('思考') || event.detail?.includes('reasoning')) && (
+                                <div className="workbench-reasoning-inline">
+                                  <button
+                                    type="button"
+                                    className="workbench-reasoning-button"
+                                    onClick={() => {
+                                      if (reasoningOpenId === event.id) {
+                                        setReasoningOpenId(null)
+                                        onCloseReasoning?.()
+                                      } else {
+                                        setReasoningOpenId(event.id)
+                                        onOpenReasoning?.()
+                                      }
+                                    }}
+                                    disabled={reasoningLoading}
+                                  >
+                                    {reasoningLoading ? '正在读取思考链…' : reasoningOpenId === event.id ? '收起思考链' : '查看思考链'}
+                                  </button>
+                                  {reasoningError && <div className="workbench-reasoning-error-row" role="alert"><span>思考链读取失败。</span><button type="button" className="workbench-reasoning-button" onClick={onRetryReasoning} disabled={!onRetryReasoning}>重试</button></div>}
+                                  {reasoningOpenId === event.id && reasoning && <div className="workbench-reasoning-content">
+                                    <div className="workbench-reasoning-meta"><span>{reasoning.view} · {reasoningStatusLabel[reasoning.status]}</span>{reasoning.engine_name && <code>{reasoning.engine_name}</code>}</div>
+                                    {reasoningError && <p className="workbench-reasoning-error">{reasoningError}</p>}
+                                    {reasoning.content.length ? reasoning.content.map((segment) => <p key={`${segment.sequence}-${segment.event_type}`}><strong>{segment.sequence}.</strong> {segment.text}</p>) : <p className="workbench-reasoning-empty">{reasoningStatusLabel[reasoning.status]}</p>}
+                                    {canManageReasoning && onDeleteReasoning && ['AVAILABLE', 'TRUNCATED'].includes(reasoning.status) && (
+                                      confirmingReasoningDelete ? <div className="workbench-reasoning-confirm" role="alert"><span>删除后该 Run 的思考链无法恢复；消息和 Trace 会保留。</span><div><button type="button" className="workbench-reasoning-button" onClick={() => setConfirmingReasoningDelete(false)}>取消</button><button type="button" className="workbench-reasoning-delete" disabled={reasoningBusy} onClick={() => { void Promise.resolve(onDeleteReasoning()).then(() => setConfirmingReasoningDelete(false), () => setConfirmingReasoningDelete(false)) }}>{reasoningBusy ? '删除中…' : '确认删除思考链'}</button></div></div> : <button type="button" className="workbench-reasoning-delete" onClick={() => setConfirmingReasoningDelete(true)}>删除思考链</button>
+                                    )}
+                                  </div>}
+                                </div>
+                              )}
+                            </article>
+                          ))}
+                        </div>
+                      )}
                     </details>
                   )}
                   </>

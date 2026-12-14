@@ -385,6 +385,48 @@ function runStatusLabel(status: WorkbenchRunStatus | undefined): string | undefi
   return labels[status]
 }
 
+function mapRunFailure(
+  status: WorkbenchRunStatus | undefined,
+  runId: string | null,
+  errorCategory: string | null | undefined,
+): WorkbenchTimelineEvent | null {
+  if (status !== 'FAILED' || !runId) return null
+  const explanations: Record<string, { reason: string; nextStep: string }> = {
+    SANDBOX_PROVIDER_UNAVAILABLE: {
+      reason: '沙箱执行环境当前不可用。任务尚未执行，也没有回退到 Worker 宿主机。',
+      nextStep: '联系管理员完成沙箱后端部署和验收，再重新提交。',
+    },
+    SANDBOX_RUNTIME_CAPABILITY_UNSUPPORTED: {
+      reason: '当前沙箱不支持此任务需要的执行能力。任务没有在 Worker 宿主机执行。',
+      nextStep: '联系管理员检查沙箱后端能力和员工运行策略。',
+    },
+    ENGINE_CONFIGURATION_REQUIRED: {
+      reason: '员工的模型运行配置暂不可用，任务未能完成。',
+      nextStep: '联系管理员检查 Engine、ModelRoute 和凭据配置。',
+    },
+    SANDBOX_RUNTIME_EXECUTION_FAILED: {
+      reason: '沙箱内执行失败，未生成可用结果。',
+      nextStep: '展开运行日志查看脱敏步骤；确认操作安全后再重新提交。',
+    },
+  }
+  const explanation = errorCategory
+    ? explanations[errorCategory]
+    : undefined
+  const safeExplanation = explanation ?? {
+    reason: '本轮任务执行失败，当前没有可展示的详细原因。',
+    nextStep: '展开运行日志，或联系管理员排查。',
+  }
+  return {
+    id: `run-failure-${runId}`,
+    role: 'run',
+    label: '运行失败',
+    status: '失败',
+    text: `失败原因：${safeExplanation.reason}\n下一步：${safeExplanation.nextStep}`,
+    internal: false,
+    alert: true,
+  }
+}
+
 function readableToolName(toolName: string | undefined): string {
   const names: Record<string, string> = {
     dolphinscheduler_projects_list: '读取 DolphinScheduler 项目列表',
@@ -726,6 +768,11 @@ export function ConversationWorkbenchPage() {
   }))
   const messages: WorkbenchTimelineEvent[] = (messagesQuery.data?.items ?? []).map(mapMessage)
   const traceEvents = mapTrace(traceQuery.data, runStatus)
+  const failureSummary = mapRunFailure(
+    runStatus,
+    runId,
+    runQuery.data?.id === runId ? runQuery.data.error_category : undefined,
+  )
   const persistedAssistantTexts = new Set(
     messages.filter((event) => event.role === 'assistant').map((event) => event.text),
   )
@@ -756,7 +803,12 @@ export function ConversationWorkbenchPage() {
     })
   }
   const runResultEvents = [...runResultEventsById.values()]
-  const timeline = [...messages, ...traceEvents, ...runResultEvents]
+  const timeline = [
+    ...messages,
+    ...(failureSummary ? [failureSummary] : []),
+    ...traceEvents,
+    ...runResultEvents,
+  ]
   const snapshot = snapshotFromRun(runQuery.data, selectedConversation)
   const approval = approvalQuery.data
   const authorizedApproval = approval?.requested_by === fakeUser ? approval : undefined

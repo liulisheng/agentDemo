@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="员工 Run 失败原因与安全下一步提示静态原型">
+  <title>员工对话失败反馈 · Agent Platform</title>
+  <style>
+    :root{color-scheme:light;--ink:#183330;--muted:#647672;--line:#d6e2de;--canvas:#edf3f1;--paper:#fff;--pine:#21645a;--pine-soft:#e7f2ee;--amber:#a86b12;--amber-soft:#fff5df;--rust:#9b4c3f;--rust-soft:#fff4f0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font-size:14px;line-height:1.5}button,select{font:inherit;color:inherit}.app{display:grid;min-height:100vh;grid-template-columns:206px minmax(0,1fr)}.nav{display:flex;flex-direction:column;gap:14px;padding:16px 10px;border-right:1px solid var(--line);background:var(--paper)}.brand{display:flex;align-items:center;gap:9px;padding:4px 7px;font-size:13px;font-weight:800}.mark{display:grid;width:29px;height:29px;place-items:center;border-radius:8px;color:#fff;background:var(--pine)}.nav-label{padding:0 8px;color:var(--muted);font-size:10px;font-weight:750}.nav-list{display:grid;gap:4px}.nav-list a{padding:8px 10px;border-radius:7px;color:#46575d;text-decoration:none;font-size:11px;font-weight:650}.nav-list a[aria-current=page]{color:var(--pine);background:var(--pine-soft)}.nav-note{margin-top:auto;padding:10px;color:var(--muted);font-size:10px}.main{min-width:0}.topbar{display:flex;align-items:center;justify-content:space-between;min-height:64px;padding:9px 22px;border-bottom:1px solid var(--line);background:var(--paper)}.topbar small{color:var(--muted)}.topbar strong{font-size:12px}.page{padding:16px 20px 28px}.heading{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:14px}.kicker{color:var(--pine);font-size:10px;font-weight:700}.heading h1{margin:3px 0;font-size:23px;font-weight:650}.heading p{margin:0;color:var(--muted);font-size:11px}.grid{display:grid;min-width:0;grid-template-columns:minmax(210px,245px) minmax(360px,1fr) minmax(265px,300px);gap:10px}.panel{min-width:0;border:1px solid var(--line);border-radius:11px;background:var(--paper)}.list,.snapshot{display:grid;align-content:start;gap:9px;padding:13px}.list h2,.snapshot h2{margin:0;font-size:13px}.small{color:var(--muted);font-size:9px}.conversation{display:grid;gap:4px;padding:10px;border:1px solid #c8ddd6;border-left:3px solid var(--pine);border-radius:8px;background:var(--pine-soft);font-size:10px}.conversation span{color:var(--muted);font-size:9px}.timeline{display:flex;flex-direction:column;overflow:hidden}.timeline-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:60px;padding:10px 16px;border-bottom:1px solid var(--line)}.timeline-head strong{font-size:13px}.state{padding:4px 7px;border-radius:6px;color:var(--pine);background:var(--pine-soft);font-size:9px;font-weight:650;white-space:nowrap}.state.failed{color:var(--rust);background:var(--rust-soft)}.timeline-body{display:grid;flex:1;align-content:start;gap:2px;overflow:auto;padding:18px}.event{display:grid;grid-template-columns:12px minmax(0,1fr);gap:9px;padding-bottom:17px}.dot{width:9px;height:9px;margin-top:5px;border:2px solid #86a89c;border-radius:50%}.event.user .dot{border-color:#d29a3b}.event-meta{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:9px}.event p{margin:4px 0;color:var(--ink);font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}.failure{display:grid;gap:5px;margin:2px 0 10px 21px;padding:11px 12px;border-left:3px solid var(--rust);border-radius:0 8px 8px 0;color:#743a32;background:var(--rust-soft)}.failure[hidden],.success[hidden],.loading[hidden],.no-access[hidden]{display:none}.failure strong,.success strong,.loading strong,.no-access strong{font-size:11px}.failure p,.success p,.loading p,.no-access p{margin:0;font-size:10px;line-height:1.55}.success,.loading,.no-access{display:grid;gap:5px;margin:2px 0 10px 21px;padding:11px 12px;border-left:3px solid var(--pine);border-radius:0 8px 8px 0;color:#285e53;background:var(--pine-soft)}.loading{border-left-color:var(--amber);color:#6f5928;background:var(--amber-soft)}.details{margin:0 0 4px 21px;border:1px solid var(--line);border-radius:8px;background:#fbfdfc}.details summary{padding:9px 11px;color:var(--pine);font-size:10px;font-weight:700;cursor:pointer}.details[open] summary{border-bottom:1px solid var(--line)}.details p{margin:8px 11px;color:var(--muted);font-size:9px}.composer{display:grid;gap:7px;padding:11px 13px;border-top:1px solid var(--line);background:#fbfdfc}.composer label{color:var(--muted);font-size:10px;font-weight:650}.composer textarea{width:100%;min-height:64px;padding:8px 9px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:11px}.composer-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:9px}.composer-foot button,.button{min-height:32px;padding:5px 11px;border:1px solid var(--pine);border-radius:7px;color:#fff;background:var(--pine);font-size:10px;font-weight:650}.controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;padding:9px 11px;border:1px dashed #b8c9c2;border-radius:8px;background:#f8fbfa}.controls label{color:var(--muted);font-size:10px}.controls select{min-height:30px;padding:4px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:10px}.snapshot .row{display:grid;gap:3px;padding-top:8px;border-top:1px solid #eaf0ed}.snapshot .row span{color:var(--muted);font-size:9px}.snapshot .row strong{font-size:10px}.badge{width:max-content;padding:4px 7px;border-radius:5px;color:var(--pine);background:var(--pine-soft);font-size:9px}.footer{margin-top:10px;color:var(--muted);font-size:9px}
+    @media(max-width:1080px){.grid{grid-template-columns:minmax(195px,230px) minmax(0,1fr)}.snapshot{grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr))}.snapshot h2,.snapshot .badge{grid-column:1/-1}}
+    @media(max-width:740px){.app{grid-template-columns:1fr}.nav{gap:7px;padding:8px;border-right:0;border-bottom:1px solid var(--line)}.nav-list{display:flex;overflow:auto}.nav-list a{white-space:nowrap}.topbar{padding:8px 12px}.page{padding:11px}.heading{align-items:stretch;flex-direction:column}.grid{grid-template-columns:1fr}.list{max-height:180px;overflow:auto}.timeline{min-height:480px}.timeline-body{max-height:62vh}.snapshot{grid-template-columns:1fr}.snapshot h2,.snapshot .badge{grid-column:auto}.composer-foot{align-items:stretch;flex-direction:column}.composer-foot button{width:100%}.controls{align-items:stretch;flex-direction:column}.controls select{width:100%}}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside class="nav">
+    <div class="brand"><span class="mark">A</span><span>Agent Platform</span></div>
+    <div class="nav-label">运行</div>
+    <nav class="nav-list" aria-label="运行导航"><a href="#">运行工作台</a><a href="#" aria-current="page">数字员工对话</a><a href="#">团队协作</a></nav>
+    <div class="nav-label">管理</div>
+    <nav class="nav-list" aria-label="管理导航"><a href="#">数字员工</a><a href="#">资源中心</a><a href="#">模型管理</a></nav>
+    <p class="nav-note">静态演示，不连接真实服务。</p>
+  </aside>
+  <div class="main">
+    <header class="topbar"><div><small>当前租户</small><br><strong>租户 A · 数仓空间</strong></div><div><small>当前身份</small>　<strong>租户 A · 管理员</strong></div></header>
+    <main class="page">
+      <header class="heading"><div><div class="kicker">员工执行 / 工作台</div><h1>对话工作区</h1><p>任务结果优先；失败时说明原因、执行影响和下一步。</p></div><button class="button" type="button">运行配置 · v15</button></header>
+      <div class="controls" aria-label="原型状态预览">
+        <label for="preview-state">演示状态</label>
+        <select id="preview-state">
+          <option value="sandbox">沙箱不可用 · 无 Trace</option>
+          <option value="capability">沙箱能力不支持</option>
+          <option value="config">模型配置不可用</option>
+          <option value="runtime">沙箱执行失败</option>
+          <option value="unknown">未知错误类别</option>
+          <option value="loading">运行详情加载失败</option>
+          <option value="success">正常完成</option>
+          <option value="private">无权查看对话</option>
+        </select>
+      </div>
+      <article class="no-access" id="access-summary" role="alert" hidden><strong>无法查看此对话</strong><p>当前身份没有该 Conversation 的访问权限；不会显示 Run、错误类别或 Trace 内容。</p></article>
+      <div class="grid" id="workbench-grid">
+        <section class="panel list" aria-label="对话列表"><div><span class="small">对话</span><h2>最近工作</h2></div><article class="conversation"><strong>Docker 验收样例</strong><span id="list-status">刚刚 · 执行失败</span></article></section>
+        <section class="panel timeline" aria-label="对话与执行进展">
+          <header class="timeline-head"><div><span class="small">当前任务</span><br><strong>新对话 12/14 20:23</strong></div><span class="state failed" id="run-status">执行失败</span></header>
+          <div class="timeline-body" aria-label="消息与有用进展，可滚动" tabindex="0">
+            <article class="event user"><span class="dot"></span><div><div class="event-meta"><strong>你</strong><time>20:24:05</time></div><p>请检查当前运行环境。</p></div></article>
+            <article class="failure" id="failure-summary" role="alert">
+              <strong>运行失败 · 沙箱执行环境不可用</strong>
+              <p id="failure-reason">失败原因：沙箱执行环境当前不可用。任务尚未执行，也没有回退到 Worker 宿主机。</p>
+              <p id="failure-next">下一步：联系管理员完成沙箱后端部署和验收，再重新提交。</p>
+            </article>
+            <article class="success" id="success-summary" role="status" hidden><strong>任务已完成</strong><p>员工返回的结果会显示在这里。</p></article>
+            <article class="loading" id="loading-summary" role="status" hidden><strong>暂时无法读取失败详情</strong><p>Run 状态仍为失败；当前没有可展示的类别说明。稍后刷新或联系管理员检查。</p></article>
+            <details class="details" id="run-logs">
+              <summary>查看运行日志（0 条）</summary>
+              <p id="log-empty">该 Run 尚无可用运行日志；失败原因已显示在对话时间线中。如需进一步排查，请联系管理员。</p>
+            </details>
+          </div>
+          <form class="composer" onsubmit="return false"><label for="prompt">提交任务</label><textarea id="prompt" placeholder="描述你要完成的任务…"></textarea><div class="composer-foot"><span>失败提示不包含原始异常、凭据、Prompt 或宿主路径。</span><button type="button">提交任务</button></div></form>
+        </section>
+        <aside class="panel snapshot" aria-label="Run 快照与租户上下文"><div><h2>本次 Run 快照</h2><span class="badge">只读</span></div><div class="row"><span>数字员工</span><strong>数据整理助手 · v3</strong></div><div class="row"><span>Session</span><strong>sess-demo-014</strong></div><div class="row"><span>执行策略</span><strong>必须使用沙箱 · 每个 Conversation 隔离</strong></div><div class="row"><span>后端状态</span><strong>Docker Provider · unavailable</strong></div></aside>
+      </div>
+      <p class="footer">演示数据 · 失败 Run 原因始终可见 · 原始异常和凭据不会显示 · 不自动重试</p>
+    </main>
+  </div>
+</div>
+<script>
+  const states = {
+    sandbox: { reason: '沙箱执行环境当前不可用。任务尚未执行，也没有回退到 Worker 宿主机。', next: '联系管理员完成沙箱后端部署和验收，再重新提交。', label: '执行失败', failed: true, logs: 0 },
+    capability: { reason: '当前沙箱不支持此任务需要的执行能力。任务没有在 Worker 宿主机执行。', next: '联系管理员检查沙箱后端能力和员工运行策略。', label: '执行失败', failed: true, logs: 0 },
+    config: { reason: '员工的模型运行配置暂不可用，任务未能完成。', next: '联系管理员检查 Engine、ModelRoute 和凭据配置。', label: '执行失败', failed: true, logs: 0 },
+    runtime: { reason: '沙箱内执行失败，未生成可用结果。', next: '展开运行日志查看脱敏步骤；确认操作安全后再重新提交。', label: '执行失败', failed: true, logs: 3 },
+    unknown: { reason: '本轮任务执行失败，当前没有可展示的详细原因。', next: '展开运行日志，或联系管理员排查。', label: '执行失败', failed: true, logs: 0 },
+  }
+  const select = document.getElementById('preview-state')
+  const failure = document.getElementById('failure-summary')
+  const success = document.getElementById('success-summary')
+  const loading = document.getElementById('loading-summary')
+  const noAccess = document.getElementById('access-summary')
+  const workbench = document.getElementById('workbench-grid')
+  const logs = document.getElementById('run-logs')
+  function render() {
+    const state = select.value
+    const value = states[state]
+    const normalFailure = Boolean(value)
+    failure.hidden = !normalFailure
+    success.hidden = state !== 'success'
+    loading.hidden = state !== 'loading'
+    noAccess.hidden = state !== 'private'
+    workbench.hidden = state === 'private'
+    logs.hidden = state === 'success' || state === 'loading' || state === 'private'
+    if (value) {
+      document.getElementById('failure-reason').textContent = `失败原因：${value.reason}`
+      document.getElementById('failure-next').textContent = `下一步：${value.next}`
+      document.getElementById('run-status').textContent = value.label
+      document.getElementById('list-status').textContent = '刚刚 · 执行失败'
+      document.querySelector('#run-logs summary').textContent = `查看运行日志（${value.logs} 条）`
+      document.getElementById('log-empty').textContent = value.logs === 0
+        ? '该 Run 尚无可用运行日志；失败原因已显示在对话时间线中。如需进一步排查，请联系管理员。'
+        : '运行日志只显示脱敏步骤；供应商响应正文、凭据和宿主路径不会展示。'
+      document.getElementById('run-status').classList.add('failed')
+    } else {
+      document.getElementById('run-status').textContent = state === 'success' ? '已完成' : '执行失败'
+      document.getElementById('list-status').textContent = state === 'success' ? '刚刚 · 已完成' : '刚刚 · 执行失败'
+      document.getElementById('run-status').classList.toggle('failed', state !== 'success')
+    }
+    logs.open = false
+  }
+  select.addEventListener('change', render)
+  render()
+</script>
+</body>
+</html>

@@ -27,6 +27,7 @@ from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
 from agent_platform.adapters.sandbox.docker import DockerSandboxProvider
 from agent_platform.adapters.sandbox.fake import FakeSandboxProvider
 from agent_platform.adapters.sandbox.kubernetes import KubernetesSandboxProvider
+from agent_platform.adapters.sandbox.remote_docker import RemoteDockerSandboxProvider
 from agent_platform.adapters.secrets import EnvironmentSecretProvider
 from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
 from agent_platform.api.routes import router
@@ -187,10 +188,18 @@ def create_app(
         resolved_sandbox_repository = MySqlSandboxInstanceRepository(connection_factory)
     resolved_sandbox_repository = resolved_sandbox_repository or InMemorySandboxInstanceRepository()
     if sandbox_provider_registry is None:
-        providers = (
-            [FakeSandboxProvider()]
-            if resolved_mode == "fake"
-            else [
+        if resolved_mode == "fake":
+            providers = [FakeSandboxProvider()]
+        elif os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONTROLLER_URL", "").strip():
+            providers = [
+                RemoteDockerSandboxProvider(
+                    os.environ["AGENT_PLATFORM_DOCKER_SANDBOX_CONTROLLER_URL"],
+                    os.environ.get("AGENT_PLATFORM_SANDBOX_CONTROLLER_TOKEN", ""),
+                    runtime_image_ref=os.environ.get("AGENT_PLATFORM_SANDBOX_IMAGE", ""),
+                )
+            ]
+        else:
+            providers = [
                 DockerSandboxProvider(
                     attested=os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_ATTESTED") == "1",
                     runtime_execution_attested=(
@@ -198,7 +207,6 @@ def create_app(
                     ),
                 )
             ]
-        )
         if (
             resolved_mode != "fake"
             and os.environ.get("AGENT_PLATFORM_KUBERNETES_PROVIDER_ENABLED") == "1"

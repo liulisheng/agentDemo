@@ -257,6 +257,10 @@ body { margin: 0; min-width: 320px; }
 .workbench-event-tool .workbench-event-marker { border-color: var(--wb-pine); background: var(--wb-pine-soft); }
 .workbench-event-label { color: var(--wb-muted); font-size: 11px; font-weight: 650; }
 .workbench-event-content p { margin: 5px 0 0; color: var(--wb-ink); font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workbench-event-alert .workbench-event-content { padding: 10px 12px; border-left: 3px solid var(--wb-rust); border-radius: 0 8px 8px 0; background: #fff4f0; }
+.workbench-event-alert .workbench-event-label, .workbench-event-alert .workbench-event-content p { color: #743a32; }
+.workbench-event-alert .workbench-event-label { font-weight: 700; }
+.workbench-event-alert .workbench-event-status { color: #743a32; font-weight: 650; }
 .workbench-inline-download { display: inline-flex; align-items: center; min-height: 25px; margin: 2px 0; padding: 2px 8px; border: 1px solid #c8ddd6; border-radius: 6px; color: #1673d1; background: #fbfdfc; font: inherit; font-weight: 650; text-align: left; text-decoration: none; cursor: pointer; }
 .workbench-inline-download:hover { border-color: var(--wb-pine); background: var(--wb-pine-soft); }
 .workbench-inline-download:focus-visible { outline: 2px solid #78b4a4; outline-offset: 2px; border-radius: 6px; }
@@ -327,6 +331,7 @@ body { margin: 0; min-width: 320px; }
 .workbench-internal-details { margin: 2px 0 12px 28px; border: 1px solid var(--wb-line); border-radius: 10px; background: #f7faf8; }
 .workbench-internal-details summary { display: flex; align-items: center; gap: 8px; padding: 10px 12px; color: var(--wb-pine); font-size: 12px; font-weight: 650; cursor: pointer; }
 .workbench-internal-details summary:focus-visible { outline: 2px solid var(--wb-pine); outline-offset: 2px; }
+.workbench-internal-empty { margin: 10px 12px 12px; color: var(--wb-muted); font-size: 12px; line-height: 1.5; }
 .workbench-internal-intro { margin: 0; padding: 0 12px 10px; color: var(--wb-muted); font-size: 11px; line-height: 1.5; }
 .workbench-internal-list { display: grid; padding: 0 12px 8px; }
 .workbench-internal-event { display: grid; gap: 3px; padding: 9px 0; border-top: 1px solid var(--wb-line); }

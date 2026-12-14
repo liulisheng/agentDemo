@@ -1,0 +1,16 @@
+ARG CONTROL_PLANE_IMAGE=agent-platform/control-plane-api:local
+ARG DOCKER_CLI_PACKAGE_VERSION=26.1.5+dfsg1-9+deb13u1+b1
+
+FROM ${CONTROL_PLANE_IMAGE}
+USER 0:0
+ARG DOCKER_CLI_PACKAGE_VERSION
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends "docker-cli=${DOCKER_CLI_PACKAGE_VERSION}" \
+    && docker --version \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/src/agent_platform/adapters/sandbox/controller_protocol.py /app/backend/src/agent_platform/adapters/sandbox/controller_protocol.py
+COPY backend/src/agent_platform/adapters/sandbox/controller_server.py /app/backend/src/agent_platform/adapters/sandbox/controller_server.py
+ENV AGENT_PLATFORM_CONTROLLER_DOCKER_BINARY=/usr/bin/docker \
+    HOME=/tmp
+EXPOSE 8765
+CMD ["uvicorn", "agent_platform.adapters.sandbox.controller_server:app", "--host", "0.0.0.0", "--port", "8765", "--ws", "websockets", "--ws-max-size", "33554437", "--log-level", "warning", "--no-access-log"]
