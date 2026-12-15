@@ -69,7 +69,7 @@ sequenceDiagram
 
 ### 索引、API 与并发
 
-新增 migration `docs/migrations/V018__personal_run_queue_index.sql`，为现有 `runs` 增加 `idx_run_submitter_queue(platform_id,tenant_id,submitted_by_user_id,state,created_at,run_id)`，写中文 index COMMENT；不新增表/字段，不改历史 migration 或表列 COMMENT。MySQL 集成验证 `information_schema.STATISTICS` 和 `EXPLAIN`。
+新增 migration `docs/migrations/V018__personal_run_queue_index.sql`，为现有 `runs` 增加 `idx_run_submitter_queue(platform_id,tenant_id,state,submitted_by_user_id,created_at,run_id)`，写中文 index COMMENT。将 state 放在 submitter 前面，使该索引不会替代 `fk_run_submitter(platform_id,tenant_id,submitted_by_user_id)` 的外键支持索引；回滚时只需删除新索引。不新增表/字段，不改历史 migration 或表列 COMMENT。MySQL 集成验证 `information_schema.STATISTICS` 和 `EXPLAIN`。
 
 取消继续使用现有 `POST /api/v1/runs/{run_id}/cancel`。它以数据库事务和行锁重新校验 submitter/state；QUEUED→CANCELLED，STARTING/RUNNING→CANCELLING。前端仅在响应确认 CANCELLED 后移除；返回 CANCELLING 时明确显示“Run 已开始，正在取消”，终态显示真实状态。重复请求不重新运行 Runtime。
 
@@ -118,6 +118,7 @@ sequenceDiagram
 
 ## 已验证项、未验证项和验证命令
 
-- 已读现有 Conversation/Run/API/身份规格、submitter-only cancel 实现和 React 工作台/HTML 原型；取消接口支持 QUEUED 与领取竞态。
-- 未验证新队列 SQL、索引执行计划、真实工作台查询/取消。实施阶段执行 `PYTHONPATH=src python -m pytest tests/test_my_queued_runs.py tests/test_extended_api.py tests/test_run_worker_repository_contract.py -q`、`npm test -- --run src/features/platform/ConversationWorkbenchPage.test.tsx`、`npm run build`、Compose `config --quiet`、`openspec validate my-queued-runs --strict` 和 `git diff --check`。
-- MySQL integration 另用 `information_schema.STATISTICS` 检查索引列/COMMENT，用 `EXPLAIN` 确认索引命中，并覆盖跨用户/租户隔离、游标稳定性和取消竞态。
+- 已验证：个人队列 Repository/API/取消回归与 migration 单测 68 passed；disposable MySQL migration runner 和个人队列 FIFO/隔离/取消集成合计 26 passed；Workbench React 测试 37 passed、Vite build、Ruff、OpenSpec strict、`git diff --check` 通过。
+- MySQL integration 使用 `information_schema.STATISTICS` 检查索引列/COMMENT，以 `EXPLAIN` 确认索引命中，并覆盖跨用户/租户隔离、游标稳定性、取消后不再领取。完整结果记录在 `docs/验证记录.md`。
+- 本地发布验收：主库无 QUEUED/STARTING/RUNNING/CANCELLING Run 时先备份，再从 schema version 17 应用 V018 到 18；Backend、3 个 Worker、Approval Worker 和 Web 已使用当前工作区重建并健康运行。`/api/health` 返回 ok，服务的 JS bundle 含“排队任务”和“取消排队”文案，`information_schema.STATISTICS` 显示 V018 六列及中文 COMMENT。
+- Chrome 已在本地员工对话页面点击队列入口，确认空队列弹框背景为不透明白色。尚未在真实浏览器中取消一项排队任务；取消和领取竞态由自动化测试覆盖。真实身份中心、生产存储和多节点 Worker 仍不在本期范围。

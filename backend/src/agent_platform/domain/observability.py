@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 
 TraceId = str
@@ -196,6 +197,7 @@ class RunRecord:
     prompt_digest: str
     snapshot: RunSnapshot
     status: RuntimeStatus
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC), repr=False, compare=False)
     result_text: str = ""
     result_ref: str | None = None
     runtime_reference: RuntimeReference | None = None

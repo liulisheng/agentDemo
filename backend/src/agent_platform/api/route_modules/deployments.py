@@ -236,6 +236,35 @@ def create_run(
     )
 
 
+@router.get("/runs/queued")
+def list_queued_runs(
+    identity: Identity,
+    service: ControlPlane,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: Annotated[str | None, Query(max_length=2048)] = None,
+) -> dict[str, object]:
+    """返回当前提交者的单员工排队 Run 摘要；不返回消息或执行正文。"""
+
+    page = service.list_queued_runs(identity, limit=limit, cursor=cursor)
+    return {
+        "items": [
+            {
+                "run_id": item.run_id,
+                "status": "QUEUED",
+                "session_id": item.session_id,
+                "employee_id": item.employee_id,
+                "employee_name": item.employee_name,
+                "conversation_id": item.conversation_id,
+                "conversation_title": item.conversation_title,
+                "created_at": item.created_at.isoformat(),
+            }
+            for item in page.items
+        ],
+        "next_cursor": page.next_cursor,
+        "total": page.total,
+    }
+
+
 @router.post("/runs/{run_id}/cancel")
 def cancel_run(run_id: str, identity: Identity, service: ControlPlane) -> dict[str, object]:
     """由 Run 提交者请求取消；已领取任务由持有租约的 Worker 执行取消。"""

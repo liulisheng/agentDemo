@@ -140,6 +140,7 @@ V017_SENTINEL_OBJECTS = frozenset({"tenant_execution_isolation_defaults", "sandb
 V017_DEPLOYMENT_COLUMNS = frozenset({"execution_isolation_policy_json"})
 V017_DEFAULT_COLUMNS = frozenset({"policy_version", "policy_json", "created_by"})
 V017_SANDBOX_COLUMNS = frozenset({"owner_user_hash", "scope_type", "scope_key_hash", "policy_fingerprint", "policy_version", "provider_kind", "runtime_class", "provider_ref", "status", "current_run_id", "current_worker_id", "fencing_token", "lease_expires_at", "idle_expires_at"})
+V018_RUN_INDEXES = frozenset({"idx_run_submitter_queue"})
 V001_SENTINEL_OBJECTS = frozenset(
     {"schema_version", "platforms", "tenants", "users", "sessions", "runs", "audit_events"}
 )
@@ -171,6 +172,7 @@ class MigrationBaseline:
     checksum_history_available: bool = False
     schema_columns: Mapping[str, frozenset[str]] = field(default_factory=dict)
     introspection_available: bool = False
+    schema_indexes: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +239,15 @@ class MySqlMigrationStateReader:
                 table_name, column_name = self._two_values(row)
                 columns.setdefault(str(table_name), set()).add(str(column_name))
 
+            indexes: dict[str, set[str]] = {}
+            cursor.execute(
+                "SELECT table_name, index_name FROM information_schema.statistics "
+                "WHERE table_schema = DATABASE()"
+            )
+            for row in cursor.fetchall():
+                table_name, index_name = self._two_values(row)
+                indexes.setdefault(str(table_name), set()).add(str(index_name))
+
             schema_version: int | None = None
             if "schema_version" in tables:
                 cursor.execute("SELECT MAX(version) FROM schema_version")
@@ -265,6 +276,7 @@ class MySqlMigrationStateReader:
                 checksum_history_available=checksum_history_complete,
                 schema_columns={name: frozenset(values) for name, values in columns.items()},
                 introspection_available=True,
+                schema_indexes={name: frozenset(values) for name, values in indexes.items()},
             )
         finally:
             cursor.close()
@@ -397,6 +409,30 @@ class MigrationPreflight:
         current = baseline.schema_version
         warnings: list[str] = []
         errors: list[str] = []
+
+        # V018 只新增索引；在检查历史 schema 前先识别该唯一 marker，避免
+        # 索引已创建但 schema_version 未提交时继续执行并触发重复索引错误。
+        if baseline.introspection_available:
+            run_indexes = baseline.schema_indexes.get("runs", frozenset())
+            found_v018_indexes = run_indexes.intersection(V018_RUN_INDEXES)
+            if found_v018_indexes and found_v018_indexes != V018_RUN_INDEXES:
+                return MigrationPreflightResult(
+                    PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                    current,
+                    errors=("partial_v018_schema:" + ",".join(sorted(V018_RUN_INDEXES - found_v018_indexes)),),
+                )
+            if found_v018_indexes and (current is None or current < 18):
+                return MigrationPreflightResult(
+                    PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                    current,
+                    errors=("v018_index_present_without_schema_version",),
+                )
+            if current is not None and current >= 18 and found_v018_indexes != V018_RUN_INDEXES:
+                return MigrationPreflightResult(
+                    PreflightAction.BLOCK_PARTIAL_MIGRATION,
+                    current,
+                    errors=("partial_v018_schema:missing_idx_run_submitter_queue",),
+                )
 
         for version, applied_checksum in sorted(baseline.applied_checksums.items()):
             expected = self._checksums.get(version)

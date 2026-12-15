@@ -877,3 +877,178 @@ def test_mysql_run_worker_processes_a_persisted_conversation_turn_and_fences_sta
         (),
         None,
     )
+
+
+def test_mysql_personal_run_queue_is_submitter_scoped_and_paginates_fifo(mysql_conversation_database) -> None:
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from agent_platform.adapters.identity.fake import FakeIdentityProvider
+    from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
+    from agent_platform.application.catalog_service import CatalogService
+    from agent_platform.application.control_plane import ControlPlaneService
+    from agent_platform.application.conversations import ConversationService
+    from agent_platform.domain.catalog import SkillType
+    from agent_platform.domain.common import generate_database_id
+    from agent_platform.domain.identity import IdentityContext
+    from agent_platform.infrastructure.mysql_catalog import MySqlCatalogRepository
+    from agent_platform.infrastructure.mysql_conversations import MySqlConversationRepository
+    from agent_platform.infrastructure.mysql_execution import MySqlExecutionRepository
+
+    database, config = mysql_conversation_database
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    catalog = CatalogService(MySqlCatalogRepository(connection_factory))
+    skill = catalog.create_skill(identity, "队列查询技能", SkillType.INSTRUCTION, "只读答复", [])
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "队列查询员工", "分析助手", "个人 Run 列表")
+    version = catalog.create_employee_version(
+        identity, employee.employee_id, "回复队列测试", [skill.skill_id], []
+    )
+    catalog.publish_employee_version(identity, employee.employee_id, version.version)
+    deployment = configure_in_memory_deployment(
+        catalog,
+        identity,
+        catalog.deploy(identity, employee.employee_id, version.version),
+    )
+    execution = MySqlExecutionRepository(connection_factory)
+    conversation_repository = MySqlConversationRepository(connection_factory)
+    conversations = ConversationService(conversation_repository)
+    control_plane = ControlPlaneService(
+        catalog,
+        FakeRuntimeAdapter(),
+        persistence=execution,
+        conversation_repository=conversation_repository,
+        conversation_lookup=conversations,
+    )
+
+    own_runs = []
+    for index in range(3):
+        session = control_plane.create_session(identity, deployment.deployment_id)
+        conversation = conversations.create_conversation(
+            identity, f"队列对话 {index + 1}", is_group=False
+        )
+        conversations.bind_agent(
+            identity,
+            conversation.conversation_id,
+            employee.employee_id,
+            employee.name,
+            session.session_id,
+        )
+        run = control_plane.prepare_conversation_turn(
+            identity,
+            session.session_id,
+            conversation.conversation_id,
+            f"safe queue test {index + 1}",
+        )
+        persisted, created = execution.submit_run(identity, run, f"mysql-queue-{index}")
+        assert created
+        own_runs.append(persisted)
+
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute("SELECT CURRENT_TIMESTAMP(6)")
+        tie_time = cursor.fetchone()[0]
+        for offset, run in enumerate(own_runs):
+            cursor.execute(
+                "UPDATE runs SET created_at=%s "
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s",
+                (
+                    tie_time + (timedelta(seconds=1) if offset == 2 else timedelta()),
+                    identity.platform_id,
+                    identity.tenant_id,
+                    run.run_id,
+                ),
+            )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+
+    team = conversations.create_conversation(
+        identity,
+        "团队任务不进入个人队列",
+        is_group=True,
+        conversation_mode="TEAM",
+    )
+    team_run = replace(
+        own_runs[0],
+        run_id=generate_database_id(),
+        prompt_digest="a" * 64,
+        snapshot=replace(own_runs[0].snapshot, conversation_id=team.conversation_id),
+    )
+    execution.submit_run(identity, team_run, "mysql-queue-team")
+
+    member_id = "m" * 26
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO users (platform_id,tenant_id,user_id,external_subject,username,display_name,status) "
+            "VALUES (%s,%s,%s,'queue-member','queue-member','队列成员','ACTIVE')",
+            (identity.platform_id, identity.tenant_id, member_id),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    member = IdentityContext(
+        identity.platform_id,
+        identity.tenant_id,
+        member_id,
+        frozenset({"member"}),
+        auth_source="integration",
+    )
+    other_user_run = replace(
+        own_runs[0],
+        run_id=generate_database_id(),
+        prompt_digest="b" * 64,
+        submitted_by_user_id=member_id,
+        snapshot=replace(
+            own_runs[0].snapshot,
+            conversation_id=None,
+            sandbox_scope_key_hash="",
+            sandbox_owner_user_hash="",
+        ),
+    )
+    execution.submit_run(member, other_user_run, "mysql-queue-other-user")
+
+    first_page = control_plane.list_queued_runs(identity, limit=1)
+    second_page = control_plane.list_queued_runs(
+        identity,
+        limit=1,
+        cursor=first_page.next_cursor,
+    )
+    third_page = control_plane.list_queued_runs(
+        identity,
+        limit=1,
+        cursor=second_page.next_cursor,
+    )
+    member_page = control_plane.list_queued_runs(member, limit=10)
+
+    assert first_page.total == 3
+    assert first_page.next_cursor is not None
+    assert second_page.total == 3
+    assert second_page.next_cursor is not None
+    assert third_page.total == 3
+    assert third_page.next_cursor is None
+    ordered_items = (*first_page.items, *second_page.items, *third_page.items)
+    expected_order = sorted(own_runs[:2], key=lambda run: run.run_id) + [own_runs[2]]
+    assert [item.run_id for item in ordered_items] == [run.run_id for run in expected_order]
+    assert {item.run_id for item in ordered_items} == {
+        run.run_id for run in own_runs
+    }
+    assert all(
+        item.conversation_title and item.employee_name == employee.name
+        for item in ordered_items
+    )
+    assert member_page.total == 1
+    assert member_page.items[0].run_id == other_user_run.run_id
+
+    assert execution.request_run_cancellation(identity, own_runs[0].run_id) == "CANCELLED"
+    assert control_plane.list_queued_runs(identity, limit=10).total == 2
+    for remaining in (*own_runs[1:], team_run):
+        assert execution.request_run_cancellation(identity, remaining.run_id) == "CANCELLED"
+    assert execution.request_run_cancellation(member, other_user_run.run_id) == "CANCELLED"
+    assert execution.claim_next_queued_run(identity.platform_id, "queue-test-worker") is None

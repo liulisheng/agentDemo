@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   approveToolApproval,
   bindConversationAgent,
+  cancelRun,
   createConversation,
   continueConversationAsTeam,
   createSession,
@@ -15,6 +16,7 @@ import {
   getRunTrace,
   getToolApproval,
   listConversationMessages,
+  listQueuedRuns,
   listTeams,
   listConversations,
   listDeployments,
@@ -31,6 +33,7 @@ import {
 import type {
   ConversationApiSummary,
   ConversationMessage,
+  QueuedRunSummary,
   RunDetails,
   RunTrace,
   ReasoningPayload,
@@ -46,6 +49,8 @@ import {
   type WorkbenchSnapshot,
   type WorkbenchTimelineEvent,
   type WorkbenchReasoningPolicy,
+  type WorkbenchQueueNotice,
+  type WorkbenchQueuedRun,
 } from './ConversationWorkbench'
 
 interface EmployeeOption {
@@ -143,6 +148,18 @@ function mapConversation(value: ConversationApiSummary): WorkbenchConversationCo
     employeeName: value.employee.employee_name,
     sessionId: value.session_id,
     runId: value.last_run?.run_id ?? null,
+  }
+}
+
+function mapQueuedRun(value: QueuedRunSummary): WorkbenchQueuedRun {
+  return {
+    runId: value.run_id,
+    sessionId: value.session_id,
+    employeeId: value.employee_id,
+    employeeName: value.employee_name,
+    conversationId: value.conversation_id,
+    conversationTitle: value.conversation_title,
+    createdAt: value.created_at,
   }
 }
 
@@ -488,6 +505,8 @@ export function ConversationWorkbenchPage() {
   const [runtimeConfigOpen, setRuntimeConfigOpen] = useState(false)
   const [reasoningPolicyOpen, setReasoningPolicyOpen] = useState(false)
   const [runtimeConfigNotice, setRuntimeConfigNotice] = useState<string | null>(null)
+  const [queuedRunsOpen, setQueuedRunsOpen] = useState(false)
+  const [queuedRunsNotice, setQueuedRunsNotice] = useState<WorkbenchQueueNotice | null>(null)
   const previousFakeUser = useRef(fakeUser)
   const turnKeys = useRef(new Map<string, string>())
   const approvalKeys = useRef(new Map<string, string>())
@@ -514,6 +533,47 @@ export function ConversationWorkbenchPage() {
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     enabled: Boolean(activeEmployeeId),
+  })
+  const queuedRunsQuery = useInfiniteQuery({
+    queryKey: ['workbench-queued-runs', fakeUser],
+    queryFn: ({ pageParam }) => listQueuedRuns(
+      { limit: 20, cursor: pageParam as string | null },
+      fakeUser,
+    ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    refetchInterval: queuedRunsOpen ? 10_000 : false,
+    retry: 1,
+  })
+  const queuedRuns = useMemo(
+    () => queuedRunsQuery.data?.pages.flatMap((page) => page.items.map(mapQueuedRun)) ?? [],
+    [queuedRunsQuery.data],
+  )
+  const queuedRunsTotal = queuedRunsQuery.data?.pages[0]?.total ?? 0
+  const cancelQueuedRunMutation = useMutation({
+    mutationFn: (runIdToCancel: string) => cancelRun(runIdToCancel, fakeUser),
+    onMutate: () => {
+      setQueuedRunsNotice({ kind: 'info', text: '正在提交取消请求…' })
+    },
+    onSuccess: async (run) => {
+      const status = run.status.toUpperCase()
+      if (status === 'CANCELLED') {
+        setQueuedRunsNotice({ kind: 'success', text: '已取消排队；Worker 不会再领取这项 Run。' })
+      } else if (status === 'CANCELLING') {
+        setQueuedRunsNotice({ kind: 'info', text: 'Run 已被 Worker 领取，正在取消；请稍后查看最新状态。' })
+      } else {
+        setQueuedRunsNotice({ kind: 'info', text: `Run 状态已变为“${runStatusLabel(run.status as WorkbenchRunStatus) ?? run.status}”，队列已刷新。` })
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workbench-queued-runs', fakeUser] }),
+        queryClient.invalidateQueries({ queryKey: ['workbench-run', fakeUser, run.id] }),
+        queryClient.invalidateQueries({ queryKey: ['workbench-conversations', fakeUser] }),
+      ])
+    },
+    onError: () => {
+      setQueuedRunsNotice({ kind: 'error', text: '取消请求失败，排队状态未确认；重试前请刷新队列。' })
+      void queuedRunsQuery.refetch()
+    },
   })
 
   const serverConversations = useMemo(
@@ -634,6 +694,9 @@ export function ConversationWorkbenchPage() {
     setOptimisticConversation(null)
     setActionError(null)
     setRuntimeConfigNotice(null)
+    setQueuedRunsOpen(false)
+    setQueuedRunsNotice(null)
+    cancelQueuedRunMutation.reset()
   }, [fakeUser])
 
   useEffect(() => {
@@ -905,6 +968,24 @@ export function ConversationWorkbenchPage() {
       artifactPreviewError={artifactPreviewQuery.error ? 'Artifact 预览失败，请重试。' : null}
       artifactPreviewOpen={Boolean(previewArtifactId)}
       currentRunId={runId}
+      queuedRuns={queuedRuns}
+      queuedRunsTotal={queuedRunsTotal}
+      queuedRunsLoading={queuedRunsQuery.isLoading}
+      queuedRunsError={queuedRunsQuery.isError ? '排队任务列表读取失败，请重试。' : null}
+      queuedRunsOpen={queuedRunsOpen}
+      queuedRunsHasMore={Boolean(queuedRunsQuery.hasNextPage)}
+      queuedRunsLoadingMore={queuedRunsQuery.isFetchingNextPage}
+      cancelingQueuedRunId={cancelQueuedRunMutation.isPending ? cancelQueuedRunMutation.variables : null}
+      queuedRunsNotice={queuedRunsNotice}
+      onOpenQueuedRuns={() => {
+        setQueuedRunsNotice(null)
+        setQueuedRunsOpen(true)
+        void queuedRunsQuery.refetch()
+      }}
+      onCloseQueuedRuns={() => setQueuedRunsOpen(false)}
+      onRetryQueuedRuns={() => { void queuedRunsQuery.refetch() }}
+      onLoadMoreQueuedRuns={() => { void queuedRunsQuery.fetchNextPage() }}
+      onCancelQueuedRun={(queuedRunId) => cancelQueuedRunMutation.mutate(queuedRunId)}
       onCloseArtifactPreview={() => setPreviewArtifactId(null)}
       onRetryArtifactPreview={() => { void artifactPreviewQuery.refetch() }}
       onRetryWorkspace={() => {

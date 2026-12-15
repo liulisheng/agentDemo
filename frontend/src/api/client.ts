@@ -1748,6 +1748,23 @@ export interface RunDetails {
   }
 }
 
+export interface QueuedRunSummary {
+  run_id: string
+  status: 'QUEUED'
+  session_id: string
+  employee_id: string
+  employee_name: string
+  conversation_id: string | null
+  conversation_title: string | null
+  created_at: string
+}
+
+export interface QueuedRunPage {
+  items: QueuedRunSummary[]
+  next_cursor: string | null
+  total: number
+}
+
 export interface RuntimeOptions {
   reasoning_mode?: 'OFF' | 'AUTO' | 'DEEP'
   reasoning_effort?: 'AUTO' | 'LOW' | 'MEDIUM' | 'HIGH'
@@ -2065,6 +2082,27 @@ export async function submitConversationTurn(
 /** 查询一个已授权 Run 的状态和创建时固定的资源快照。 */
 export async function getRun(runId: string, fakeUser = DEFAULT_FAKE_USER): Promise<RunDetails> {
   return request(`/api/v1/runs/${encodeURIComponent(runId)}`, fakeUser)
+}
+
+/** 查询当前身份提交且仍在排队的单员工 Run；API 不返回任务正文。 */
+export async function listQueuedRuns(
+  input: { limit?: number; cursor?: string | null } = {},
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<QueuedRunPage> {
+  const params = new URLSearchParams()
+  if (input.limit !== undefined) params.set('limit', String(input.limit))
+  if (input.cursor) params.set('cursor', input.cursor)
+  const query = params.toString()
+  const suffix = query ? `?${query}` : ''
+  return request(`/api/v1/runs/queued${suffix}`, fakeUser)
+}
+
+/** 请求取消本人提交的 Run；QUEUED 会直接取消，已领取则可能进入 CANCELLING。 */
+export async function cancelRun(runId: string, fakeUser = DEFAULT_FAKE_USER): Promise<RunDetails> {
+  return request(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, fakeUser, {
+    method: 'POST',
+    body: jsonBody({}),
+  })
 }
 
 /** 读取审批预览；服务端仅向原 Run 提交者返回正文。 */

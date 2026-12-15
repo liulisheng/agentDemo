@@ -11,6 +11,8 @@ const { api, identity } = vi.hoisted(() => ({
     listDeployments: vi.fn(),
     getDigitalEmployee: vi.fn(),
     listConversations: vi.fn(),
+    listQueuedRuns: vi.fn(),
+    cancelRun: vi.fn(),
     createSession: vi.fn(),
     createConversation: vi.fn(),
     bindConversationAgent: vi.fn(),
@@ -65,6 +67,8 @@ beforeEach(() => {
   api.getConversationWorkspace.mockResolvedValue({ conversation_id: 'conversation-1', enabled: true, workspace_id: 'workspace-1' })
   api.listConversationWorkspaceFiles.mockResolvedValue({ conversation_id: 'conversation-1', workspace_status: 'ACTIVE', items: [] })
   api.listConversationArtifacts.mockResolvedValue({ items: [], next_cursor: null })
+  api.listQueuedRuns.mockResolvedValue({ items: [], next_cursor: null, total: 0 })
+  api.cancelRun.mockResolvedValue({ id: 'run-queued-1', session_id: 'session-queued-1', status: 'cancelled', result: '', snapshot: { employee_version: 1, skill_ids: [], tool_ids: [] } })
   api.previewArtifact.mockResolvedValue({ artifact_id: 'artifact-1', filename: 'report.md', content: '预览内容' })
   api.downloadArtifact.mockResolvedValue(new Blob(['file']))
   api.getRunReasoning.mockResolvedValue({ run_id: 'run-1', payload_id: 'payload-1', status: 'AVAILABLE', view: 'ADMIN_DEBUG', engine_name: 'fake', redaction_version: 'USER_SAFE_V1', size_bytes: 24, truncated: false, retention_expires_at: '2026-12-05T00:00:00Z', content: [{ sequence: 1, event_type: 'reasoning/message', text: '正在分析用户请求。' }] })
@@ -178,6 +182,106 @@ function baseApiState() {
   api.getTeam.mockResolvedValue({ items: [] })
   api.listTeamWorkerPools.mockResolvedValue({ items: [] })
 }
+
+test('shows the current user queue across conversations and confirms cancellation', async () => {
+  baseApiState()
+  const queuedRun = {
+    run_id: 'run-queued-1',
+    status: 'QUEUED' as const,
+    session_id: 'session-queued-1',
+    employee_id: 'employee-1',
+    employee_name: '海豚调度数仓开发',
+    conversation_id: 'conversation-queued-1',
+    conversation_title: '工作流超时排查',
+    created_at: new Date(Date.now() - 8.8 * 60_000).toISOString(),
+  }
+  let cancelled = false
+  api.listQueuedRuns.mockImplementation(async () => ({
+    items: cancelled ? [] : [queuedRun],
+    next_cursor: null,
+    total: cancelled ? 0 : 1,
+  }))
+  api.cancelRun.mockImplementation(async (runId: string) => {
+    cancelled = true
+    return {
+      id: runId,
+      session_id: queuedRun.session_id,
+      status: 'CANCELLED',
+      result: '',
+      snapshot: { employee_version: 3, skill_ids: [], tool_ids: [] },
+    }
+  })
+  const user = userEvent.setup()
+  renderPage()
+
+  await user.click(await screen.findByRole('button', { name: '我的排队任务，1 项' }))
+  expect(await screen.findByText('工作流超时排查')).toBeInTheDocument()
+  expect(screen.getByText(/排队 \d+ 分钟|刚刚排队/)).toBeInTheDocument()
+  expect(screen.queryByText(/内部.*正文/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '取消排队' }))
+  expect(await screen.findByText('取消这项排队任务？')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '确认取消' }))
+
+  expect(api.cancelRun).toHaveBeenCalledWith('run-queued-1', 'admin-local')
+  expect(await screen.findByText('已取消排队；Worker 不会再领取这项 Run。')).toBeInTheDocument()
+  expect(await screen.findByText('当前没有排队任务')).toBeInTheDocument()
+})
+
+test('shows a retryable queue error instead of an empty state', async () => {
+  baseApiState()
+  api.listQueuedRuns
+    .mockRejectedValueOnce(new Error('temporary queue failure'))
+    .mockRejectedValueOnce(new Error('temporary queue failure'))
+    .mockResolvedValue({ items: [], next_cursor: null, total: 0 })
+  const user = userEvent.setup()
+  renderPage()
+
+  await user.click(await screen.findByRole('button', { name: '我的排队任务，0 项' }))
+  expect(await screen.findByText('排队列表读取失败；当前列表可能尚未更新。')).toBeInTheDocument()
+  expect(screen.queryByText('当前没有排队任务')).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: '重试' }))
+  expect(await screen.findByText('当前没有排队任务')).toBeInTheDocument()
+})
+
+test('loads a later queue page and explains the Worker claim cancellation race', async () => {
+  baseApiState()
+  const firstRun = {
+    run_id: 'run-queue-page-1', status: 'QUEUED' as const, session_id: 'session-q1',
+    employee_id: 'employee-1', employee_name: '海豚调度数仓开发', conversation_id: 'conversation-q1',
+    conversation_title: '第一页对话', created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+  }
+  const secondRun = {
+    ...firstRun, run_id: 'run-queue-page-2', session_id: 'session-q2', conversation_id: 'conversation-q2',
+    conversation_title: '第二页对话', created_at: new Date(Date.now() - 1 * 60_000).toISOString(),
+  }
+  let firstRunClaimed = false
+  api.listQueuedRuns.mockImplementation(async ({ cursor }: { cursor?: string | null }) => {
+    if (firstRunClaimed && !cursor) return { items: [], next_cursor: null, total: 1 }
+    return cursor
+      ? { items: [secondRun], next_cursor: null, total: 2 }
+      : { items: [firstRun], next_cursor: 'queue-cursor-2', total: 2 }
+  })
+  api.cancelRun.mockImplementation(async () => {
+    firstRunClaimed = true
+    return {
+      id: 'run-queue-page-1', session_id: 'session-q1', status: 'CANCELLING', result: '',
+      snapshot: { employee_version: 3, skill_ids: [], tool_ids: [] },
+    }
+  })
+  const user = userEvent.setup()
+  renderPage()
+
+  await user.click(await screen.findByRole('button', { name: '我的排队任务，2 项' }))
+  expect(await screen.findByText('第一页对话')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '加载更多排队任务' }))
+  expect(await screen.findByText('第二页对话')).toBeInTheDocument()
+  expect(api.listQueuedRuns).toHaveBeenCalledWith({ limit: 20, cursor: 'queue-cursor-2' }, 'admin-local')
+
+  await user.click(screen.getAllByRole('button', { name: '取消排队' })[0])
+  await user.click(screen.getByRole('button', { name: '确认取消' }))
+  expect(await screen.findByText('Run 已被 Worker 领取，正在取消；请稍后查看最新状态。')).toBeInTheDocument()
+})
 
 test('loads tenant scoped Conversation, Run, Trace and exact Approval preview', async () => {
   baseApiState()

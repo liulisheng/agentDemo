@@ -70,7 +70,27 @@ def test_repository_migration_catalog_plans_forward_migrations_after_v003() -> N
     )
 
     assert result.action is PreflightAction.APPLY_MIGRATIONS
-    assert result.migrations_to_apply == ("V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016", "V017")
+    assert result.migrations_to_apply == ("V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016", "V017", "V018")
+
+
+def test_v018_index_without_version_and_version_without_index_block_preflight() -> None:
+    from agent_platform.infrastructure.migrations import V018_RUN_INDEXES
+
+    index_before_version = MigrationPreflight().assess(
+        MigrationBaseline(
+            schema_version=17,
+            introspection_available=True,
+            schema_indexes={"runs": V018_RUN_INDEXES},
+        )
+    )
+    version_without_index = MigrationPreflight().assess(
+        MigrationBaseline(schema_version=18, introspection_available=True)
+    )
+
+    assert index_before_version.action is PreflightAction.BLOCK_PARTIAL_MIGRATION
+    assert index_before_version.errors == ("v018_index_present_without_schema_version",)
+    assert version_without_index.action is PreflightAction.BLOCK_PARTIAL_MIGRATION
+    assert version_without_index.errors == ("partial_v018_schema:missing_idx_run_submitter_queue",)
 
 
 def test_v010_database_plans_team_and_worker_heartbeat_migrations() -> None:
@@ -689,6 +709,8 @@ def test_mysql_state_reader_uses_select_only_and_closes_connection() -> None:
                 self._result = [("schema_version",)]
             elif "information_schema.columns" in query:
                 self._result = [("sessions", "last_message_sequence")]
+            elif "information_schema.statistics" in query:
+                self._result = [("runs", "PRIMARY")]
             elif "MAX(version)" in query:
                 self._result = [(2,)]
             else:
@@ -721,6 +743,7 @@ def test_mysql_state_reader_uses_select_only_and_closes_connection() -> None:
 
     assert baseline.schema_version == 2
     assert baseline.checksum_history_available is False
+    assert baseline.schema_indexes == {"runs": frozenset({"PRIMARY"})}
     assert all(query.lstrip().upper().startswith("SELECT") for query in connection.db_cursor.queries)
     assert connection.db_cursor.closed is True
     assert connection.closed is True

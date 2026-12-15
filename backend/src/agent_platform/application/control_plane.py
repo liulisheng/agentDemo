@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
 import os
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from threading import Event, Lock, Thread, get_ident
 
 from agent_platform.application.catalog_service import CatalogService
 from agent_platform.application.context import BusinessContextAssembler
 from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
+from agent_platform.application.conversations import ConversationService
 from agent_platform.application.engine_providers import (
     EngineProviderRegistry,
     validate_profile_worker_policy,
@@ -43,7 +46,7 @@ from agent_platform.domain.catalog import (
 )
 from agent_platform.domain.common import DomainError, generate_database_id
 from agent_platform.domain.context import BusinessContextPolicy
-from agent_platform.domain.conversations import Message, MessageSource
+from agent_platform.domain.conversations import ConversationMode, Message, MessageSource
 from agent_platform.domain.deployment_runtime import DeploymentRuntimeConfig, RuntimeOptions
 from agent_platform.domain.execution import RuntimeReference, RuntimeStatus, UsageRecord
 from agent_platform.domain.execution_isolation import ExecutionIsolationMode, SandboxReuseScope
@@ -67,7 +70,11 @@ from agent_platform.domain.reasoning_debug import (
     ReasoningView,
 )
 from agent_platform.ports.conversation_repository import ConversationRepository
-from agent_platform.ports.execution_repository import AssistantMessageRef, ExecutionRepository
+from agent_platform.ports.execution_repository import (
+    AssistantMessageRef,
+    ExecutionRepository,
+    QueuedRunSummary,
+)
 from agent_platform.ports.mcp import McpRepository
 from agent_platform.ports.model_provider import ModelAuthorizationProvider
 from agent_platform.ports.resource_center import ResourceCenterRepository
@@ -91,6 +98,15 @@ from agent_platform.ports.workspaces import SandboxProfile
 _logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class QueuedRunPage:
+    """工作台个人队列的摘要页，不包含 Run 正文或运行凭据。"""
+
+    items: tuple[QueuedRunSummary, ...]
+    next_cursor: str | None
+    total: int
+
+
 class ControlPlaneService:
     """按 Session 固定的 EngineProvider 执行 Run，并保存租户级 Trace。"""
 
@@ -103,6 +119,7 @@ class ControlPlaneService:
         resource_center_repository: ResourceCenterRepository | None = None,
         mcp_repository: McpRepository | None = None,
         conversation_repository: ConversationRepository | None = None,
+        conversation_lookup: ConversationService | None = None,
         model_authorization_provider: ModelAuthorizationProvider | None = None,
         runtime_defaults: RuntimeDefaultsService | None = None,
         engine_providers: EngineProviderRegistry | None = None,
@@ -119,6 +136,7 @@ class ControlPlaneService:
         self.object_store = object_store
         self.mcp_repository = mcp_repository
         self.conversation_repository = conversation_repository
+        self.conversation_lookup = conversation_lookup
         self.workspace_service = workspace_service
         self.workspace_artifact_collector = workspace_artifact_collector
         self.sandbox_lease_service = sandbox_lease_service
@@ -3293,6 +3311,173 @@ class ControlPlaneService:
                 raise
             run = self.persistence.get_run(identity, run_id)
         return self._load_result(identity, run)
+
+    def list_queued_runs(
+        self,
+        identity: IdentityContext,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> QueuedRunPage:
+        """返回当前提交者的单员工 QUEUED Run；服务端身份绑定游标和结果范围。"""
+
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise DomainError("INVALID_ARGUMENT", "limit 必须在 1 到 100 之间")
+        scope_hash = self._queued_runs_scope_hash(identity)
+        decoded_cursor = self._decode_queued_runs_cursor(cursor, scope_hash) if cursor else None
+        repository_query = getattr(self.persistence, "list_queued_runs", None)
+        if callable(repository_query):
+            rows, total = repository_query(
+                identity,
+                limit=limit + 1,
+                cursor=decoded_cursor,
+            )
+        else:
+            rows, total = self._list_memory_queued_runs(
+                identity,
+                limit=limit + 1,
+                cursor=decoded_cursor,
+            )
+
+        has_more = len(rows) > limit
+        items = tuple(rows[:limit])
+        next_cursor = (
+            self._encode_queued_runs_cursor(items[-1], scope_hash)
+            if has_more and items
+            else None
+        )
+        return QueuedRunPage(items, next_cursor, total)
+
+    def _list_memory_queued_runs(
+        self,
+        identity: IdentityContext,
+        *,
+        limit: int,
+        cursor: tuple[datetime, str] | None,
+    ) -> tuple[tuple[QueuedRunSummary, ...], int]:
+        """为 Fake/内存模式提供与持久仓储相同的提交者和状态过滤。"""
+
+        summaries: list[QueuedRunSummary] = []
+        conversation_lookup = self.conversation_lookup or self.conversation_repository
+        for run in self._runs.values():
+            if (
+                run.platform_id != identity.platform_id
+                or run.tenant_id != identity.tenant_id
+                or run.submitted_by_user_id != identity.user_id
+                or run.status is not RuntimeStatus.QUEUED
+                or run.orchestration_id is not None
+                or run.task_id is not None
+            ):
+                continue
+            conversation_id = run.snapshot.conversation_id
+            conversation_title = None
+            conversation = None
+            if conversation_id is None and conversation_lookup is not None:
+                for candidate in conversation_lookup.list_participant_conversations(identity):
+                    bindings = conversation_lookup.list_bindings(
+                        identity, candidate.conversation_id
+                    )
+                    if any(
+                        binding.session_id == run.session_id
+                        and binding.status == "ACTIVE"
+                        and binding.team_member_id is None
+                        for binding in bindings
+                    ):
+                        conversation_id = candidate.conversation_id
+                        conversation = candidate
+                        break
+            if conversation_id is not None and conversation_lookup is not None:
+                if conversation is None:
+                    try:
+                        conversation = conversation_lookup.get_conversation(identity, conversation_id)
+                    except DomainError as error:
+                        if error.code == "RESOURCE_NOT_FOUND":
+                            continue
+                        raise
+                mode = getattr(conversation.conversation_mode, "value", conversation.conversation_mode)
+                if mode != ConversationMode.SINGLE_AGENT.value:
+                    continue
+                conversation_title = conversation.title
+            try:
+                employee_name = self.catalog.repository.get_employee(
+                    identity, run.snapshot.employee_id
+                ).name
+            except DomainError as error:
+                if error.code != "RESOURCE_NOT_FOUND":
+                    raise
+                employee_name = "数字员工"
+            summaries.append(
+                QueuedRunSummary(
+                    run_id=run.run_id,
+                    session_id=run.session_id,
+                    employee_id=run.snapshot.employee_id,
+                    employee_name=employee_name,
+                    conversation_id=conversation_id,
+                    conversation_title=conversation_title,
+                    created_at=self._queued_runs_as_utc(run.created_at),
+                )
+            )
+        summaries.sort(key=lambda item: (item.created_at, item.run_id))
+        total = len(summaries)
+        if cursor is not None:
+            summaries = [
+                item
+                for item in summaries
+                if (item.created_at, item.run_id) > cursor
+            ]
+        return tuple(summaries[:limit]), total
+
+    @staticmethod
+    def _queued_runs_as_utc(value: datetime) -> datetime:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+    @staticmethod
+    def _queued_runs_scope_hash(identity: IdentityContext) -> str:
+        stable_scope = f"{identity.platform_id}\x00{identity.tenant_id}\x00{identity.user_id}"
+        return hashlib.sha256(stable_scope.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def _encode_queued_runs_cursor(
+        cls,
+        item: QueuedRunSummary,
+        scope_hash: str,
+    ) -> str:
+        payload = json.dumps(
+            {
+                "created_at": cls._queued_runs_as_utc(item.created_at).isoformat(),
+                "run_id": item.run_id,
+                "scope_hash": scope_hash,
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+    @classmethod
+    def _decode_queued_runs_cursor(
+        cls,
+        cursor: str,
+        expected_scope_hash: str,
+    ) -> tuple[datetime, str]:
+        try:
+            if not isinstance(cursor, str) or not cursor or len(cursor) > 2048:
+                raise ValueError("cursor length")
+            padding = "=" * ((4 - len(cursor) % 4) % 4)
+            payload = base64.b64decode(cursor + padding, altchars=b"-_", validate=True)
+            value = json.loads(payload.decode("utf-8"))
+            created_at = datetime.fromisoformat(str(value["created_at"]))
+            run_id = value["run_id"]
+            if (
+                set(value) != {"created_at", "run_id", "scope_hash"}
+                or created_at.tzinfo is None
+                or not isinstance(run_id, str)
+                or not run_id.strip()
+                or value["scope_hash"] != expected_scope_hash
+            ):
+                raise ValueError("cursor scope or values")
+        except (ValueError, TypeError, KeyError, UnicodeDecodeError, json.JSONDecodeError, binascii.Error) as error:
+            raise DomainError("INVALID_CURSOR", "排队任务游标无效") from error
+        return cls._queued_runs_as_utc(created_at), run_id
 
     def request_run_cancellation(
         self, identity: IdentityContext, run_id: str

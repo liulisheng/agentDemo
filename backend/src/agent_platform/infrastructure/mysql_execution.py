@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from agent_platform.domain.common import DomainError
@@ -35,7 +36,12 @@ from agent_platform.domain.usage import (
     UsageStatus,
 )
 from agent_platform.ports.conversation_repository import StoredMessage
-from agent_platform.ports.execution_repository import AssistantMessageRef, RunClaim, RunInputRef
+from agent_platform.ports.execution_repository import (
+    AssistantMessageRef,
+    QueuedRunSummary,
+    RunClaim,
+    RunInputRef,
+)
 
 
 class _SessionRuntimeLeaseLost(RuntimeError):
@@ -1455,6 +1461,74 @@ class MySqlExecutionRepository:
                 return "CANCELLING"
             return state
 
+    def list_queued_runs(
+        self,
+        identity: IdentityContext,
+        *,
+        limit: int,
+        cursor: tuple[datetime, str] | None,
+    ) -> tuple[tuple[QueuedRunSummary, ...], int]:
+        """按认证提交者分页读取 QUEUED 单员工 Run，不读取消息或 Run 正文。"""
+
+        if not 1 <= limit <= 101:
+            raise ValueError("queued Run page limit is invalid")
+        employee_id = "COALESCE(r.employee_id, JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json, '$.employee_id')))"
+        conversation_id = "JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json, '$.conversation_id'))"
+        joins = (
+            "FROM runs AS r "
+            "JOIN sessions AS s ON s.platform_id=r.platform_id AND s.tenant_id=r.tenant_id "
+            "AND s.session_id=r.session_id "
+            f"LEFT JOIN digital_employees AS e ON e.platform_id=r.platform_id AND e.tenant_id=r.tenant_id AND e.employee_id={employee_id} "
+            "LEFT JOIN messages AS m ON m.platform_id=r.platform_id AND m.tenant_id=r.tenant_id "
+            "AND m.run_id=r.run_id AND m.role='USER' AND m.status='COMPLETE' "
+            "LEFT JOIN conversations AS c ON c.platform_id=r.platform_id AND c.tenant_id=r.tenant_id "
+            f"AND c.conversation_id=COALESCE(NULLIF({conversation_id},'null'),m.conversation_id) "
+        )
+        predicates = (
+            "WHERE r.platform_id=%s AND r.tenant_id=%s AND r.submitted_by_user_id=%s "
+            "AND r.state='QUEUED' AND r.orchestration_id IS NULL AND r.task_id IS NULL "
+            "AND r.parent_run_id IS NULL AND (c.conversation_id IS NULL OR c.conversation_mode='SINGLE_AGENT')"
+        )
+        identity_params = (identity.platform_id, identity.tenant_id, identity.user_id)
+        with self._reader() as (_, cursor_db):
+            cursor_db.execute(
+                "SELECT COUNT(*) " + joins + predicates,
+                identity_params,
+            )
+            total_row = cursor_db.fetchone()
+            total = int(total_row[0]) if total_row is not None else 0
+            cursor_params: tuple[object, ...] = ()
+            cursor_predicate = ""
+            if cursor is not None:
+                cursor_predicate = " AND (r.created_at>%s OR (r.created_at=%s AND r.run_id>%s))"
+                cursor_params = (cursor[0].replace(tzinfo=None), cursor[0].replace(tzinfo=None), cursor[1])
+            cursor_db.execute(
+                "SELECT r.run_id,r.session_id," + employee_id + ",COALESCE(e.name,'数字员工'),"
+                "c.conversation_id,c.title,r.created_at " + joins + predicates + cursor_predicate
+                + " ORDER BY r.created_at ASC,r.run_id ASC LIMIT %s",
+                (*identity_params, *cursor_params, limit),
+            )
+            rows = cursor_db.fetchall()
+        summaries = []
+        for row in rows:
+            created_at = row[6]
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=UTC)
+            else:
+                created_at = created_at.astimezone(UTC)
+            summaries.append(
+                QueuedRunSummary(
+                    run_id=str(row[0]),
+                    session_id=str(row[1]),
+                    employee_id=str(row[2]),
+                    employee_name=str(row[3]),
+                    conversation_id=str(row[4]) if row[4] is not None else None,
+                    conversation_title=str(row[5]) if row[5] is not None else None,
+                    created_at=created_at,
+                )
+            )
+        return tuple(summaries), total
+
     def heartbeat(
         self,
         identity: IdentityContext,
@@ -2094,7 +2168,7 @@ class MySqlExecutionRepository:
                 "runs.request_digest, runs.state, runs.error_code, runs.snapshot_json, "
                 "runs.context_snapshot_json, runs.runtime_session_ref, runs.runtime_result_ref, "
                 "runs.result_ref, runs.submitted_by_user_id, sessions.engine_name, "
-                "runs.orchestration_id, runs.task_id, runs.attempt_no, runs.worker_id, runs.fencing_token "
+                "runs.orchestration_id, runs.task_id, runs.attempt_no, runs.worker_id, runs.fencing_token, runs.created_at "
                 "FROM runs JOIN sessions ON sessions.platform_id=runs.platform_id "
                 "AND sessions.tenant_id=runs.tenant_id AND sessions.session_id=runs.session_id "
                 "WHERE runs.platform_id=%s AND runs.tenant_id=%s AND runs.run_id=%s",
@@ -2245,6 +2319,11 @@ class MySqlExecutionRepository:
             attempt_no=int(row[17]) if row[17] is not None else None,
             worker_id=str(row[18]) if row[18] is not None else None,
             fencing_token=int(row[19]),
+            created_at=(
+                row[20].replace(tzinfo=UTC)
+                if row[20].tzinfo is None
+                else row[20].astimezone(UTC)
+            ),
         )
 
     @staticmethod

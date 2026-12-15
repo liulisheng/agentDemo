@@ -21,6 +21,21 @@ export interface WorkbenchConversation {
   pendingApprovalCount?: number
 }
 
+export interface WorkbenchQueuedRun {
+  runId: string
+  sessionId: string
+  employeeId: string
+  employeeName: string
+  conversationId: string | null
+  conversationTitle: string | null
+  createdAt: string
+}
+
+export interface WorkbenchQueueNotice {
+  kind: 'success' | 'info' | 'error'
+  text: string
+}
+
 export interface WorkbenchTimelineEvent {
   id: string
   role: 'user' | 'assistant' | 'tool' | 'run'
@@ -157,6 +172,20 @@ export interface ConversationWorkbenchProps {
   currentRunId?: string | null
   onCloseArtifactPreview?: () => void
   onRetryArtifactPreview?: () => void
+  queuedRuns?: WorkbenchQueuedRun[]
+  queuedRunsTotal?: number
+  queuedRunsLoading?: boolean
+  queuedRunsError?: string | null
+  queuedRunsOpen?: boolean
+  queuedRunsHasMore?: boolean
+  queuedRunsLoadingMore?: boolean
+  cancelingQueuedRunId?: string | null
+  queuedRunsNotice?: WorkbenchQueueNotice | null
+  onOpenQueuedRuns?: () => void
+  onCloseQueuedRuns?: () => void
+  onRetryQueuedRuns?: () => void
+  onLoadMoreQueuedRuns?: () => void
+  onCancelQueuedRun?: (runId: string) => void
 }
 
 const statusLabels: Record<WorkbenchRunStatus, string> = {
@@ -183,6 +212,13 @@ function formatTime(value: string): string {
     second: '2-digit',
     hour12: false,
   }).format(date)
+}
+
+function queuedWaitLabel(value: string): string {
+  const createdAt = new Date(value).getTime()
+  if (Number.isNaN(createdAt)) return '等待时间未知'
+  const minutes = Math.max(0, Math.floor((Date.now() - createdAt) / 60_000))
+  return minutes < 1 ? '刚刚排队' : `排队 ${minutes} 分钟`
 }
 
 function strategyLabel(snapshot: WorkbenchSnapshot): string {
@@ -282,11 +318,16 @@ export function ConversationWorkbench({
   hasMoreArtifacts = false, artifactsLoadingMore = false, onLoadMoreArtifacts,
   artifactPreviewLoading = false, artifactPreviewError = null, onCloseArtifactPreview,
   onRetryArtifactPreview, artifactPreviewOpen, currentRunId,
+  queuedRuns = [], queuedRunsTotal = 0, queuedRunsLoading = false, queuedRunsError = null,
+  queuedRunsOpen = false, queuedRunsHasMore = false, queuedRunsLoadingMore = false,
+  cancelingQueuedRunId = null, queuedRunsNotice = null, onOpenQueuedRuns, onCloseQueuedRuns,
+  onRetryQueuedRuns, onLoadMoreQueuedRuns, onCancelQueuedRun,
 }: ConversationWorkbenchProps) {
   const [searchText, setSearchText] = useState('')
   const [draft, setDraft] = useState('')
   const [reasoningOpenId, setReasoningOpenId] = useState<string | null>(null)
   const [confirmingReasoningDelete, setConfirmingReasoningDelete] = useState(false)
+  const [queuedRunToCancel, setQueuedRunToCancel] = useState<WorkbenchQueuedRun | null>(null)
   const selectedConversation = conversations.find(
     (conversation) => conversation.id === selectedConversationId,
   ) ?? null
@@ -385,6 +426,17 @@ export function ConversationWorkbench({
             <strong>{employeeName}</strong>
           )}
           <div className="workbench-heading-runtime-actions">
+            <button
+              type="button"
+              className="workbench-queue-button"
+              onClick={onOpenQueuedRuns}
+              disabled={!onOpenQueuedRuns}
+              aria-haspopup="dialog"
+              aria-expanded={queuedRunsOpen}
+              aria-label={`我的排队任务，${queuedRunsTotal} 项`}
+            >
+              排队任务 <span className="workbench-queue-count">{queuedRunsTotal}</span>
+            </button>
             {deploymentStatus === 'PENDING_CONFIGURATION' ? (
               <span className="workbench-config-pending">运行环境待设置</span>
             ) : runtimeConfigVersion ? (
@@ -834,6 +886,113 @@ export function ConversationWorkbench({
           )}
         </aside>
       </div>
+      <Modal
+        className="workbench-queued-runs-modal"
+        open={queuedRunsOpen}
+        title="我的排队任务"
+        width={760}
+        centered
+        destroyOnHidden
+        keyboard
+        onCancel={onCloseQueuedRuns}
+        footer={null}
+      >
+        <div className="workbench-queue-context">
+          <span>当前租户 · 仅显示你提交的单员工任务</span>
+          <span>团队编排请前往“团队协作”</span>
+        </div>
+        {queuedRunsNotice && (
+          <div className={`workbench-queue-notice workbench-queue-notice-${queuedRunsNotice.kind}`} role="status">
+            {queuedRunsNotice.text}
+          </div>
+        )}
+        {queuedRunsError && (
+          <div className="workbench-queue-error" role="alert">
+            <span>排队列表读取失败；当前列表可能尚未更新。</span>
+            <button type="button" onClick={onRetryQueuedRuns} disabled={!onRetryQueuedRuns}>重试</button>
+          </div>
+        )}
+        {queuedRunsLoading && queuedRuns.length === 0 ? (
+          <div className="workbench-queue-state" role="status">正在读取排队任务…</div>
+        ) : queuedRuns.length === 0 ? (
+          queuedRunsError ? null : (
+            <div className="workbench-queue-state">
+              <strong>当前没有排队任务</strong>
+              <span>新提交的任务会显示在这里。</span>
+            </div>
+          )
+        ) : (
+          <div className="workbench-queue-list" role="list" aria-label="本人排队 Run">
+            {queuedRuns.map((run) => (
+              <article key={run.runId} className="workbench-queue-item" role="listitem">
+                <div className="workbench-queue-item-main">
+                  <div className="workbench-queue-item-heading">
+                    <strong>{run.conversationTitle || run.employeeName}</strong>
+                    <span className="workbench-queue-status">排队中 · {queuedWaitLabel(run.createdAt)}</span>
+                  </div>
+                  <div className="workbench-queue-item-meta">
+                    <span>数字员工：{run.employeeName}</span>
+                    {run.conversationTitle
+                      ? <span>对话：{run.conversationTitle}</span>
+                      : <span>Session：{run.sessionId}</span>}
+                    <time dateTime={run.createdAt}>提交于 {formatTime(run.createdAt)}</time>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="workbench-queue-cancel"
+                  onClick={() => setQueuedRunToCancel(run)}
+                  disabled={!onCancelQueuedRun || Boolean(cancelingQueuedRunId)}
+                >
+                  {cancelingQueuedRunId === run.runId ? '正在取消…' : '取消排队'}
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+        {queuedRunsHasMore && (
+          <button
+            type="button"
+            className="workbench-queue-more"
+            onClick={onLoadMoreQueuedRuns}
+            disabled={queuedRunsLoadingMore || !onLoadMoreQueuedRuns}
+          >
+            {queuedRunsLoadingMore ? '正在加载…' : '加载更多排队任务'}
+          </button>
+        )}
+        <p className="workbench-queue-footnote">取消确认前任务仍会排队。若 Worker 已领取，系统会显示“正在取消”或最新状态。</p>
+      </Modal>
+      <Modal
+        className="workbench-queue-cancel-modal"
+        open={Boolean(queuedRunToCancel)}
+        title="取消这项排队任务？"
+        centered
+        destroyOnHidden
+        keyboard
+        onCancel={() => setQueuedRunToCancel(null)}
+        footer={(
+          <div className="workbench-queue-confirm-actions">
+            <button type="button" onClick={() => setQueuedRunToCancel(null)}>保留任务</button>
+            <button
+              type="button"
+              className="workbench-queue-cancel-confirm"
+              disabled={!queuedRunToCancel || !onCancelQueuedRun || Boolean(cancelingQueuedRunId)}
+              onClick={() => {
+                if (!queuedRunToCancel || !onCancelQueuedRun) return
+                onCancelQueuedRun(queuedRunToCancel.runId)
+                setQueuedRunToCancel(null)
+              }}
+            >
+              确认取消
+            </button>
+          </div>
+        )}
+      >
+        <p className="workbench-queue-confirm-copy">
+          {queuedRunToCancel ? `“${queuedRunToCancel.conversationTitle || queuedRunToCancel.employeeName}”` : '该任务'}将不再等待 Worker 执行。
+          如果任务在确认前已被领取，系统会按“正在取消”状态继续处理并显示最新结果。
+        </p>
+      </Modal>
       <Modal
         className="workbench-artifact-preview-modal"
         open={previewOpen}

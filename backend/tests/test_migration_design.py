@@ -137,3 +137,24 @@ def test_v017_execution_isolation_schema_has_chinese_comments_and_reversal() -> 
     assert "DROP TABLE IF EXISTS sandbox_instances" in rollback
     assert "DROP TABLE IF EXISTS tenant_execution_isolation_defaults" in rollback
     assert "DROP COLUMN execution_isolation_policy_json" in rollback
+
+
+def test_v018_personal_run_queue_index_is_additive_and_reversible() -> None:
+    root = Path(__file__).parents[2]
+    up = root / "docs/migrations/V018__personal_run_queue_index.sql"
+    down = root / "docs/migrations/V018__personal_run_queue_index.down.sql"
+    text = up.read_text(encoding="utf-8")
+    rollback = down.read_text(encoding="utf-8")
+
+    assert "idx_run_submitter_queue" in text
+    assert "platform_id" in text
+    assert "tenant_id" in text
+    assert "submitted_by_user_id" in text
+    assert "state" in text
+    assert "created_at" in text
+    assert "run_id" in text
+    assert "COMMENT '" in text
+    assert "提交者" in text and "排队" in text
+    assert "INSERT INTO schema_version (version) VALUES (18)" in text
+    assert "DROP INDEX idx_run_submitter_queue" in rollback
+    assert "DELETE FROM schema_version WHERE version = 18" in rollback

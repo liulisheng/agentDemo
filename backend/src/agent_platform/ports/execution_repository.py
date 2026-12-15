@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from agent_platform.domain.conversations import Message
@@ -32,6 +33,19 @@ class RunInputRef:
     content_ref: str
     content_sha256: str
     byte_length: int
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedRunSummary:
+    """个人 Run 队列的安全摘要，不包含 Prompt、结果或执行凭据。"""
+
+    run_id: str
+    session_id: str
+    employee_id: str
+    employee_name: str
+    conversation_id: str | None
+    conversation_title: str | None
+    created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +176,16 @@ class ExecutionRepository(Protocol):
     def get_run_input_ref(self, identity: IdentityContext, run_id: str) -> RunInputRef: ...
 
     def request_run_cancellation(self, identity: IdentityContext, run_id: str) -> str: ...
+
+    def list_queued_runs(
+        self,
+        identity: IdentityContext,
+        *,
+        limit: int,
+        cursor: tuple[datetime, str] | None,
+    ) -> tuple[tuple[QueuedRunSummary, ...], int]:
+        """只读返回当前用户排队 Run 的一页安全摘要和总数。"""
+        ...
 
     def heartbeat(
         self,

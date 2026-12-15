@@ -307,6 +307,7 @@ def create_app(
         resource_center_repository=resource_center_repository,
         mcp_repository=mcp_repository,
         conversation_repository=conversation_repository,
+        conversation_lookup=app.state.conversation_service,
         model_authorization_provider=resolved_model_authorization,
         runtime_defaults=app.state.runtime_defaults_service,
         engine_providers=resolved_engine_providers,
