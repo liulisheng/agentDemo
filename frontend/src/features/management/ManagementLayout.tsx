@@ -1,4 +1,5 @@
 import { Layout, Typography } from 'antd'
+import { Fragment } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 
 import { useTenantContext } from './TenantContext'
@@ -17,14 +18,18 @@ const managementNavigation = [
   { path: '/enterprise/employees', label: '数字员工管理' },
   { path: '/enterprise/teams', label: '团队管理' },
   { path: '/enterprise/resources', label: '资源中心' },
-  { path: '/enterprise/models', label: '模型管理' },
   { path: '/enterprise/deployments', label: '部署记录' },
+]
+
+const platformNavigation = [
+  { path: '/enterprise/models', label: '模型管理' },
+  { path: '/enterprise/runtime-environment', label: '运行环境' },
 ]
 
 export function ManagementLayout() {
   const location = useLocation()
   const { fakeUser, currentIdentity, setFakeUser } = useTenantContext()
-  const navigation = [...runtimeNavigation, ...managementNavigation]
+  const navigation = [...runtimeNavigation, ...managementNavigation, ...platformNavigation]
   const selectedPath = navigation.find((item) => location.pathname.startsWith(item.path))?.path
     ?? '/enterprise/employees'
 
@@ -65,6 +70,18 @@ export function ManagementLayout() {
           ))}
           </nav>
         </div>
+        <div className="management-nav-section">
+          <div className="management-nav-label">平台配置</div>
+          <nav aria-label="平台配置导航" className="management-nav">
+            {platformNavigation.map((item) => (
+              <Link key={item.path} to={item.path}
+                className={selectedPath === item.path ? 'management-nav-link selected' : 'management-nav-link'}
+                aria-current={selectedPath === item.path ? 'page' : undefined}>
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        </div>
       </Sider>
       <Layout>
         <Header className="management-header">
@@ -92,14 +109,16 @@ export function ManagementLayout() {
         </Header>
         <nav aria-label="管理导航（窄屏）" className="management-mobile-nav">
           {navigation.map((item) => (
+            <Fragment key={item.path}>
+            {item.path === '/enterprise/models' && <span className="management-mobile-nav-group">平台配置</span>}
             <Link
-              key={item.path}
               className={selectedPath === item.path ? 'management-mobile-nav-link selected' : 'management-mobile-nav-link'}
               aria-current={selectedPath === item.path ? 'page' : undefined}
               to={item.path}
             >
               {item.label}
             </Link>
+            </Fragment>
           ))}
         </nav>
         <Content className="management-content">

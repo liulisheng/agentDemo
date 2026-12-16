@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, test, vi } from 'vitest'
 
-import { DefaultRuntimeEnvironmentTab } from './DefaultRuntimeEnvironmentTab'
+import { DefaultRuntimeEnvironment } from './DefaultRuntimeEnvironment'
 import { TenantProvider } from '../management/TenantContext'
 
 let versions: Record<string, unknown>[] = []
@@ -176,7 +176,7 @@ function renderTab() {
   return render(
     <QueryClientProvider client={queryClient}>
       <TenantProvider>
-        <MemoryRouter><DefaultRuntimeEnvironmentTab /></MemoryRouter>
+        <MemoryRouter><DefaultRuntimeEnvironment /></MemoryRouter>
       </TenantProvider>
     </QueryClientProvider>,
   )
@@ -186,11 +186,13 @@ test('saves engine and model defaults independently and keeps the route selectio
   const user = userEvent.setup()
   renderTab()
 
-  expect(await screen.findByText('默认运行环境', { exact: false })).toBeInTheDocument()
-  const scope = await screen.findByRole('combobox', { name: '默认作用域' })
-  expect(screen.getByText('个人默认（当前用户）')).toBeInTheDocument()
+  expect(await screen.findByText('作用域配置')).toBeInTheDocument()
+  await screen.findByRole('radio', { name: '个人默认' })
+  expect(screen.getByRole('radio', { name: '个人默认' })).toBeChecked()
   expect(document.querySelector('.runtime-default-layout')).toBeInTheDocument()
-  expect(document.querySelector('.execution-profile-catalog-card')).toBeInTheDocument()
+  expect(document.querySelector('.execution-profile-catalog-card')).not.toBeInTheDocument()
+  expect(screen.getByRole('region', { name: '当前用户生效配置' })).toHaveTextContent('租户默认')
+  expect(screen.getAllByText(/已保存：/).length).toBe(2)
   const engine = screen.getByRole('combobox', { name: '默认执行引擎（ExecutionProfile）' })
   await user.click(engine)
   await user.click(await screen.findByRole('option', { name: 'codex_cli · profile-a · v1' }))
@@ -208,6 +210,7 @@ test('saves engine and model defaults independently and keeps the route selectio
     expect(call).toBeDefined()
     expect(JSON.parse(String(call?.[1]?.body))).toEqual({ route_id: 'route-a' })
   })
+  await user.click(screen.getByRole('link', { name: '执行方案' }))
   expect(screen.getByText(/Claude Code 当前未注册/)).toBeInTheDocument()
 }, 15000)
 
@@ -216,9 +219,8 @@ test('members can edit personal defaults but cannot edit tenant defaults', async
   const user = userEvent.setup()
   renderTab()
 
-  const scope = await screen.findByRole('combobox', { name: '默认作用域' })
-  await user.click(scope)
-  expect(screen.queryByRole('option', { name: '租户默认（成员回退值）' })).not.toBeInTheDocument()
+  await screen.findByRole('radio', { name: '个人默认' })
+  expect(screen.queryByRole('radio', { name: '租户默认' })).not.toBeInTheDocument()
   expect(screen.getByRole('combobox', { name: '默认执行引擎（ExecutionProfile）' })).toBeEnabled()
   expect(screen.getByRole('combobox', { name: '默认模型（ModelRoute）' })).toBeEnabled()
   expect(screen.getByRole('button', { name: '保存引擎默认' })).toBeEnabled()
@@ -230,10 +232,9 @@ test('members can edit personal defaults but cannot edit tenant defaults', async
 test('tenant admin edits and saves the tenant execution isolation default', async () => {
   const user = userEvent.setup()
   renderTab()
-  await screen.findByText('默认运行环境', { exact: false })
-  const scope = screen.getByRole('combobox', { name: '默认作用域' })
-  await user.click(scope)
-  await user.click(await screen.findByRole('option', { name: '租户默认（成员回退值）' }))
+  await screen.findByText('作用域配置')
+  await user.click(screen.getByRole('radio', { name: '租户默认' }))
+  await user.click(screen.getByText('租户执行隔离'))
 
   expect(await screen.findByText('租户执行隔离默认')).toBeInTheDocument()
   await user.click(screen.getByRole('radio', { name: '受信 Worker（无沙箱）' }))
@@ -258,10 +259,9 @@ test('shows a retryable conflict when another admin changed the tenant policy', 
   rejectTenantIsolationSaveAsStale = true
   const user = userEvent.setup()
   renderTab()
-  await screen.findByText('默认运行环境', { exact: false })
-  const scope = screen.getByRole('combobox', { name: '默认作用域' })
-  await user.click(scope)
-  await user.click(await screen.findByRole('option', { name: '租户默认（成员回退值）' }))
+  await screen.findByText('作用域配置')
+  await user.click(screen.getByRole('radio', { name: '租户默认' }))
+  await user.click(screen.getByText('租户执行隔离'))
   expect(await screen.findByText('租户执行隔离默认')).toBeInTheDocument()
   expect(screen.getByText('DOCKER · runc')).toBeInTheDocument()
   expect(screen.getAllByText('未接入/待验证').length).toBeGreaterThan(0)
@@ -274,8 +274,9 @@ test('saves the prototype answer strategy as a scoped default', async () => {
   const user = userEvent.setup()
   renderTab()
 
-  await screen.findByText('默认运行环境', { exact: false })
-  expect(document.querySelector('.runtime-default-form > .runtime-strategy-panel')).toBeInTheDocument()
+  await screen.findByText('作用域配置')
+  expect(document.querySelector('.runtime-default-strategy > .runtime-strategy-panel')).toBeInTheDocument()
+  await user.click(screen.getByText('回答策略', { selector: 'summary' }))
   await user.selectOptions(screen.getByRole('combobox', { name: '思考模式' }), 'DEEP')
   await user.selectOptions(screen.getByRole('combobox', { name: '推理强度' }), 'HIGH')
   await user.click(screen.getByRole('button', { name: '保存回答策略' }))
@@ -301,19 +302,22 @@ test('shows a retryable page error when the effective ModelRoute default cannot 
   expect(await screen.findByText('无法读取默认运行环境')).toBeInTheDocument()
   expect(screen.getByText('模型默认读取暂不可用')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: /重\s*试/ }))
-  expect(await screen.findByText('默认运行环境', { exact: false })).toBeInTheDocument()
+  expect(await screen.findByText('作用域配置')).toBeInTheDocument()
   expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input) === '/api/v1/model-route-bindings/effective')).toHaveLength(2)
 }, 15000)
 
 test('shows Profile and ModelRoute empty states when both catalogs are empty', async () => {
+  const user = userEvent.setup()
   emptyRuntimeCatalogs = true
   latestProfiles = []
   versions = []
   renderTab()
 
-  expect(await screen.findByRole('button', { name: '创建第一个 Profile' })).toBeInTheDocument()
+  await screen.findByText('作用域配置')
   expect(screen.getByText(/没有可用模型路由/)).toBeInTheDocument()
   expect(screen.getByRole('link', { name: '模型路由' })).toHaveAttribute('href', '/enterprise/models?tab=routes')
+  await user.click(screen.getByRole('link', { name: '执行方案' }))
+  expect(await screen.findByRole('button', { name: '创建第一个 Profile' })).toBeInTheDocument()
 }, 15000)
 
 test('marks historical environment Profile fields unavailable and excludes them from defaults', async () => {
@@ -324,15 +328,36 @@ test('marks historical environment Profile fields unavailable and excludes them 
   renderTab()
 
   await screen.findByRole('combobox', { name: '默认执行引擎（ExecutionProfile）' })
+  await user.click(screen.getByRole('link', { name: '执行方案' }))
   expect(await screen.findByText('环境策略待接入')).toBeInTheDocument()
+  await user.click(screen.getByRole('link', { name: '默认配置' }))
   await user.click(screen.getByRole('combobox', { name: '默认执行引擎（ExecutionProfile）' }))
   expect(screen.queryByRole('option', { name: 'codex_cli · profile-a · v1' })).not.toBeInTheDocument()
+}, 15000)
+
+test('groups versions and filters the tenant profile catalog', async () => {
+  const user = userEvent.setup()
+  latestProfiles = [profileV2Draft]
+  versions = [profileV1, profileV2Draft]
+  renderTab()
+
+  await user.click(screen.getByRole('link', { name: '执行方案' }))
+  await screen.findByText('历史版本（1）')
+  expect(screen.getByRole('button', { name: '编辑草稿' })).toBeInTheDocument()
+  await user.click(screen.getByText('历史版本（1）'))
+  expect(screen.getByText('codex_cli · v1')).toBeVisible()
+  const search = screen.getByRole('searchbox', { name: '搜索执行方案' })
+  await user.type(search, 'missing')
+  expect(screen.getByText('没有匹配的方案，请调整搜索条件。')).toBeInTheDocument()
+  await user.clear(search)
+  expect(screen.getByText('历史版本（1）')).toBeInTheDocument()
 }, 15000)
 
 test('creates and publishes a new Profile version under the existing ID', async () => {
   const user = userEvent.setup()
   renderTab()
 
+  await user.click(screen.getByRole('link', { name: '执行方案' }))
   await user.click(await screen.findByRole('button', { name: '创建新版本' }))
   await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).endsWith('/versions/1/fork') && init?.method === 'POST')).toBe(true))
   expect(await screen.findByRole('dialog')).toBeInTheDocument()

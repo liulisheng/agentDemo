@@ -22,7 +22,7 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Navigate, useSearchParams } from 'react-router-dom'
 
 import {
   ApiError,
@@ -48,7 +48,6 @@ import type {
   ModelTestRecord,
 } from '../../api/client'
 import { useTenantContext } from '../management/TenantContext'
-import { DefaultRuntimeEnvironmentTab } from './DefaultRuntimeEnvironmentTab'
 
 const { Paragraph, Text, Title } = Typography
 
@@ -624,6 +623,11 @@ function ModelManagementWorkspace() {
     setRouteDrawerOpen(true)
   }
 
+  // 旧书签继续指向独立运行环境，避免用户停留在已移除的页签。
+  if (searchParams.get('tab') === 'runtime-defaults') {
+    return <Navigate to="/enterprise/runtime-environment" replace />
+  }
+
   return (
     <section className="management-page model-management-page">
       <header className="management-page-header model-management-header">
@@ -632,7 +636,7 @@ function ModelManagementWorkspace() {
           <Title level={2}>模型管理</Title>
           <Paragraph>管理租户模型连接、目录、路由与可用性测试。</Paragraph>
         </div>
-        {isAdmin && (
+        {isAdmin && (searchParams.get('tab') ?? 'connections') === 'connections' && (
           <Button type="primary" onClick={openNewConnection}>添加连接</Button>
         )}
       </header>
@@ -843,11 +847,6 @@ function ModelManagementWorkspace() {
                 )}
               </Card>
             ),
-          },
-          {
-            key: 'runtime-defaults',
-            label: '默认运行环境',
-            children: <DefaultRuntimeEnvironmentTab />,
           },
         ]}
       />

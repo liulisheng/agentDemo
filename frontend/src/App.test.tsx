@@ -61,6 +61,13 @@ test('legacy chat route redirects to standalone single-agent conversation', () =
   expect(screen.getByRole('main', { name: '对话与运行时间线' })).toBeInTheDocument()
 })
 
+test('legacy runtime defaults redirect to the standalone platform configuration page', async () => {
+  renderApp('/enterprise/models?tab=runtime-defaults')
+  expect(await screen.findByRole('heading', { name: '运行环境' })).toBeInTheDocument()
+  expect(window.location.pathname).toBe('/enterprise/runtime-environment')
+  expect(within(screen.getByRole('navigation', { name: '平台配置导航' })).getByRole('link', { name: '运行环境' })).toHaveAttribute('aria-current', 'page')
+})
+
 test('team collaboration and team management routes are reachable', async () => {
   const { unmount } = renderApp('/enterprise/team-collaboration')
   expect(await screen.findByRole('region', { name: '团队协作工作台' })).toBeInTheDocument()

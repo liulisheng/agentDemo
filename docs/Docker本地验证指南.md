@@ -49,7 +49,7 @@ sequenceDiagram
 
 健康探针 `/api/health` 无需身份。管理 API 从 Nginx 同源转发到 FastAPI；`/api/v1/*` 通过 `X-Fake-User` 选择 `admin-local`、`member-local` 或 `admin-other`。页面默认管理员身份，可以在管理壳顶部切换租户和成员角色。MySQL 启动后，`bootstrap` 容器显式应用所有未应用 migration（当前至 V017）并幂等写入 Fake 身份；后端不会在每次启动时自动执行 DDL。
 
-本地员工运行配置入口位于 `/enterprise/workbench` 当前员工旁的“运行配置”；个人/租户全局默认入口位于 `/enterprise/models?tab=runtime-defaults`。EngineProfile 与 ModelRoute 分开选择和保存，改变引擎不会替换模型；Deployment 新修订只影响之后创建的 Session。默认 MySQL/Compose Provider 清单只包含原生 `deepseek_harness`；显式切回 Fake 后只显示模拟 `fake`。ModelRoute 必须指向当前租户可访问的兼容 Endpoint，Worker 才能执行模型请求；Claude Code 尚未注册。
+本地员工运行配置入口位于 `/enterprise/workbench` 当前员工旁的“运行配置”；个人/租户全局默认入口位于 `/enterprise/runtime-environment`。EngineProfile 与 ModelRoute 分开选择和保存，改变引擎不会替换模型；Deployment 新修订只影响之后创建的 Session。默认 MySQL/Compose Provider 清单只包含原生 `deepseek_harness`；显式切回 Fake 后只显示模拟 `fake`。ModelRoute 必须指向当前租户可访问的兼容 Endpoint，Worker 才能执行模型请求；Claude Code 尚未注册。
 
 ## 启动
 

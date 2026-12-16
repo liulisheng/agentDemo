@@ -453,7 +453,7 @@ export function DeploymentRuntimeConfigurationDialog({
             <Alert type="warning" showIcon message="当前修订包含未接入 Worker 的环境扩展字段" description="Sandbox 或附加审批策略不会被本阶段 Runtime 消费；保存本表单会在下一修订中清除这些字段。" />
           )}
           {selectedProfileUnsupported && (
-            <Alert type="warning" showIcon message="当前 Profile 含未接入 Worker 的环境策略" description="请改选一个只配置引擎的 Profile，或先在“模型管理 · 默认运行环境”创建同 ID 新版本并清除历史字段。" />
+            <Alert type="warning" showIcon message="当前 Profile 含未接入 Worker 的环境策略" description="请改选一个只配置引擎的 Profile，或先在“运行环境”创建同 ID 新版本并清除历史字段。" />
           )}
 
           <section className="deployment-workspace-policy" aria-labelledby="deployment-workspace-policy-title">

@@ -1481,3 +1481,151 @@ body { color: var(--ink); background: var(--canvas); }
   .team-config-version-row { grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; }
   .team-config-version-meta { grid-column: 1 / -1; justify-self: start; }
 }
+
+/* 表单嵌在双栏卡片内，按实际卡片宽度换行，避免页面宽但表单被挤压。 */
+.default-runtime-environment { container: runtime-defaults / inline-size; min-width: 0; }
+.default-runtime-environment .runtime-default-layout { grid-template-columns: minmax(0, 1fr); }
+.runtime-default-form-card, .execution-profile-catalog-card { min-width: 0; }
+.runtime-default-form-card { container: runtime-form / inline-size; }
+.execution-profile-catalog-card { container: runtime-catalog / inline-size; }
+.default-runtime-environment .runtime-default-form {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+}
+.default-runtime-environment .runtime-strategy-panel { grid-template-columns: minmax(0, 1fr); }
+.default-runtime-environment .runtime-strategy-grid,
+.default-runtime-environment .runtime-strategy-capability-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.default-runtime-environment .runtime-strategy-grid label { min-width: 0; }
+.default-runtime-environment .runtime-strategy-grid select { min-width: 0; }
+.default-runtime-environment .runtime-strategy-section-heading > div { min-width: 0; }
+.default-runtime-environment .runtime-strategy-preview-heading { flex-wrap: wrap; }
+.default-runtime-environment .runtime-default-save-actions .ant-space { flex-wrap: wrap; }
+.execution-profile-catalog-card .model-route-name code,
+.execution-profile-catalog-card .runtime-profile-cell { overflow-wrap: anywhere; }
+.execution-profile-catalog-card .runtime-profile-cell .ant-space { flex-wrap: wrap; }
+
+@container runtime-form (min-width: 460px) {
+  .default-runtime-environment .runtime-strategy-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .default-runtime-environment .runtime-strategy-preview-heading,
+  .default-runtime-environment .runtime-strategy-real-note { grid-column: 1 / -1; }
+}
+@container runtime-form (max-width: 620px) {
+  .default-runtime-environment .runtime-default-form { grid-template-columns: minmax(0, 1fr); }
+}
+@container runtime-form (max-width: 380px) {
+  .default-runtime-environment .runtime-strategy-grid,
+  .default-runtime-environment .runtime-strategy-capability-list,
+  .default-runtime-environment .runtime-isolation-grid { grid-template-columns: minmax(0, 1fr); }
+}
+/* 窄卡片把同一张表的单元格按字段排列，操作无需横向滚动。 */
+@container runtime-catalog (max-width: 780px) {
+  .execution-profile-catalog-card .ant-table,
+  .execution-profile-catalog-card .ant-table-container,
+  .execution-profile-catalog-card .ant-table-content,
+  .execution-profile-catalog-card .ant-table table,
+  .execution-profile-catalog-card .ant-table-tbody { display: block; width: 100%; }
+  .execution-profile-catalog-card .ant-table-thead,
+  .execution-profile-catalog-card .ant-table colgroup { display: none; }
+  .execution-profile-catalog-card .ant-table-tbody > tr {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px;
+    margin-bottom: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px;
+  }
+  .execution-profile-catalog-card .ant-table-tbody > tr > td {
+    display: block; width: auto; min-width: 0; padding: 0; border: 0; background: transparent;
+  }
+  .execution-profile-catalog-card .ant-table-tbody > tr > td::before {
+    display: block; margin-bottom: 3px; color: var(--mm-muted); font-size: 11px;
+    content: attr(data-label);
+  }
+  .execution-profile-catalog-card .ant-table-tbody > tr > td:first-child,
+  .execution-profile-catalog-card .ant-table-tbody > tr > td:last-child { grid-column: 1 / -1; }
+  .execution-profile-catalog-card .ant-table-tbody > tr > td:last-child:empty { display: none; }
+}
+
+/* 先选作用域，再分别保存绑定；策略和隔离只在需要时展开。 */
+.default-runtime-environment .runtime-default-form-card .ant-card-body { gap: 14px; }
+.runtime-scope-section { display: grid; justify-items: start; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.runtime-scope-section > .ant-typography:last-child { font-size: 12px; line-height: 1.5; }
+.runtime-card-note { font-size: 12px; }
+.default-runtime-environment .runtime-default-form { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.runtime-binding-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 4px 8px; min-width: 0; }
+.runtime-binding-row .ant-form-item { min-width: 0; }
+.runtime-binding-row .ant-form-item-label { padding-bottom: 4px; }
+.runtime-binding-row .ant-select { width: 100%; }
+.runtime-binding-row .ant-btn { min-width: 48px; }
+.runtime-binding-source { grid-column: 1 / -1; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.runtime-config-disclosure { min-width: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.runtime-config-disclosure > summary { cursor: pointer; color: var(--ink); font-weight: 650; }
+.runtime-config-disclosure > summary span { margin-left: 6px; color: var(--mm-muted); font-size: 12px; font-weight: 400; }
+.runtime-config-disclosure[open] > summary { margin-bottom: 12px; }
+.runtime-config-disclosure > .ant-btn { margin-top: 10px; }
+.runtime-default-strategy { grid-column: 1 / -1; }
+.runtime-default-strategy .runtime-strategy-panel { gap: 10px; }
+.runtime-default-strategy .runtime-strategy-section-heading { display: none; }
+.runtime-default-strategy .runtime-strategy-fieldset { padding: 10px; }
+.runtime-default-strategy .runtime-strategy-compact-note { color: var(--mm-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.runtime-default-strategy .runtime-strategy-capability-list { gap: 5px; }
+.runtime-version-rules > .ant-typography { display: block; font-size: 12px; }
+@container runtime-form (min-width: 720px) {
+  .default-runtime-environment .runtime-default-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 独立页面按配置顺序纵向展示，方案目录获得完整可用宽度。 */
+.runtime-environment-page .runtime-default-layout { grid-template-columns: minmax(0, 1fr); }
+.runtime-environment-page .execution-profile-catalog-card .ant-table-cell { vertical-align: middle; }
+.runtime-environment-page .execution-profile-catalog-card .model-route-name code {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.runtime-environment-page .execution-profile-catalog-card .runtime-config-disclosure .ant-typography { font-size: 12px; }
+.management-mobile-nav-group { display: inline-flex; align-items: center; flex: 0 0 auto; padding: 0 6px 0 12px; color: var(--mm-muted); border-left: 1px solid var(--line); font-size: 11px; }
+@container runtime-catalog (max-width: 780px) {
+  .runtime-environment-page .execution-profile-catalog-card .ant-table-tbody > tr > td:first-child::before,
+  .runtime-environment-page .execution-profile-catalog-card .ant-table-tbody > tr > td:last-child::before { display: none; }
+  .runtime-environment-page .execution-profile-catalog-card .ant-table-tbody > tr { gap: 6px 12px; }
+  .runtime-environment-page .execution-profile-catalog-card .model-route-name code { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* 方案按 ID 展示最新版本，历史记录折叠以保持操作位置稳定。 */
+.execution-profile-list { min-width: 0; display: grid; gap: 10px; }
+.profile-list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.profile-list-toolbar .ant-input-affix-wrapper { width: min(340px, 75%); }
+.profile-list-toolbar > .ant-typography { white-space: nowrap; font-size: 12px; }
+.profile-group-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.profile-group { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.profile-group-main, .profile-group-heading, .profile-group-actions, .profile-version-status, .profile-history-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.profile-group-main { justify-content: space-between; align-items: flex-start; }
+.profile-group-info { flex: 1 1 220px; min-width: 0; }
+.profile-group-heading strong { color: var(--ink); font-size: 14px; overflow-wrap: anywhere; }
+.profile-version-number { color: var(--mm-muted); font-size: 12px; }
+.profile-version-status .ant-tag { margin: 0; }
+.profile-group-info > code, .profile-group-info > small { display: block; margin-top: 4px; color: var(--mm-muted); font-size: 11px; overflow-wrap: anywhere; }
+.profile-group-actions { gap: 4px; }
+.profile-group-actions .ant-btn { padding-inline: 4px; }
+.profile-version-history { margin-top: 7px; color: var(--mm-muted); font-size: 12px; }
+.profile-version-history summary { width: fit-content; cursor: pointer; }
+.profile-history-row { padding: 7px 0 0 14px; }
+@container runtime-form (min-width: 440px) and (max-width: 719px) {
+  .runtime-scope-section { grid-template-columns: auto 1fr; align-items: center; justify-items: start; }
+  .runtime-scope-section > .ant-typography:last-child { grid-column: 1 / -1; }
+  .runtime-binding-row .ant-form-item-row { display: grid; grid-template-columns: 105px minmax(0, 1fr); align-items: center; }
+  .runtime-binding-row .ant-form-item-label { text-align: left; padding: 0; }
+  .runtime-binding-source { padding-left: 105px; }
+}
+@container runtime-catalog (max-width: 480px) {
+  .profile-group-actions { flex-basis: 100%; }
+  .profile-group { padding: 10px 0; }
+}
+
+.runtime-view-nav { display: flex; gap: 20px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.runtime-view-nav a { padding: 9px 2px; border-bottom: 2px solid transparent; color: var(--mm-muted); text-decoration: none; }
+.runtime-view-nav a[aria-current="page"] { border-color: var(--teal); color: var(--teal); font-weight: 650; }
+.runtime-effective-summary { display: grid; gap: 9px; padding: 12px 14px; border: 1px solid #cfe2dc; border-radius: 8px; background: #f7fbf9; }
+.runtime-effective-summary > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.runtime-effective-summary > div > .ant-typography:last-child { font-size: 12px; }
+.runtime-effective-summary > .ant-typography { font-size: 12px; }
+.runtime-effective-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 8px 16px; margin: 0; }
+.runtime-effective-summary dt { color: var(--mm-muted); font-size: 12px; }
+.runtime-effective-summary dd { margin: 2px 0 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.runtime-effective-summary dd small { display: inline-block; color: var(--mm-muted); font-size: 11px; font-weight: 400; }
+.runtime-edit-heading { display: block; }

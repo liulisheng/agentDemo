@@ -12,14 +12,12 @@ import {
   Select,
   Space,
   Spin,
-  Table,
   Tag,
   Typography,
   message,
 } from 'antd'
-import type { ColumnsType } from 'antd/es/table'
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 import {
   createExecutionProfile,
@@ -53,8 +51,13 @@ import type {
 } from '../../api/client'
 import { useTenantContext } from '../management/TenantContext'
 import { RuntimeStrategyPanel } from '../platform/RuntimeStrategyPanel'
+import { ExecutionProfileCatalog } from './ExecutionProfileCatalog'
 
-const { Paragraph, Text } = Typography
+const { Text } = Typography
+
+function defaultSourceLabel(source?: string | null) {
+  return ({ USER_DEFAULT: '个人默认', TENANT_DEFAULT: '租户默认', PLATFORM_DEFAULT: '平台默认', SYSTEM_DEFAULT: '系统默认' } as Record<string, string>)[source ?? ''] ?? source ?? '无来源'
+}
 
 const DEFAULT_TENANT_ISOLATION_POLICY: ExecutionIsolationPolicy = {
   version: 1,
@@ -96,8 +99,11 @@ function providerLabel(provider: EngineProviderSummary) {
   return `${provider.display_name} · ${provider.execution_mode === 'SIMULATION' ? '演示模式' : '已启用'}`
 }
 
-export function DefaultRuntimeEnvironmentTab() {
+/** 展示当前租户的默认运行配置与执行方案版本。 */
+export function DefaultRuntimeEnvironment() {
   const { fakeUser, currentIdentity } = useTenantContext()
+  const [searchParams] = useSearchParams()
+  const view = searchParams.get('view') === 'profiles' ? 'profiles' : 'defaults'
   const queryClient = useQueryClient()
   const isAdmin = currentIdentity.roleName === '管理员'
   const [defaultScope, setDefaultScope] = useState<'user' | 'tenant'>('user')
@@ -208,9 +214,10 @@ export function DefaultRuntimeEnvironmentTab() {
   const providerOptions = providers.map((item) => ({ value: item.engine_name, label: providerLabel(item) }))
   const sandboxProviderRows: SandboxProviderOption[] = (sandboxProviderQuery.data?.items ?? [])
     .filter((item) => item.provider_kind !== 'FAKE')
-  const pageLoading = [
+  const defaultsLoading = [
     providerQuery.isPending,
     baseProfilesQuery.isPending,
+    profileRows.length > 0 && profileVersionsQuery.isPending,
     routesQuery.isPending,
     userEngineQuery.isPending,
     tenantEngineQuery.isPending,
@@ -224,7 +231,7 @@ export function DefaultRuntimeEnvironmentTab() {
     tenantIsolationQuery.isPending,
     sandboxProviderQuery.isPending,
   ].some(Boolean)
-  const pageError = [
+  const defaultsError = [
     providerQuery.error,
     baseProfilesQuery.error,
     profileVersionsQuery.error,
@@ -241,6 +248,12 @@ export function DefaultRuntimeEnvironmentTab() {
     tenantIsolationQuery.error,
     sandboxProviderQuery.error,
   ].find(Boolean)
+  const pageLoading = view === 'profiles'
+    ? baseProfilesQuery.isPending || providerQuery.isPending
+    : defaultsLoading
+  const pageError = view === 'profiles'
+    ? baseProfilesQuery.error ?? providerQuery.error
+    : defaultsError
 
   useEffect(() => setUserProfileValue(bindingProfileKey(userEngineQuery.data?.binding)), [userEngineQuery.data])
   useEffect(() => setTenantProfileValue(bindingProfileKey(tenantEngineQuery.data?.binding)), [tenantEngineQuery.data])
@@ -409,75 +422,17 @@ export function DefaultRuntimeEnvironmentTab() {
     },
   })
 
-  const profileColumns: ColumnsType<ExecutionProfileSummary> = [
-    {
-      title: 'ExecutionProfile',
-      key: 'profile',
-      render: (_value, item) => (
-        <span className="model-route-name">
-          <strong>{item.engine_name}</strong>
-          <code>{item.id}</code>
-        </span>
-      ),
-    },
-    { title: '版本', dataIndex: 'version', width: 100, render: (value: number | undefined) => value ? `v${value}` : '—' },
-    {
-      title: '状态', dataIndex: 'status', width: 120,
-      render: (status: string, item) => (
-        <Space size={4}>
-          <Tag color={status === 'PUBLISHED' ? 'success' : 'gold'}>{status === 'PUBLISHED' ? '已发布' : '草稿'}</Tag>
-          {item.engine_execution_mode === 'SIMULATION' && <Tag color="blue">演示</Tag>}
-          {!item.engine_available && <Tag color="error">引擎未启用</Tag>}
-          {item.runtime_policy_supported === false && <Tag color="warning">环境策略待接入</Tag>}
-        </Space>
-      ),
-    },
-    {
-      title: '环境策略', key: 'policy',
-      render: (_value, item) => (
-        <Text type="secondary">
-          {item.workspace_profile_id ? `Workspace ${item.workspace_profile_id} · ` : ''}
-          {item.sandbox_profile_id ? `Sandbox ${item.sandbox_profile_id} · ` : ''}
-          审批 {item.approval_policy ?? 'none'}
-        </Text>
-      ),
-    },
-    {
-      title: '操作', key: 'action', width: 190,
-      render: (_value, item) => {
-        const latest = latestById.get(item.id)
-        const isLatest = item.version !== undefined && latest?.version === item.version
-        return isAdmin && isLatest ? (
-          <Space size={4}>
-            {item.status === 'PUBLISHED' ? (
-              <Button type="link" onClick={() => forkProfileMutation.mutate(item)} loading={forkProfileMutation.isPending}>
-                创建新版本
-              </Button>
-            ) : (
-              <>
-                <Button type="link" onClick={() => {
-                  setProfileModal({ mode: 'edit', profile: item })
-                  profileForm.setFieldsValue({
-                    engine_name: item.engine_name,
-                    approval_policy: item.approval_policy ?? 'none',
-                    workspace_profile_id: item.workspace_profile_id ?? undefined,
-                    workspace_profile_version: item.workspace_profile_version ?? 1,
-                    sandbox_profile_id: item.sandbox_profile_id ?? undefined,
-                    sandbox_profile_version: item.sandbox_profile_version ?? 1,
-                  })
-                }}>
-                  编辑草稿
-                </Button>
-                <Button type="link" onClick={() => publishProfileMutation.mutate(item)} loading={publishProfileMutation.isPending}>
-                  发布
-                </Button>
-              </>
-            )}
-          </Space>
-        ) : null
-      },
-    },
-  ]
+  const editProfile = (item: ExecutionProfileSummary) => {
+    setProfileModal({ mode: 'edit', profile: item })
+    profileForm.setFieldsValue({
+      engine_name: item.engine_name,
+      approval_policy: item.approval_policy ?? 'none',
+      workspace_profile_id: item.workspace_profile_id ?? undefined,
+      workspace_profile_version: item.workspace_profile_version ?? 1,
+      sandbox_profile_id: item.sandbox_profile_id ?? undefined,
+      sandbox_profile_version: item.sandbox_profile_version ?? 1,
+    })
+  }
 
   const effectiveEngine = effectiveEngineQuery.data
   const effectiveRoute = effectiveRouteQuery.data
@@ -494,6 +449,10 @@ export function DefaultRuntimeEnvironmentTab() {
   const selectedProfileValue = defaultScope === 'user' ? userProfileValue : tenantProfileValue
   const selectedRouteValue = defaultScope === 'user' ? userRouteValue : tenantRouteValue
   const selectedRuntimeOptions = defaultScope === 'user' ? userRuntimeOptions : tenantRuntimeOptions
+  const savedEngine = (defaultScope === 'user' ? userEngineQuery : tenantEngineQuery).data?.binding
+  const savedRoute = (defaultScope === 'user' ? userRouteQuery : tenantRouteQuery).data?.binding
+  const effectiveReasoning = effectiveStrategyQuery.data?.runtime_options?.reasoning_mode
+  const reasoningLabel = effectiveReasoning === 'DEEP' ? '深度思考' : effectiveReasoning === 'OFF' ? '关闭思考' : '自动思考'
   const setSelectedRuntimeOptions = (value: RuntimeOptions) => {
     if (defaultScope === 'user') setUserRuntimeOptions(value)
     else setTenantRuntimeOptions(value)
@@ -516,75 +475,104 @@ export function DefaultRuntimeEnvironmentTab() {
 
   return (
     <div className="default-runtime-environment">
+      <nav className="runtime-view-nav" aria-label="运行环境管理">
+        <Link to="?view=defaults" aria-current={view === 'defaults' ? 'page' : undefined}>默认配置</Link>
+        <Link to="?view=profiles" aria-current={view === 'profiles' ? 'page' : undefined}>执行方案</Link>
+      </nav>
       {pageLoading ? (
         <div className="management-loading"><Spin /><span>正在读取运行环境</span></div>
       ) : pageError ? (
-        <Alert type="error" showIcon message="无法读取默认运行环境" description={(pageError as Error).message} action={<Button onClick={retryRuntimeDirectory}>重试</Button>} />
+        <Alert type="error" showIcon message={view === 'profiles' ? '无法读取执行方案' : '无法读取默认运行环境'} description={(pageError as Error).message} action={<Button onClick={retryRuntimeDirectory}>重试</Button>} />
       ) : (
         <div className="runtime-default-layout">
-          <Card
+          {view === 'defaults' && <Card
             className="management-card runtime-default-form-card"
-            title={<span>默认运行环境 <Text type="secondary">仅影响后续新 Session</Text></span>}
+            title="作用域配置"
+            extra={<Text className="runtime-card-note" type="secondary">仅影响新 Session</Text>}
           >
-            <Paragraph className="runtime-default-explainer">
-              ExecutionProfile 只决定执行引擎与策略，ModelRoute 单独选择。更换引擎不会替换模型；Session 创建前校验兼容性。
-            </Paragraph>
+            <section className="runtime-effective-summary" aria-label="当前用户生效配置">
+              <div><Text strong>当前用户生效配置</Text><Text type="secondary">新 Session 的默认值，部署可单独覆盖</Text></div>
+              <dl>
+                <div><dt>执行引擎</dt><dd>{effectiveEngine?.profile ? `${effectiveEngine.profile.engine_name} · v${effectiveEngine.profile.version}` : '未设置'} {effectiveEngine?.profile && <small>{defaultSourceLabel(effectiveEngine.source)}</small>}</dd></div>
+                <div><dt>模型</dt><dd>{effectiveRoute?.route ? `${effectiveRoute.route.alias} · ${effectiveRoute.route.model_name}` : '未设置'} {effectiveRoute?.route && <small>{defaultSourceLabel(effectiveRoute.source)}</small>}</dd></div>
+                <div><dt>回答策略</dt><dd>{reasoningLabel} <small>{effectiveStrategyQuery.data?.source ? defaultSourceLabel(effectiveStrategyQuery.data.source) : '系统默认'}</small></dd></div>
+              </dl>
+              {(!effectiveEngine?.profile || !effectiveRoute?.route) && <Text type="secondary">未设置的项可在下方选择并保存。</Text>}
+            </section>
+            <Text strong className="runtime-edit-heading">编辑默认绑定</Text>
+            <section className="runtime-scope-section" aria-label="默认作用域设置">
+              <Text strong>默认作用域</Text>
+              <Radio.Group
+                aria-label="默认作用域"
+                value={defaultScope}
+                optionType="button"
+                buttonStyle="solid"
+                onChange={(event) => {
+                  setDefaultScope(event.target.value)
+                  setSaveFeedback(null)
+                }}
+              >
+                <Radio.Button value="user">个人默认</Radio.Button>
+                {isAdmin && <Radio.Button value="tenant">租户默认</Radio.Button>}
+              </Radio.Group>
+              <Text type="secondary">个人优先于租户默认，部署可单独覆盖。{defaultScope === 'tenant' && '未设个人默认的成员继承此值。'}</Text>
+            </section>
             <Form layout="vertical" className="runtime-default-form">
-              <Form.Item label="默认作用域">
+              <div className="runtime-binding-row">
+              <Form.Item label="默认执行引擎" htmlFor="default-engine-select">
                 <Select
-                  aria-label="默认作用域"
-                  virtual={false}
-                  value={defaultScope}
-                  options={isAdmin
-                    ? [
-                      { value: 'user', label: '个人默认（当前用户）' },
-                      { value: 'tenant', label: '租户默认（成员回退值）' },
-                    ]
-                    : [{ value: 'user', label: '个人默认（当前用户）' }]}
-                  onChange={(value: 'user' | 'tenant') => {
-                    setDefaultScope(value)
-                    setSaveFeedback(null)
-                  }}
-                />
-              </Form.Item>
-              <Form.Item label="默认执行引擎（ExecutionProfile）">
-                <Select
+                  id="default-engine-select"
                   aria-label="默认执行引擎（ExecutionProfile）"
                   allowClear
                   showSearch
                   optionFilterProp="label"
-                  placeholder="不设置（继承下一作用域）"
+                  placeholder={defaultScope === 'user' ? '继承租户默认' : '继承平台默认'}
                   value={selectedProfileValue}
                   options={profileOptions}
                   onChange={setSelectedProfileValue}
                 />
               </Form.Item>
-              <Form.Item label="默认模型（ModelRoute）">
+              <Button loading={saveEngineMutation.isPending} onClick={() => saveEngineMutation.mutate({ scope: defaultScope, value: selectedProfileValue })} aria-label="保存引擎默认">保存</Button>
+              <Text className="runtime-binding-source" type="secondary">已保存：{savedEngine?.profile_id ? profileLabel(savedEngine.profile_id, savedEngine.profile_version) : '未单独设置'} {selectedProfileValue !== bindingProfileKey(savedEngine) && <Tag color="gold">未保存</Tag>}</Text>
+              </div>
+              <div className="runtime-binding-row">
+              <Form.Item label="默认模型" htmlFor="default-route-select">
                 <Select
+                  id="default-route-select"
                   aria-label="默认模型（ModelRoute）"
                   allowClear
                   showSearch
                   optionFilterProp="label"
-                  placeholder="不设置（继承下一作用域）"
+                  placeholder={defaultScope === 'user' ? '继承租户默认' : '继承平台默认'}
                   value={selectedRouteValue}
                   options={routeOptions}
                   onChange={setSelectedRouteValue}
                 />
               </Form.Item>
+              <Button loading={saveRouteMutation.isPending} onClick={() => saveRouteMutation.mutate({ scope: defaultScope, value: selectedRouteValue })} aria-label="保存模型默认">保存</Button>
+              <Text className="runtime-binding-source" type="secondary">已保存：{savedRoute?.route_id ? routeLabel(savedRoute.route_id) : '未单独设置'} {selectedRouteValue !== (savedRoute?.route_id ?? undefined) && <Tag color="gold">未保存</Tag>}</Text>
+              </div>
+              <details className="runtime-config-disclosure runtime-default-strategy">
+              <summary>回答策略 <span>{reasoningLabel}</span></summary>
               <RuntimeStrategyPanel
                 canEdit={defaultScope === 'user' || isAdmin}
                 draft={selectedRuntimeOptions}
                 effective={effectiveStrategyQuery.data?.runtime_options ?? {}}
-                source={effectiveStrategyQuery.data?.source}
+                source={defaultSourceLabel(effectiveStrategyQuery.data?.source)}
                 engineLabel={effectiveEngine?.profile ? `${effectiveEngine.profile.engine_name} · v${effectiveEngine.profile.version}` : '未设置'}
                 routeLabel={effectiveRoute?.route ? `${effectiveRoute.route.alias} · ${effectiveRoute.route.model_name}` : '未设置'}
                 capabilities={effectiveProvider?.capabilities}
                 reasoningUnsupported={selectedRuntimeOptions.reasoning_mode === 'DEEP' && effectiveProvider?.capabilities.reasoning === false}
                 incompatible={incompatibleEffectiveDefaults}
                 onChange={setSelectedRuntimeOptions}
+                compact
               />
+              <Button loading={saveStrategyMutation.isPending} onClick={() => saveStrategyMutation.mutate({ scope: defaultScope, value: selectedRuntimeOptions })}>保存回答策略</Button>
+              </details>
             </Form>
             {defaultScope === 'tenant' ? (
+              <details className="runtime-config-disclosure">
+              <summary>租户执行隔离 <span>{tenantIsolationPolicy.mode === 'SANDBOX_REQUIRED' ? '必须使用沙箱' : '受信 Worker'}</span></summary>
               <section className="runtime-isolation-default-box" aria-labelledby="tenant-isolation-default-title">
                 <div className="runtime-isolation-heading">
                   <div>
@@ -737,20 +725,10 @@ export function DefaultRuntimeEnvironmentTab() {
                   )}
                 </div>
               </section>
+              </details>
             ) : (
-              <Text className="runtime-default-member-note" type="secondary">
-                租户执行隔离默认：{tenantIsolationPolicy.mode} · {tenantIsolationPolicy.reuse_scope} · {tenantIsolationVersion ? '策略修订 ' + tenantIsolationVersion : '平台安全默认'}
-              </Text>
+              null
             )}
-            <div className="runtime-default-priority-note" aria-label="默认解析优先级">
-              <span>优先级</span><strong>Deployment 覆盖 → 个人默认 → 租户默认 → 平台/系统</strong>
-            </div>
-            <div className="runtime-default-effective-strip" aria-label="当前身份解析结果">
-              <span>当前身份解析</span>
-              <span>引擎：{effectiveEngine?.profile ? `${effectiveEngine.profile.engine_name} · v${effectiveEngine.profile.version}` : '未设置'} <Tag>{effectiveEngine?.source ?? '无来源'}</Tag></span>
-              <span>模型：{effectiveRoute?.route ? `${effectiveRoute.route.alias} · ${effectiveRoute.route.model_name}` : '未设置'} <Tag>{effectiveRoute?.source ?? '无来源'}</Tag></span>
-              <span>回答策略：{effectiveStrategyQuery.data?.runtime_options?.reasoning_mode ?? 'AUTO'} <Tag>{effectiveStrategyQuery.data?.source ?? '系统默认'}</Tag></span>
-            </div>
             {incompatibleEffectiveDefaults && (
               <Alert className="runtime-default-warning" type="warning" showIcon message="当前引擎和模型路由协议不兼容" description="系统不会自动替换模型；新建 Session 前需要调整其中一项。" />
             )}
@@ -771,41 +749,13 @@ export function DefaultRuntimeEnvironmentTab() {
             {(saveEngineMutation.isError || saveRouteMutation.isError || saveStrategyMutation.isError || saveTenantIsolationMutation.isError) && (
               <Alert className="runtime-default-action-error" type="error" showIcon message="默认配置保存失败" description={((saveEngineMutation.error ?? saveRouteMutation.error ?? saveStrategyMutation.error ?? saveTenantIsolationMutation.error) as Error).message} />
             )}
-            <div className="runtime-default-save-actions">
-              <Text type="secondary">{defaultScope === 'user' ? `仅影响 ${currentIdentity.label} 新建的 Session` : '没有个人默认的成员会继承此值'}</Text>
-              <Space>
-                <Button
-                  loading={saveEngineMutation.isPending}
-                  disabled={defaultScope === 'tenant' && !isAdmin}
-                  onClick={() => saveEngineMutation.mutate({ scope: defaultScope, value: selectedProfileValue })}
-                >保存引擎默认</Button>
-                <Button
-                  type="primary"
-                  loading={saveRouteMutation.isPending}
-                  disabled={defaultScope === 'tenant' && !isAdmin}
-                  onClick={() => saveRouteMutation.mutate({ scope: defaultScope, value: selectedRouteValue })}
-                >保存模型默认</Button>
-                <Button
-                  loading={saveStrategyMutation.isPending}
-                  disabled={defaultScope === 'tenant' && !isAdmin}
-                  onClick={() => saveStrategyMutation.mutate({ scope: defaultScope, value: selectedRuntimeOptions })}
-                >保存回答策略</Button>
-              </Space>
-            </div>
-          </Card>
+          </Card>}
 
-          <Card
+          {view === 'profiles' && <Card
             className="management-card execution-profile-catalog-card"
-            title="ExecutionProfile 方案"
+            title="执行方案（ExecutionProfile）"
             extra={isAdmin && <Button type="primary" onClick={() => { profileForm.resetFields(); profileForm.setFieldsValue({ approval_policy: 'none' }); setProfileModal({ mode: 'create' }) }}>新建 Profile</Button>}
           >
-            <Alert
-              className="execution-profile-version-note"
-              type="info"
-              showIcon
-              message="Profile 决定引擎与运行策略；模型在上方单独选择。"
-              description="发布版本保持不变。编辑已发布方案时，先在同一 Profile ID 下创建下一版草稿；发布后默认绑定仍指向原版本，需显式切换。"
-            />
             {profileRows.length > 0 && profileVersionsQuery.isPending ? (
               <div className="management-loading"><Spin /><span>正在读取 Profile 版本</span></div>
             ) : profileVersionsQuery.isError ? (
@@ -815,19 +765,28 @@ export function DefaultRuntimeEnvironmentTab() {
                 {isAdmin && <Button type="primary" onClick={() => { profileForm.resetFields(); setProfileModal({ mode: 'create' }) }}>创建第一个 Profile</Button>}
               </Empty>
             ) : (
-              <Table
-                rowKey={(item) => profileKey(item)}
-                size="small"
-                pagination={{ pageSize: 8, showSizeChanger: false }}
-                dataSource={[...allProfiles].sort((a, b) => a.id.localeCompare(b.id) || (b.version ?? 0) - (a.version ?? 0))}
-                columns={profileColumns}
-                scroll={{ x: 820 }}
+              <ExecutionProfileCatalog
+                key={fakeUser}
+                profiles={allProfiles}
+                latestById={latestById}
+                canManage={isAdmin}
+                busy={forkProfileMutation.isPending || publishProfileMutation.isPending}
+                onEdit={editProfile}
+                onFork={(profile) => forkProfileMutation.mutate(profile)}
+                onPublish={(profile) => publishProfileMutation.mutate(profile)}
               />
             )}
+            <details className="runtime-config-disclosure runtime-version-rules">
+              <summary>版本规则</summary>
+              <Text type="secondary">已发布版本保持不变。创建并发布新版本后，默认绑定仍指向原版本，需手动切换。</Text>
+            </details>
             {providerQuery.data?.items.some((item) => item.engine_name === 'claude_code') !== true && (
-              <Text className="runtime-unavailable-provider-note" type="secondary">Claude Code 当前未注册适配器，因此不会作为可选引擎出现。</Text>
+              <details className="runtime-config-disclosure">
+                <summary>引擎可用性</summary>
+                <Text type="secondary">Claude Code 当前未注册适配器，因此不会作为可选引擎出现。</Text>
+              </details>
             )}
-          </Card>
+          </Card>}
         </div>
       )}
 

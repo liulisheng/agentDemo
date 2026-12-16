@@ -212,7 +212,7 @@
 
 ### Requirement: Global runtime defaults are managed under Model Management
 
-系统 SHALL 在“模型管理 > 默认运行环境”提供用户和租户 EngineProfile 与 ModelRoute 默认设置；用户默认与租户默认独立保存，不与员工 EmployeeVersion 内容混合。
+系统 SHALL 在“平台配置 > 运行环境”提供用户和租户 EngineProfile 与 ModelRoute 默认设置；用户默认与租户默认独立保存，不与员工 EmployeeVersion 内容混合。
 
 #### Scenario: User sets a personal default
 - **WHEN** 用户在默认运行环境页选择自己有权使用的 ACTIVE ExecutionProfile 和/或 ModelRoute

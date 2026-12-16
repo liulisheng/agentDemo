@@ -78,10 +78,10 @@
 
 ### Requirement: Model Management exposes independent scoped engine and model defaults
 
-系统 SHALL 在现有模型管理页增加“默认运行环境”页签，分别管理用户/租户 EngineProfile 默认绑定和 ModelRoute 默认绑定；两个值可以独立设置。
+系统 SHALL 在平台配置的独立“运行环境”页面分别管理用户/租户 EngineProfile 默认绑定和 ModelRoute 默认绑定；两个值可以独立设置。
 
 #### Scenario: Open default runtime tab
-- **WHEN** 用户在模型管理页面打开“默认运行环境”页签
+- **WHEN** 用户在平台配置打开“运行环境”
 - **THEN** 系统显示个人/租户的 EngineProfile 默认与 ModelRoute 默认、各自来源和解析优先级；连接和 ModelRoute 目录仍由原有页签管理
 
 #### Scenario: User changes personal engine default
@@ -118,7 +118,7 @@
 
 ### Requirement: Model Management manages versioned EngineProfiles
 
-系统 SHALL 允许租户管理员在“默认运行环境”页签创建可复用 ExecutionProfile，并通过稳定 Profile ID 的不可变版本管理 EngineProvider 与环境策略。
+系统 SHALL 允许租户管理员在“运行环境”页面创建可复用 ExecutionProfile，并通过稳定 Profile ID 的不可变版本管理 EngineProvider 与环境策略。
 
 #### Scenario: Create a profile from a registered engine
 - **WHEN** 租户管理员选择已注册 EngineProvider 创建 ExecutionProfile
@@ -150,14 +150,14 @@
 
 ### Requirement: 默认运行环境页按已确认原型呈现独立设置
 
-系统 SHALL 在模型管理页的“默认运行环境”页签并列呈现作用域默认表单和 ExecutionProfile 版本目录，并分别展示引擎与模型的有效值、来源和保存状态；窄屏下保持该顺序并纵向排列。
+系统 SHALL 在平台配置的独立“运行环境”页面依次呈现作用域默认表单和 ExecutionProfile 版本目录，并分别展示引擎与模型的有效值、来源和保存状态。
 
 #### Scenario: 管理员打开默认运行环境
-- **WHEN** 租户管理员打开模型管理的“默认运行环境”页签
+- **WHEN** 租户管理员打开平台配置的“运行环境”
 - **THEN** 页面显示个人/租户默认、EngineProfile 与 ModelRoute 独立选择、当前解析来源和 Profile 版本目录，不把 ModelRoute 合并进 Profile
 
 #### Scenario: 成员查看全局默认
-- **WHEN** 普通成员打开“默认运行环境”页签
+- **WHEN** 普通成员打开“运行环境”页面
 - **THEN** 成员可保存自己的引擎和模型默认；租户默认可查看但不可编辑，也不显示租户保存操作
 
 #### Scenario: 目录为空

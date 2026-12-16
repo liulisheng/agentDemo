@@ -18,6 +18,7 @@ import { TeamCollaborationPage } from './features/platform/TeamCollaborationPage
 import { RuntimeWorkbenchPage } from './features/platform/RuntimeWorkbenchPage'
 import { TeamManagementPage } from './features/platform/TeamManagementPage'
 import { ModelManagementPage } from './features/models/ModelManagementPage'
+import { RuntimeEnvironmentPage } from './features/runtime-environment/RuntimeEnvironmentPage'
 
 export function App() {
   // 资源中心管理租户 Skill/Tool，员工工作台负责把精确版本绑定到员工草稿。
@@ -49,6 +50,7 @@ export function App() {
             <Route path="resources" element={<ResourceCenterPage />} />
             <Route path="deployments" element={<DeploymentListPage />} />
             <Route path="models" element={<ModelManagementPage />} />
+            <Route path="runtime-environment" element={<RuntimeEnvironmentPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/enterprise/employees" replace />} />
         </Routes>

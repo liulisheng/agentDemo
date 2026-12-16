@@ -211,7 +211,7 @@ Worker 的 EngineProvider、ExecutionProfile、ModelRoute 和来源只能从 Run
 
 - Codex app-server 的假 JSON-RPC 测试覆盖 start/turn/resume；本机 CLI 已验证 initialize/thread-start，没有调用真实模型。真实模型用量、取消和长时间恢复仍需验证。
 - Claude Code 未注册。Workspace/Sandbox 与更多 Runtime 能力要等 adapter 明确实现并通过隔离验证后再开放。
-- `/enterprise/workbench` 当前员工的 Deployment 配置入口已接入；全局默认与 ExecutionProfile 版本管理位于“模型管理 → 默认运行环境”。Claude Code 仍未注册，需等适配器能力、隔离与凭据契约通过验证。
+- `/enterprise/workbench` 当前员工的 Deployment 配置入口已接入；全局默认与 ExecutionProfile 版本管理位于“平台配置 → 运行环境”。Claude Code 仍未注册，需等适配器能力、隔离与凭据契约通过验证。
 
 实施方案、数据格式、状态转换、API 契约、各阶段验收和原型见[Harness 数字员工执行闭环设计](Harness员工执行闭环设计.md)。Codex 产品集成采用 app-server 持久线程协议；[OpenAI 的 Codex 平台集成说明](https://developers.openai.com/blog/codex-as-a-platform)区分了非交互 exec 与产品级 app-server/SDK 生命周期。
 

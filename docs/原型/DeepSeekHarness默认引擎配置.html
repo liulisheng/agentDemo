@@ -62,6 +62,9 @@
     .tab { min-height: 39px; padding: 8px 2px 9px; border: 0; border-bottom: 2px solid transparent; color: #68797d; background: transparent; font-size: 11px; }
     .tab.active { border-bottom-color: var(--pine); color: var(--pine); font-weight: 750; }
     .runtime-layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .page { container: runtime-page / inline-size; }
+    .runtime-layout { grid-template-columns: minmax(0, 1fr); }
+    .runtime-layout > .card { container: runtime-card / inline-size; }
     .card { min-width: 0; overflow: hidden; border: 1px solid #d5dfe1; border-radius: 10px; background: #fff; }
     .card-head { display: flex; min-height: 52px; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 17px; border-bottom: 1px solid #e0e7e8; }
     .card-head h2 { margin: 0; font-size: 13px; font-weight: 750; }
@@ -79,6 +82,9 @@
     .answer-strategy-card { margin-top: 12px; padding: 12px; border: 1px solid #cfe2dc; border-radius: 8px; background: #f7fbf9; }
     .answer-strategy-card .card-head { min-height: auto; padding: 0 0 8px; border-bottom: 0; }
     .answer-strategy-card h3 { margin: 0; font-size: 11px; }
+    .strategy-preview { display: grid; gap: 8px; margin-top: 12px; padding: 12px; border: 1px solid #d8e5df; border-radius: 8px; background: #fbfdfb; }
+    .strategy-preview > div { display: grid; gap: 4px; padding: 9px; border: 1px solid #e1eae5; border-radius: 7px; background: #fff; }
+    .strategy-preview span, .strategy-preview p { color: var(--muted); font-size: 10px; margin: 0; }
     .answer-strategy-card .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .tag { display: inline-flex; align-items: center; padding: 3px 7px; border: 1px solid #d4e0dc; border-radius: 5px; color: #53676a; background: #f8fbfa; font-size: 9px; white-space: nowrap; }
     .tag.good { border-color: #b8e3bd; color: var(--good); background: #f3fff3; }
@@ -118,6 +124,57 @@
     .state-buttons button { min-height: 30px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 6px; color: #53676a; background: #fff; font-size: 9px; }
     .prototype-note { margin-top: 14px; color: #84918c; font-size: 9px; line-height: 1.5; }
     .mobile-nav { display: none; }
+    .scope-switch { display: flex; gap: 6px; flex-wrap: wrap; }
+    .scope-switch button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+    .scope-switch button[aria-pressed="true"] { border-color: var(--pine); color: var(--pine); background: var(--pine-soft); font-weight: 700; }
+    .binding-row { display: grid; gap: 5px; min-width: 0; }
+    .binding-row > div { display: flex; align-items: center; gap: 8px; }
+    .binding-row select { flex: 1; min-width: 0; }
+    .binding-row small { color: var(--muted); }
+    #defaults-form { display: grid; gap: 12px; }
+    #defaults-form .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @container runtime-card (max-width: 719px) { #defaults-form .fields { grid-template-columns: minmax(0, 1fr); } }
+    @container runtime-card (min-width: 440px) and (max-width: 719px) {
+      #defaults-form .binding-row { grid-template-columns: 105px minmax(0, 1fr); align-items: center; }
+      #defaults-form .binding-row small { grid-column: 2; }
+    }
+    .config-disclosure { border-top: 1px solid var(--line); padding-top: 10px; }
+    .config-disclosure summary { cursor: pointer; font-weight: 700; }
+    .catalog-search { display: flex; align-items: center; gap: 10px; }
+    .catalog-search input { min-width: 0; width: min(320px, 100%); padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; }
+    .catalog-group { padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .catalog-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .catalog-line > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+    .catalog-line code, .catalog-meta { color: var(--muted); font-size: 10px; }
+    .catalog-history { margin-top: 6px; color: var(--muted); font-size: 11px; }
+    .catalog-history summary { cursor: pointer; }
+    .runtime-view-nav { display: flex; gap: 20px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+    .runtime-view-nav button { padding: 9px 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; }
+    .runtime-view-nav button[aria-pressed="true"] { color: var(--pine); border-color: var(--pine); font-weight: 700; }
+    .effective-summary { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--pine-soft); }
+    .effective-summary p { margin: 0; color: var(--muted); }
+    .effective-values { display: flex; gap: 12px 24px; flex-wrap: wrap; }
+    .saved-binding { color: var(--muted); font-size: 11px; }
+    @container runtime-card (min-width: 460px) {
+      .strategy-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .strategy-preview > :first-child, .strategy-preview > :last-child { grid-column: 1 / -1; }
+    }
+    @container runtime-card (max-width: 620px) {
+      #defaults-form .fields { grid-template-columns: minmax(0, 1fr); }
+    }
+    @container runtime-card (max-width: 780px) {
+      .table-wrap table, .table-wrap tbody { display: block; width: 100%; }
+      .table-wrap thead { display: none; }
+      .table-wrap tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin-bottom: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+      .table-wrap td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+      .table-wrap td::before { display: block; margin-bottom: 3px; color: var(--muted); content: attr(data-label); }
+      .table-wrap td:first-child, .table-wrap td:last-child { grid-column: 1 / -1; }
+      .table-wrap td:nth-child(1)::before { content: 'ExecutionProfile'; }
+      .table-wrap td:nth-child(2)::before { content: '版本'; }
+      .table-wrap td:nth-child(3)::before { content: '状态'; }
+      .table-wrap td:nth-child(4)::before { content: '环境策略'; }
+      .table-wrap td:nth-child(5)::before { content: '操作'; }
+    }
 
     dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 0; overflow: auto; border: 0; border-radius: 10px; color: var(--ink); box-shadow: 0 18px 60px rgba(22, 44, 54, .22); }
     dialog::backdrop { background: rgba(25, 38, 43, .38); }
@@ -172,7 +229,8 @@
           <a href="#employees">数字员工</a>
           <a href="#workbench">运行工作台</a>
           <a href="#resources">资源中心</a>
-          <a href="#models" aria-current="page">模型管理</a>
+          <a href="#models">模型管理</a>
+          <a href="#runtime-defaults-panel" aria-current="page">运行环境</a>
           <a href="#deployments">部署记录</a>
         </nav>
       </div>
@@ -191,53 +249,72 @@
         </div>
       </header>
       <nav class="mobile-nav" aria-label="移动管理导航">
-        <a href="#employees">数字员工</a><a href="#workbench">运行工作台</a><a href="#resources">资源中心</a><a class="selected" href="#models">模型管理</a><a href="#deployments">部署记录</a>
+        <a href="#employees">数字员工</a><a href="#workbench">运行工作台</a><a href="#resources">资源中心</a><a href="#models">模型管理</a><a class="selected" href="#runtime-defaults-panel">运行环境</a><a href="#deployments">部署记录</a>
       </nav>
 
       <main id="models">
         <div class="page">
           <p class="eyebrow">平台配置</p>
           <div class="page-head">
-            <div><h1>模型管理</h1><p>管理租户模型连接、目录、路由与可用性测试。</p></div>
-            <button class="primary" type="button" id="add-connection">添加连接</button>
-          </div>
-          <div class="tabs" role="tablist" aria-label="模型管理页面">
-            <button type="button" class="tab" role="tab" aria-selected="false" data-tab="connections">连接与模型</button>
-            <button type="button" class="tab" role="tab" aria-selected="false" data-tab="routes">模型路由</button>
-            <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="runtime-defaults">默认运行环境</button>
+            <div><h1>运行环境</h1><p>管理默认运行配置和执行方案版本。</p></div>
+            <button class="primary" type="button" id="add-connection" hidden>添加连接</button>
           </div>
 
+          <nav class="runtime-view-nav" aria-label="运行环境管理">
+            <button type="button" data-view="defaults" aria-pressed="true">默认配置</button>
+            <button type="button" data-view="profiles" aria-pressed="false">执行方案</button>
+          </nav>
           <div class="runtime-layout" id="runtime-defaults-panel">
-            <section class="card" aria-labelledby="runtime-title">
-              <div class="card-head"><h2 id="runtime-title">默认运行环境</h2><span class="secondary-text">仅影响后续新 Session</span></div>
+            <section class="card" id="defaults-card" aria-labelledby="runtime-title">
+              <div class="card-head"><h2 id="runtime-title">作用域配置</h2><span class="secondary-text">仅影响新 Session</span></div>
               <div class="card-body">
+                <section class="effective-summary" aria-label="当前生效配置">
+                  <strong>当前用户生效配置</strong><div class="effective-values"><span>引擎：<b id="summary-engine">未设置</b></span><span>模型：<b id="summary-model">未设置</b></span><span>回答策略：<b>自动思考 · 系统默认</b></span></div>
+                  <p>显示个人、租户和平台默认的解析结果；部署可单独覆盖。</p>
+                  <p id="summary-empty" hidden>未设置的项可在下方选择并保存。</p>
+                </section>
+                <strong>编辑默认绑定</strong>
                 <p class="intro">ExecutionProfile 只决定执行引擎与策略，ModelRoute 单独选择。更换引擎不会替换模型；Session 创建前校验兼容性。</p>
                 <form id="defaults-form">
+                  <div class="field"><label>默认作用域</label><div class="scope-switch" role="group" aria-label="默认作用域"><button type="button" data-scope="user" aria-pressed="true">个人默认</button><button type="button" data-scope="tenant" aria-pressed="false">租户默认</button></div><select id="default-scope" hidden><option value="user">个人默认（当前用户）</option><option value="tenant">租户默认（成员回退值）</option></select><small id="scope-help">个人优先于租户默认，部署可单独覆盖。</small></div>
                   <div class="fields">
-                    <div class="field"><label for="default-scope">默认作用域</label><select id="default-scope"><option value="user">个人默认（当前用户）</option><option value="tenant">租户默认（成员回退值）</option></select></div>
-                    <div class="field"><label for="default-profile">默认执行引擎（ExecutionProfile）</label><select id="default-profile"><option value="">不设置（继承下一作用域）</option><option value="profile-deepseek@1">DeepSeek Harness · v1</option></select></div>
-                    <div class="field"><label for="default-route">默认模型（ModelRoute）</label><select id="default-route"><option value="">不设置（继承下一作用域）</option><option value="route-local">本地模型测试 · gpt-6.1-sol</option><option value="route-incompatible">北岸 OpenAI · GPT-5.4 Responses（不兼容示例）</option></select></div>
+                    <div class="binding-row field"><label for="default-profile">默认执行引擎</label><div><select id="default-profile"><option value="">继承默认</option><option value="profile-deepseek@1">DeepSeek Harness · v1</option></select><button class="secondary" type="button" id="save-engine">保存</button></div><small>已保存：<b id="effective-engine">未设置</b> <span id="effective-engine-source">无来源</span></small></div>
+                    <div class="binding-row field"><label for="default-route">默认模型</label><div><select id="default-route"><option value="">继承默认</option><option value="route-local">本地模型测试 · gpt-6.1-sol</option><option value="route-incompatible">北岸 OpenAI · GPT-5.4 Responses（不兼容示例）</option></select><button class="secondary" type="button" id="save-model">保存</button></div><small>已保存：<b id="effective-model">未设置</b> <span id="effective-model-source">无来源</span></small></div>
                   </div>
                 </form>
-                <div class="priority-note"><span>优先级</span><strong>Deployment 覆盖 → 个人默认 → 租户默认 → 平台/系统</strong></div>
-                <div class="effective-strip" aria-live="polite"><span class="title">当前身份解析</span><span>引擎：<b id="effective-engine">未设置</b> <span class="tag" id="effective-engine-source">无来源</span></span><span>模型：<b id="effective-model">未设置</b> <span class="tag" id="effective-model-source">无来源</span></span></div>
+                <details class="config-disclosure"><summary>回答策略</summary>
                 <section class="answer-strategy-card" aria-labelledby="answer-strategy-title"><div class="card-head"><h3 id="answer-strategy-title">回答策略默认值</h3><span class="secondary-text">已接入平台 API · 真实 Provider 未验证</span></div><div class="fields"><div class="field"><label for="thinking-mode-default">思考模式</label><select id="thinking-mode-default"><option>自动思考</option><option>深度思考</option><option>关闭思考</option></select></div><div class="field"><label for="thinking-effort-default">推理强度</label><select id="thinking-effort-default"><option>自动</option><option>低</option><option>中</option><option>高</option></select></div><div class="field"><label for="response-verbosity-default">答复详细程度</label><select id="response-verbosity-default"><option>标准</option><option>简洁</option><option>详细</option></select></div><div class="field"><label for="reasoning-budget-default">推理预算</label><select id="reasoning-budget-default"><option>自动</option><option>8K token</option><option>16K token</option></select></div></div><p class="inline-note">工作台只显示“思考中 / 调用工具 / 生成答复”等阶段，不保存或展示原始思考链。保存后仅影响新 Session。</p></section>
+                <section class="strategy-preview" aria-label="运行策略预览">
+                  <div><strong>本次运行会使用什么</strong><span>只影响新 Session</span></div>
+                  <div><span>当前生效策略</span><strong>自动 · 自动</strong></div>
+                  <div><span>来源与资源</span><strong>来源未知 · 未设置</strong></div>
+                  <div><span>本次修改</span><p>未选择覆盖，继续继承默认策略。</p></div>
+                </section>
+                <button class="secondary" type="button" id="save-strategy">保存回答策略</button>
+                </details>
+                <details class="config-disclosure" id="tenant-isolation" hidden>
+                  <summary>租户执行隔离 · 必须使用沙箱</summary>
+                  <div class="field"><label for="isolation-mode">执行方式</label><select id="isolation-mode"><option>必须使用沙箱</option><option>受信 Worker（无沙箱）</option></select></div>
+                  <p class="inline-note">无沙箱仅允许固定受信只读能力。完整策略配置见沙箱执行策略原型。</p>
+                  <button class="secondary" type="button" id="save-isolation">保存租户隔离默认</button>
+                </details>
                 <div class="alert error" id="compatibility-warning" hidden><span class="alert-mark">!</span><div><strong>当前引擎和模型路由协议不兼容</strong>系统不会自动替换模型；新建 Session 前需要调整其中一项。</div></div>
-                <p class="inline-note" id="scope-note">仅影响租户 A · 管理员新建的 Session。</p>
+                <p class="inline-note" id="scope-note" hidden>仅影响租户 A · 管理员新建的 Session。</p>
                 <p class="inline-note" id="member-note" hidden>租户默认只读；个人默认可自行调整，管理员设置的租户默认仍会作为回退值。</p>
                 <p class="inline-note" id="route-empty-hint" hidden>当前租户没有可用模型路由，请先在“模型路由”中创建并启用路由。</p>
                 <div class="feedback" id="save-feedback" role="status" aria-live="polite"></div>
-                <div class="save-actions"><span id="save-scope-note">仅影响当前用户新建的 Session</span><div class="save-buttons"><button class="secondary" type="button" id="save-engine">保存引擎默认</button><button class="primary" type="button" id="save-model">保存模型默认</button></div></div>
+                <div class="save-actions" hidden><span id="save-scope-note">仅影响当前用户新建的 Session</span></div>
               </div>
             </section>
 
-            <section class="card" aria-labelledby="profiles-title">
-              <div class="card-head"><h2 id="profiles-title">ExecutionProfile 方案</h2><button class="primary admin-only" id="new-profile" type="button">新建 Profile</button></div>
+            <section class="card" id="profiles-card" aria-labelledby="profiles-title" hidden>
+              <div class="card-head"><h2 id="profiles-title">执行方案（ExecutionProfile）</h2><button class="primary admin-only" id="new-profile" type="button">新建 Profile</button></div>
               <div class="card-body">
-                <div class="alert"><span class="alert-mark">i</span><div><strong>Profile 决定引擎与运行策略；模型在上方单独选择。</strong>发布版本保持不变。编辑已发布方案时，先在同一 Profile ID 下创建下一版草稿；发布后默认绑定仍指向原版本，需显式切换。</div></div>
                 <div class="state-slot" id="profile-state-slot">
                   <div class="table-wrap" id="profile-table-wrap">
-                    <table aria-label="ExecutionProfile 版本列表"><thead><tr><th>ExecutionProfile</th><th>版本</th><th>状态</th><th>环境策略</th><th>操作</th></tr></thead><tbody id="profile-table-body">
+                    <div class="catalog-search"><input id="profile-search" type="search" aria-label="搜索执行方案" placeholder="搜索引擎或方案 ID"><small id="catalog-count"></small></div>
+                    <div id="catalog-list"></div>
+                    <table hidden aria-label="ExecutionProfile 版本列表"><thead><tr><th>ExecutionProfile</th><th>版本</th><th>状态</th><th>环境策略</th><th>操作</th></tr></thead><tbody id="profile-table-body">
                       <tr data-tenant="tenant-a" data-profile="deepseek-harness" data-version="2"><td><strong>deepseek_harness</strong><code>profile-deepseek</code></td><td>v2</td><td><div class="status-stack"><span class="tag warn">草稿</span></div></td><td><span class="policy">审批 none</span></td><td><div class="row-actions admin-only"><button class="link-button edit-draft" type="button">编辑草稿</button><button class="link-button publish-draft" type="button">发布</button></div></td></tr>
                       <tr data-tenant="tenant-a" data-profile="deepseek-harness" data-version="1"><td><strong>deepseek_harness</strong><code>profile-deepseek</code></td><td>v1</td><td><div class="status-stack"><span class="tag good">已发布</span></div></td><td><span class="policy">审批 none</span></td><td><div class="row-actions admin-only"><button class="link-button fork-profile" type="button">创建新版本</button></div></td></tr>
                       <tr data-tenant="tenant-a" data-profile="fake"><td><strong>fake</strong><code>profile-fake</code></td><td>v1</td><td><div class="status-stack"><span class="tag good">已发布</span><span class="tag blue">演示</span><span class="tag bad">引擎未启用</span></div></td><td><span class="policy">审批 none</span></td><td><div class="row-actions admin-only"><button class="link-button fork-profile" type="button">创建新版本</button></div></td></tr>
@@ -247,7 +324,8 @@
                   <div class="empty-state" id="empty-state" hidden><strong>还没有 ExecutionProfile</strong><span>创建一个只配置引擎和运行策略的 Profile，再分别设置模型路由默认。</span><button class="primary admin-only" type="button" data-open-profile>创建第一个 Profile</button></div>
                   <div class="alert error" id="error-state" hidden><span class="alert-mark">!</span><div><strong>无法读取 Profile 版本</strong>运行时目录暂时不可用。可以重试读取，不会修改已有配置。<button class="link-button" type="button" data-retry>重试</button></div></div>
                 </div>
-                <p class="inline-note">DeepSeek Harness 是当前原生引擎；Fake Profile 保留历史记录，但在此环境不可用于新 Session。</p>
+                <details class="config-disclosure"><summary>版本规则</summary><p class="inline-note">已发布版本保持不变。创建并发布新版本后，默认绑定仍指向原版本，需手动切换。</p></details>
+                <details class="config-disclosure"><summary>引擎可用性</summary><p class="inline-note">DeepSeek Harness 是当前原生引擎；Fake Profile 保留历史记录，但在此环境不可用于新 Session。</p></details>
                 <details class="state-preview"><summary>静态状态预览</summary><div class="state-buttons" role="group" aria-label="Profile 状态预览"><button type="button" data-state="loading">加载中</button><button type="button" data-state="empty">空目录</button><button type="button" data-state="error">读取失败</button><button type="button" data-state="ready">恢复结果</button></div></details>
               </div>
             </section>
@@ -280,6 +358,67 @@
     let profileSequence = 1
     let editingRow = null
     let toastTimer
+    const savedBindings = new Map([['A:tenant', { engine: 'profile-deepseek@1', route: 'route-local' }]])
+    function bindingKey(scope) {
+      const tenant = identitySelect.value === 'tenant-b-admin' ? 'B' : 'A'
+      return scope === 'tenant' ? `${tenant}:tenant` : `${tenant}:${identitySelect.value}`
+    }
+    function syncBindings() {
+      const saved = savedBindings.get(bindingKey(scopeSelect.value)) || {}
+      const personal = savedBindings.get(bindingKey('user')) || {}
+      const tenant = savedBindings.get(bindingKey('tenant')) || {}
+      document.getElementById('default-profile').value = saved.engine || ''
+      document.getElementById('default-route').value = saved.route || ''
+      const label = (id, value) => value ? [...document.getElementById(id).options].find((option) => option.value === value)?.textContent || '不可用' : '未设置'
+      document.getElementById('effective-engine').textContent = label('default-profile', saved.engine)
+      document.getElementById('effective-model').textContent = label('default-route', saved.route)
+      document.getElementById('effective-engine-source').textContent = saved.engine ? '已保存' : ''
+      document.getElementById('effective-model-source').textContent = saved.route ? '已保存' : ''
+      document.getElementById('summary-engine').textContent = label('default-profile', personal.engine || tenant.engine) + (personal.engine ? ' · 个人默认' : tenant.engine ? ' · 租户默认' : '')
+      document.getElementById('summary-model').textContent = label('default-route', personal.route || tenant.route) + (personal.route ? ' · 个人默认' : tenant.route ? ' · 租户默认' : '')
+      document.getElementById('summary-empty').hidden = Boolean((personal.engine || tenant.engine) && (personal.route || tenant.route))
+    }
+
+    function renderCatalog() {
+      const list = document.getElementById('catalog-list')
+      const query = document.getElementById('profile-search').value.trim().toLowerCase()
+      const groups = new Map()
+      document.querySelectorAll('#profile-table-body tr:not([hidden])').forEach((row) => {
+        const id = row.querySelector('code').textContent
+        groups.set(id, [...(groups.get(id) || []), row])
+      })
+      const matches = [...groups.entries()].filter(([id, rows]) =>
+        `${id} ${rows.map((row) => row.querySelector('strong').textContent).join(' ')}`.toLowerCase().includes(query))
+      list.replaceChildren()
+      document.getElementById('catalog-count').textContent = `${matches.length} 个方案`
+      if (!matches.length) list.textContent = '没有匹配的方案'
+      matches.forEach(([id, rows]) => {
+        rows.sort((a, b) => Number(b.dataset.version) - Number(a.dataset.version))
+        const group = document.createElement('div'); group.className = 'catalog-group'
+        function line(row, latest) {
+          const el = document.createElement('div'); el.className = 'catalog-line'
+          const info = document.createElement('div')
+          info.textContent = `${row.querySelector('strong').textContent} · v${row.dataset.version || 1} · ${row.querySelector('.status-stack').textContent.trim()}`
+          if (latest) { const code = document.createElement('code'); code.textContent = id; info.append(document.createElement('br'), code) }
+          el.append(info)
+          if (latest && isAdmin()) {
+            const actions = document.createElement('div')
+            row.querySelectorAll('.row-actions button').forEach((original) => {
+              const button = document.createElement('button'); button.type = 'button'; button.className = 'link-button'
+              button.textContent = original.textContent; button.addEventListener('click', () => original.click()); actions.append(button)
+            }); el.append(actions)
+          }
+          return el
+        }
+        group.append(line(rows[0], true))
+        if (rows.length > 1) {
+          const history = document.createElement('details'); history.className = 'catalog-history'
+          const summary = document.createElement('summary'); summary.textContent = `历史版本（${rows.length - 1}）`
+          history.append(summary, ...rows.slice(1).map((row) => line(row, false))); group.append(history)
+        }
+        list.append(group)
+      })
+    }
 
     function notify(message) {
       toast.textContent = message
@@ -300,6 +439,14 @@
       document.getElementById('member-note').hidden = !member
       scopeSelect.querySelector('option[value="tenant"]').disabled = member
       if (member && scopeSelect.value === 'tenant') scopeSelect.value = 'user'
+      document.getElementById('scope-help').textContent = '个人优先于租户默认，部署可单独覆盖。' + (scopeSelect.value === 'tenant' ? '未设个人默认的成员继承此值。' : '')
+      document.getElementById('tenant-isolation').hidden = scopeSelect.value !== 'tenant'
+      document.getElementById('default-profile').options[0].textContent = scopeSelect.value === 'user' ? '继承租户默认' : '继承平台默认'
+      document.getElementById('default-route').options[0].textContent = scopeSelect.value === 'user' ? '继承租户默认' : '继承平台默认'
+      document.querySelectorAll('[data-scope]').forEach((button) => {
+        button.disabled = member && button.dataset.scope === 'tenant'
+        button.setAttribute('aria-pressed', String(button.dataset.scope === scopeSelect.value))
+      })
       document.querySelectorAll('.admin-only').forEach((element) => {
         element.hidden = member
       })
@@ -321,7 +468,9 @@
         ? [['', '不设置（继承下一作用域）']]
         : [['', '不设置（继承下一作用域）'], ['route-local', '本地模型测试 · gpt-6.1-sol'], ['route-incompatible', '北岸 OpenAI · GPT-5.4 Responses（不兼容示例）']])
       document.getElementById('route-empty-hint').hidden = !tenantB
+      syncBindings()
       showState(tenantProfiles.length ? 'ready' : 'empty')
+      renderCatalog()
     }
 
     function fillSelect(id, options) {
@@ -367,7 +516,30 @@
     }
 
     identitySelect.addEventListener('change', syncIdentity)
+    document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => {
+      document.querySelectorAll('[data-view]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)))
+      document.getElementById('defaults-card').hidden = button.dataset.view !== 'defaults'
+      document.getElementById('profiles-card').hidden = button.dataset.view !== 'profiles'
+    }))
+    ;[['save-engine', 'default-profile', 'engine'], ['save-model', 'default-route', 'route']].forEach(([button, select, field]) => {
+      document.getElementById(button).addEventListener('click', () => {
+        const key = bindingKey(scopeSelect.value)
+        savedBindings.set(key, { ...(savedBindings.get(key) || {}), [field]: document.getElementById(select).value })
+        syncBindings()
+      })
+    })
+    document.getElementById('profile-search').addEventListener('input', renderCatalog)
+    new MutationObserver(renderCatalog).observe(document.getElementById('profile-table-body'), { childList: true, subtree: true, characterData: true })
     scopeSelect.addEventListener('change', syncIdentity)
+    document.querySelectorAll('[data-scope]').forEach((button) => button.addEventListener('click', () => {
+      scopeSelect.value = button.dataset.scope
+      syncIdentity()
+    }))
+    document.getElementById('save-strategy').addEventListener('click', () => notify('回答策略已保存（静态演示）。'))
+    document.getElementById('save-isolation').addEventListener('click', () => notify('租户隔离默认已保存（静态演示）。'))
+    document.getElementById('isolation-mode').addEventListener('change', (event) => {
+      document.querySelector('#tenant-isolation summary').textContent = `租户执行隔离 · ${event.target.value}`
+    })
     document.getElementById('new-profile').addEventListener('click', openProfileDialog)
     document.querySelector('[data-open-profile]').addEventListener('click', openProfileDialog)
     document.getElementById('cancel-dialog').addEventListener('click', () => dialog.close())

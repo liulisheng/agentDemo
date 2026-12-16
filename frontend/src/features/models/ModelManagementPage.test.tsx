@@ -182,17 +182,11 @@ test('shows a tenant connection with multiple model IDs and its authorization ro
   expect(screen.getAllByText('local-model-a').length).toBeGreaterThan(0)
 })
 
-test('opens the global runtime defaults beside the existing model tabs', async () => {
-  const user = userEvent.setup()
+test('keeps runtime defaults outside the model management tabs', async () => {
   renderPage()
 
   await screen.findByText('本地推理服务')
-  const tab = screen.getByRole('tab', { name: '默认运行环境' })
-  await user.click(tab)
-
-  expect(tab).toHaveAttribute('aria-selected', 'true')
-  expect(await screen.findByRole('combobox', { name: '默认作用域' })).toBeInTheDocument()
-  expect(document.querySelector('.runtime-default-layout')).toBeInTheDocument()
+  expect(screen.queryByRole('tab', { name: '默认运行环境' })).not.toBeInTheDocument()
 }, 15000)
 
 test('reloads tenant connections after switching the current identity', async () => {

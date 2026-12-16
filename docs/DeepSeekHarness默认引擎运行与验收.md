@@ -125,7 +125,7 @@ curl -sS -H 'X-Fake-User: admin-local' \
 
 ### 2. 创建并发布 ExecutionProfile
 
-以“租户 A · 管理员”打开“模型管理 → 默认运行环境”，新建 ExecutionProfile 并选 `DeepSeek Harness`，创建后发布版本。Profile 只固定引擎；模型 ID、Endpoint 和凭据仍在 ModelRoute 中管理。成员可以使用被授权的发布版本，但不能创建/发布配置或更改租户默认。
+以“租户 A · 管理员”打开“平台配置 → 运行环境”，新建 ExecutionProfile 并选 `DeepSeek Harness`，创建后发布版本。Profile 只固定引擎；模型 ID、Endpoint 和凭据仍在 ModelRoute 中管理。成员可以使用被授权的发布版本，但不能创建/发布配置或更改租户默认。
 
 ### 3. 配置兼容 ModelRoute
 

@@ -8,6 +8,7 @@ const { Text } = Typography
 export type RuntimeStrategyMode = 'INHERIT' | 'OVERRIDE'
 
 export interface RuntimeStrategyPanelProps {
+  compact?: boolean
   mode?: RuntimeStrategyMode
   canEdit: boolean
   draft: RuntimeOptions
@@ -56,6 +57,7 @@ function updateValue(current: RuntimeOptions, key: keyof RuntimeOptions, value: 
 }
 
 export function RuntimeStrategyPanel({
+  compact = false,
   mode = 'OVERRIDE',
   canEdit,
   draft,
@@ -121,13 +123,19 @@ export function RuntimeStrategyPanel({
         {reasoningUnsupported && <Alert type="warning" showIcon message="当前组合不支持深度思考" description="请改为自动思考或选择已声明 reasoning capability 的引擎/模型。系统不会静默降级。" />}
         {incompatible && <Alert type="error" showIcon message="当前引擎和模型协议不兼容" description="保存不会替换模型；新 Session 创建前会被拒绝。" />}
       </section>
-      <aside className="runtime-strategy-preview" aria-label="运行策略预览">
+      {compact ? (
+        <div className="runtime-strategy-compact-note" aria-label="运行策略预览">
+          当前生效：{option(effective.reasoning_mode, modeLabels)} · {option(effective.reasoning_effort, effortLabels)} · {option(effective.response_verbosity, verbosityLabels)} · {effective.reasoning_budget_tokens ? `${effective.reasoning_budget_tokens / 1024}K token` : '预算自动'}
+          {source ? ` · ${source}` : ''}
+          {diff.length > 0 && <div>待保存：{diff.map((row) => `${row.label} ${row.value}`).join('；')}</div>}
+        </div>
+      ) : <aside className="runtime-strategy-preview" aria-label="运行策略预览">
         <div className="runtime-strategy-preview-heading"><Text strong>本次运行会使用什么</Text><Tag color="success">只影响新 Session</Tag></div>
         <div className="runtime-strategy-preview-card"><span>当前生效策略</span><strong>{option(effective.reasoning_mode, modeLabels)} · {option(effective.reasoning_effort, effortLabels)}</strong><strong>{option(effective.response_verbosity, verbosityLabels)} · {effective.reasoning_budget_tokens ? `${effective.reasoning_budget_tokens / 1024}K token` : '预算自动'}</strong></div>
         <div className="runtime-strategy-preview-card"><span>来源与资源</span><strong>{source ?? '来源未知'}</strong><strong>{engineLabel}</strong><strong>{routeLabel}</strong>{configVersion ? <small>配置修订 v{configVersion}</small> : null}</div>
         <div className="runtime-strategy-preview-card"><span>本次修改</span>{diff.length ? diff.map((row) => <div className="runtime-strategy-diff" key={row.label}><span>{row.label}</span><strong>{row.value}</strong></div>) : <p>未选择覆盖，继续继承默认策略。</p>}</div>
         <div className="runtime-strategy-real-note">真实请求由 Run Worker 发出；API/Web 不读取模型密钥。阶段、Usage 和秒级时间会回到工作台。</div>
-      </aside>
+      </aside>}
     </div>
   )
 }
