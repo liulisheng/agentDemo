@@ -12,6 +12,7 @@ import { ResourceCenterPage } from './features/resources/ResourceCenterPage'
 import { ManagementLayout } from './features/management/ManagementLayout'
 import { TenantProvider } from './features/management/TenantContext'
 import { RunTracePage } from './features/runs/RunTrace'
+import { MyTasksPage } from './features/runs/MyTasksPage'
 import { ConversationWorkbenchPage } from './features/platform/ConversationWorkbenchPage'
 import { TeamCollaborationPage } from './features/platform/TeamCollaborationPage'
 import { RuntimeWorkbenchPage } from './features/platform/RuntimeWorkbenchPage'
@@ -41,6 +42,7 @@ export function App() {
             <Route path="employees/:employeeId/tools/:toolId" element={<ToolManagementPage />} />
             <Route path="workbench" element={<RuntimeWorkbenchPage />} />
             <Route path="employee-chat" element={<ConversationWorkbenchPage />} />
+            <Route path="my-tasks" element={<MyTasksPage />} />
             <Route path="team-collaboration" element={<TeamCollaborationPage />} />
             <Route path="teams" element={<TeamManagementPage />} />
             <Route path="resources/skills/:skillId/versions/:version/files" element={<SkillFileWorkspacePage />} />

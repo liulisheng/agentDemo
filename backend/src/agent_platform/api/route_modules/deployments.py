@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 
@@ -265,6 +265,55 @@ def list_queued_runs(
     }
 
 
+@router.get("/runs/sandbox-usage")
+def get_personal_sandbox_usage(
+    identity: Identity,
+    service: ControlPlane,
+    run_id: Annotated[list[str] | None, Query()] = None,
+) -> dict[str, object]:
+    """只读返回本人空闲沙箱及指定排队任务的个人额度原因。"""
+    return service.get_personal_sandbox_usage(identity, tuple(run_id or ()))
+
+
+@router.post("/runs/sandboxes/{sandbox_instance_id}/stop")
+def stop_personal_idle_sandbox(
+    sandbox_instance_id: str, identity: Identity, service: ControlPlane
+) -> dict[str, str]:
+    """仅实例所有者可以停止并销毁其 IDLE 沙箱。"""
+    return service.stop_personal_idle_sandbox(identity, sandbox_instance_id)
+
+
+@router.get("/runs/active")
+def list_active_runs(
+    identity: Identity,
+    service: ControlPlane,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: Annotated[str | None, Query(max_length=2048)] = None,
+    group: Literal["running", "queued"] | None = None,
+) -> dict[str, object]:
+    """返回本人单员工活动任务摘要，排除团队编排和已结束任务。"""
+
+    page = service.list_queued_runs(identity, limit=limit, cursor=cursor, active=True, group=group)
+    return {
+        "items": [
+            {
+                "run_id": item.run_id,
+                "status": item.status,
+                "requires_sandbox": item.requires_sandbox,
+                "session_id": item.session_id,
+                "employee_id": item.employee_id,
+                "employee_name": item.employee_name,
+                "conversation_id": item.conversation_id,
+                "conversation_title": item.conversation_title,
+                "created_at": item.created_at.isoformat(),
+            }
+            for item in page.items
+        ],
+        "next_cursor": page.next_cursor,
+        "total": page.total,
+    }
+
+
 @router.post("/runs/{run_id}/cancel")
 def cancel_run(run_id: str, identity: Identity, service: ControlPlane) -> dict[str, object]:
     """由 Run 提交者请求取消；已领取任务由持有租约的 Worker 执行取消。"""
@@ -275,6 +324,13 @@ def cancel_run(run_id: str, identity: Identity, service: ControlPlane) -> dict[s
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, identity: Identity, service: ControlPlane) -> dict[str, object]:
     return _run_response(service.get_run(identity, run_id))
+
+
+@router.get("/runs/{run_id}/activity")
+def get_personal_run_activity(run_id: str, identity: Identity, service: ControlPlane) -> dict[str, str]:
+    """返回本人单员工任务的状态摘要，供停止后查询。"""
+
+    return service.get_personal_run_activity(identity, run_id)
 
 
 @router.get("/runs/{run_id}/trace")

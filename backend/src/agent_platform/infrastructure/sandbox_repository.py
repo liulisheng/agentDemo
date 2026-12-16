@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from threading import RLock
 
 from agent_platform.domain.common import DomainError, generate_database_id
 from agent_platform.domain.execution_isolation import SandboxReuseScope
 from agent_platform.domain.identity import IdentityContext
-from agent_platform.domain.sandbox import SandboxInstance, SandboxInstanceStatus
+from agent_platform.domain.sandbox import SandboxInstance, SandboxInstanceStatus, sha256_scope_key
 
 
 class InMemorySandboxInstanceRepository:
@@ -33,6 +33,39 @@ class InMemorySandboxInstanceRepository:
     @staticmethod
     def _scope(identity: IdentityContext, sandbox_instance_id: str) -> tuple[str, str, str]:
         return identity.platform_id, identity.tenant_id, sandbox_instance_id
+
+    def personal_usage(self, identity: IdentityContext, *, run_ids: tuple[str, ...], now: datetime):
+        """内存模式提供本人占用和空闲摘要；无持久审计时不推断来源。"""
+        owner = sha256_scope_key(identity.tenant_id, identity.user_id)
+        with self._lock:
+            owned = [
+                item for item in self._instances.values()
+                if item.platform_id == identity.platform_id and item.tenant_id == identity.tenant_id
+                and item.owner_user_hash == owner and item.status in self._ACTIVE
+            ]
+            idle = [
+                {"id": item.sandbox_instance_id, "scope_type": item.scope_type.value,
+                 "expires_at": item.idle_expires_at, "conversation_id": None, "employee_id": None}
+                for item in owned if item.status is SandboxInstanceStatus.IDLE
+            ]
+        return len(owned), idle, []
+
+    def claim_idle_for_stop(self, identity: IdentityContext, sandbox_instance_id: str, owner_user_hash: str):
+        """在锁内将本人的 IDLE 实例切换为 STOPPING。"""
+        key = self._scope(identity, sandbox_instance_id)
+        with self._lock:
+            current = self._instances.get(key)
+            if current is None or current.owner_user_hash != owner_user_hash:
+                raise DomainError("RESOURCE_NOT_FOUND", "空闲沙箱不存在")
+            if current.status is not SandboxInstanceStatus.IDLE:
+                raise DomainError("INVALID_STATE", "沙箱已被复用或正在回收")
+            updated = replace(
+                current, status=SandboxInstanceStatus.STOPPING,
+                fencing_token=current.fencing_token + 1, current_worker_id="owner-stop",
+                lease_expires_at=datetime.now(UTC) + timedelta(seconds=120), idle_expires_at=None,
+            )
+            self._instances[key] = updated
+            return updated
 
     def reserve(
         self,
@@ -208,10 +241,11 @@ class InMemorySandboxInstanceRepository:
                     and value.idle_expires_at is not None
                     and value.idle_expires_at <= now
                 )
-                or value.status in {
-                    SandboxInstanceStatus.STOPPING,
-                    SandboxInstanceStatus.UNKNOWN,
-                }
+                or (
+                    value.status is SandboxInstanceStatus.STOPPING
+                    and (value.current_worker_id is None or value.lease_expires_at is None or value.lease_expires_at <= now)
+                )
+                or value.status is SandboxInstanceStatus.UNKNOWN
             ]
             values.sort(key=lambda item: (item.idle_expires_at or now, item.sandbox_instance_id))
             return tuple(values[:limit])

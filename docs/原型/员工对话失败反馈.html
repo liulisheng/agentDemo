@@ -34,7 +34,9 @@
           <option value="capability">沙箱能力不支持</option>
           <option value="config">模型配置不可用</option>
           <option value="runtime">沙箱执行失败</option>
-          <option value="unknown">未知错误类别</option>
+          <option value="prestart-lease">Worker 租约过期 · 未启动</option>
+          <option value="unknown">启动后结果未知</option>
+          <option value="unknownCategory">未知错误类别</option>
           <option value="loading">运行详情加载失败</option>
           <option value="success">正常完成</option>
           <option value="private">无权查看对话</option>
@@ -73,7 +75,9 @@
     capability: { reason: '当前沙箱不支持此任务需要的执行能力。任务没有在 Worker 宿主机执行。', next: '联系管理员检查沙箱后端能力和员工运行策略。', label: '执行失败', failed: true, logs: 0 },
     config: { reason: '员工的模型运行配置暂不可用，任务未能完成。', next: '联系管理员检查 Engine、ModelRoute 和凭据配置。', label: '执行失败', failed: true, logs: 0 },
     runtime: { reason: '沙箱内执行失败，未生成可用结果。', next: '展开运行日志查看脱敏步骤；确认操作安全后再重新提交。', label: '执行失败', failed: true, logs: 3 },
-    unknown: { reason: '本轮任务执行失败，当前没有可展示的详细原因。', next: '展开运行日志，或联系管理员排查。', label: '执行失败', failed: true, logs: 0 },
+    'prestart-lease': { reason: 'Worker 在运行环境准备阶段租约过期，Run 尚未进入 Runtime。', next: '本次任务未启动，无需核对 DolphinScheduler。检查 Worker 状态后再重新提交。', label: '任务未启动', failed: true, logs: 0, prestart: true },
+    unknown: { reason: '执行结果尚未确认，可能已产生外部副作用。', next: '系统不会自动重试；联系管理员查看本次运行记录，确认远端状态后再决定是否重新提交。', label: '结果待对账', failed: true, logs: 0 },
+    unknownCategory: { reason: '本轮任务状态未知，当前没有可展示的阶段信息。', next: '请联系管理员检查运行记录；在确认外部状态前不要重复提交。', label: '结果待对账', failed: true, logs: 0 },
   }
   const select = document.getElementById('preview-state')
   const failure = document.getElementById('failure-summary')
@@ -96,12 +100,13 @@
       document.getElementById('failure-reason').textContent = `失败原因：${value.reason}`
       document.getElementById('failure-next').textContent = `下一步：${value.next}`
       document.getElementById('run-status').textContent = value.label
-      document.getElementById('list-status').textContent = '刚刚 · 执行失败'
+      document.getElementById('list-status').textContent = value.prestart ? '刚刚 · 任务未启动' : '刚刚 · 执行失败'
       document.querySelector('#run-logs summary').textContent = `查看运行日志（${value.logs} 条）`
       document.getElementById('log-empty').textContent = value.logs === 0
         ? '该 Run 尚无可用运行日志；失败原因已显示在对话时间线中。如需进一步排查，请联系管理员。'
         : '运行日志只显示脱敏步骤；供应商响应正文、凭据和宿主路径不会展示。'
       document.getElementById('run-status').classList.add('failed')
+      document.getElementById('failure-summary').classList.toggle('loading', Boolean(value.prestart))
     } else {
       document.getElementById('run-status').textContent = state === 'success' ? '已完成' : '执行失败'
       document.getElementById('list-status').textContent = state === 'success' ? '刚刚 · 已完成' : '刚刚 · 执行失败'

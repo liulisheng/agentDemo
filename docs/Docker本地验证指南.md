@@ -115,7 +115,7 @@ Docker Desktop Engine 的 RuntimeClass 中 runc 可用于本机 hardened contain
 
 员工工作台对 FAILED Run 显示脱敏的原因和下一步。`SANDBOX_PROVIDER_UNAVAILABLE` 表示任务尚未进入 Runtime、也未回退到 Worker 宿主机；用户应联系管理员验收/启用 Provider 后再提交。Trace 为空时失败摘要仍显示，运行日志入口会说明该 Run 没有额外日志；未知错误类别显示通用排查提示。UI 不展示原始异常、Secret、Prompt 或宿主绝对路径，不自动重试失败 Run。Run API 的 `error_category` 和脱敏 Trace 是诊断依据；当前 API/Web health 正常且 Run `error_category=SANDBOX_PROVIDER_UNAVAILABLE` 时，先按 Provider unavailable 检查，不要误判为模型或 Worker 宕机。
 
-Run 失败提示使用固定类别映射：`SANDBOX_PROVIDER_UNAVAILABLE` 告知任务尚未执行并联系管理员完成后端验收；`SANDBOX_RUNTIME_CAPABILITY_UNSUPPORTED` 引导管理员检查后端能力和员工策略；`ENGINE_CONFIGURATION_REQUIRED` 引导管理员检查 Engine、ModelRoute 和凭据配置；`SANDBOX_RUNTIME_EXECUTION_FAILED` 提醒展开脱敏运行日志，确认操作安全后再手动重提。未知类别不回显服务端错误字符串。`UNKNOWN` 表示结果待对账，不显示立即重试建议。错误原因只显示给当前 Conversation 的授权参与者；用户不能读取其他租户 Run 的类别或 Trace。
+Run 失败提示使用固定类别映射：`SANDBOX_PROVIDER_UNAVAILABLE` 告知任务尚未执行并联系管理员完成后端验收；`SANDBOX_RUNTIME_CAPABILITY_UNSUPPORTED` 引导管理员检查后端能力和员工策略；`ENGINE_CONFIGURATION_REQUIRED` 引导管理员检查 Engine、ModelRoute 和凭据配置；`SANDBOX_RUNTIME_EXECUTION_FAILED` 提醒展开脱敏运行日志，确认操作安全后再手动重提。未知类别不回显服务端错误字符串。`UNKNOWN` 通常表示结果待确认，不显示立即重试建议；`RUN_LEASE_EXPIRED_RESULT_UNKNOWN` 且 `started_at` 为空时显示任务未启动，不要求远端对账。错误原因只显示给当前 Conversation 的授权参与者；用户不能读取其他租户 Run 的类别或 Trace。
 
 查看容器与日志：
 

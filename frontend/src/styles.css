@@ -38,6 +38,15 @@ body { margin: 0; min-width: 320px; }
 .tenant-switcher select { min-width: 165px; padding: 8px 10px; border: 1px solid #dce1ea; border-radius: 7px; color: #262b38; background: white; }
 .management-content { min-height: calc(100vh - 70px); padding: 28px 32px; }
 .management-page { max-width: 1440px; margin: 0 auto; }
+.personal-tasks { display: grid; gap: 16px; }
+.personal-tasks-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.personal-tasks-heading .ant-typography { margin-bottom: 4px; }
+.personal-tasks-group { padding: 16px; border: 1px solid #d6e2de; border-radius: 10px; background: #fff; }
+.personal-tasks-group .workbench-queue-list { max-height: none; overflow: visible; }
+.personal-tasks-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 740px) {
+  .personal-tasks-heading { flex-direction: column; }
+}
 .management-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
 .management-page-header .ant-typography { margin-top: 0; }
 .management-eyebrow { display: block; margin-bottom: 6px; color: #7b8497; font-size: 11px; font-weight: 700; letter-spacing: .08em; }

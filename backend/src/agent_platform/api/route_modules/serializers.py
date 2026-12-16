@@ -156,6 +156,7 @@ def _run_response(value: RunRecord) -> dict[str, object]:
         "session_id": value.session_id,
         "trace_id": value.trace_id,
         "status": value.status.value,
+        "started_at": value.started_at.isoformat() if value.started_at else None,
         "result": value.result_text,
         "result_ref": value.result_ref,
         "error_category": value.error_category,

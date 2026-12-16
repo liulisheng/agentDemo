@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from agent_platform.domain.execution_isolation import SandboxReuseScope
 from agent_platform.domain.identity import IdentityContext
@@ -12,6 +12,18 @@ from agent_platform.domain.sandbox import SandboxInstance
 
 class SandboxInstanceRepository(Protocol):
     """所有方法都必须使用认证租户上下文并校验当前 fencing token。"""
+
+    def personal_usage(
+        self, identity: IdentityContext, *, run_ids: tuple[str, ...], now: datetime
+    ) -> tuple[int, list[dict[str, Any]], list[dict[str, Any]]]:
+        """返回本人占用数、空闲摘要和可确认的排队额度原因。"""
+        ...
+
+    def claim_idle_for_stop(
+        self, identity: IdentityContext, sandbox_instance_id: str, owner_user_hash: str
+    ) -> SandboxInstance:
+        """原子占有本人 IDLE 实例的停止操作并提升 fencing token。"""
+        ...
 
     def reserve(
         self,

@@ -1,11 +1,10 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import {
   approveToolApproval,
   bindConversationAgent,
-  cancelRun,
   createConversation,
   continueConversationAsTeam,
   createSession,
@@ -16,7 +15,6 @@ import {
   getRunTrace,
   getToolApproval,
   listConversationMessages,
-  listQueuedRuns,
   listTeams,
   listConversations,
   listDeployments,
@@ -33,7 +31,6 @@ import {
 import type {
   ConversationApiSummary,
   ConversationMessage,
-  QueuedRunSummary,
   RunDetails,
   RunTrace,
   ReasoningPayload,
@@ -49,8 +46,6 @@ import {
   type WorkbenchSnapshot,
   type WorkbenchTimelineEvent,
   type WorkbenchReasoningPolicy,
-  type WorkbenchQueueNotice,
-  type WorkbenchQueuedRun,
 } from './ConversationWorkbench'
 
 interface EmployeeOption {
@@ -148,18 +143,6 @@ function mapConversation(value: ConversationApiSummary): WorkbenchConversationCo
     employeeName: value.employee.employee_name,
     sessionId: value.session_id,
     runId: value.last_run?.run_id ?? null,
-  }
-}
-
-function mapQueuedRun(value: QueuedRunSummary): WorkbenchQueuedRun {
-  return {
-    runId: value.run_id,
-    sessionId: value.session_id,
-    employeeId: value.employee_id,
-    employeeName: value.employee_name,
-    conversationId: value.conversation_id,
-    conversationTitle: value.conversation_title,
-    createdAt: value.created_at,
   }
 }
 
@@ -409,6 +392,10 @@ function mapRunFailure(
 ): WorkbenchTimelineEvent | null {
   if (status !== 'FAILED' || !runId) return null
   const explanations: Record<string, { reason: string; nextStep: string }> = {
+    RUN_PRESTART_LEASE_TIMEOUT: {
+      reason: 'Worker 多次未能在启动前完成准备；本轮任务没有进入 Runtime，也没有调用远端工具。',
+      nextStep: '检查 Worker 与运行环境状态后重新提交；如再次发生，请联系管理员查看 Worker 日志。',
+    },
     SANDBOX_PROVIDER_UNAVAILABLE: {
       reason: '沙箱执行环境当前不可用。任务尚未执行，也没有回退到 Worker 宿主机。',
       nextStep: '联系管理员完成沙箱后端部署和验收，再重新提交。',
@@ -494,9 +481,11 @@ function getApprovalId(trace: RunTrace | undefined): string | null {
 export function ConversationWorkbenchPage() {
   const { fakeUser, currentIdentity } = useTenantContext()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const targetConversation = useRef(searchParams.get('conversation'))
   const queryClient = useQueryClient()
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
-  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(() => searchParams.get('employee'))
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(() => searchParams.get('conversation'))
   const [runIdOverrides, setRunIdOverrides] = useState<Record<string, string>>({})
   const [reasoningRequestedRunId, setReasoningRequestedRunId] = useState<string | null>(null)
   const [cachedRunResults, setCachedRunResults] = useState<Record<string, CachedRunResult>>({})
@@ -505,8 +494,6 @@ export function ConversationWorkbenchPage() {
   const [runtimeConfigOpen, setRuntimeConfigOpen] = useState(false)
   const [reasoningPolicyOpen, setReasoningPolicyOpen] = useState(false)
   const [runtimeConfigNotice, setRuntimeConfigNotice] = useState<string | null>(null)
-  const [queuedRunsOpen, setQueuedRunsOpen] = useState(false)
-  const [queuedRunsNotice, setQueuedRunsNotice] = useState<WorkbenchQueueNotice | null>(null)
   const previousFakeUser = useRef(fakeUser)
   const turnKeys = useRef(new Map<string, string>())
   const approvalKeys = useRef(new Map<string, string>())
@@ -534,48 +521,6 @@ export function ConversationWorkbenchPage() {
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     enabled: Boolean(activeEmployeeId),
   })
-  const queuedRunsQuery = useInfiniteQuery({
-    queryKey: ['workbench-queued-runs', fakeUser],
-    queryFn: ({ pageParam }) => listQueuedRuns(
-      { limit: 20, cursor: pageParam as string | null },
-      fakeUser,
-    ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-    refetchInterval: queuedRunsOpen ? 10_000 : false,
-    retry: 1,
-  })
-  const queuedRuns = useMemo(
-    () => queuedRunsQuery.data?.pages.flatMap((page) => page.items.map(mapQueuedRun)) ?? [],
-    [queuedRunsQuery.data],
-  )
-  const queuedRunsTotal = queuedRunsQuery.data?.pages[0]?.total ?? 0
-  const cancelQueuedRunMutation = useMutation({
-    mutationFn: (runIdToCancel: string) => cancelRun(runIdToCancel, fakeUser),
-    onMutate: () => {
-      setQueuedRunsNotice({ kind: 'info', text: '正在提交取消请求…' })
-    },
-    onSuccess: async (run) => {
-      const status = run.status.toUpperCase()
-      if (status === 'CANCELLED') {
-        setQueuedRunsNotice({ kind: 'success', text: '已取消排队；Worker 不会再领取这项 Run。' })
-      } else if (status === 'CANCELLING') {
-        setQueuedRunsNotice({ kind: 'info', text: 'Run 已被 Worker 领取，正在取消；请稍后查看最新状态。' })
-      } else {
-        setQueuedRunsNotice({ kind: 'info', text: `Run 状态已变为“${runStatusLabel(run.status as WorkbenchRunStatus) ?? run.status}”，队列已刷新。` })
-      }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workbench-queued-runs', fakeUser] }),
-        queryClient.invalidateQueries({ queryKey: ['workbench-run', fakeUser, run.id] }),
-        queryClient.invalidateQueries({ queryKey: ['workbench-conversations', fakeUser] }),
-      ])
-    },
-    onError: () => {
-      setQueuedRunsNotice({ kind: 'error', text: '取消请求失败，排队状态未确认；重试前请刷新队列。' })
-      void queuedRunsQuery.refetch()
-    },
-  })
-
   const serverConversations = useMemo(
     () => conversationsQuery.data?.pages.flatMap((page) => page.items.map(mapConversation)) ?? [],
     [conversationsQuery.data],
@@ -687,6 +632,7 @@ export function ConversationWorkbenchPage() {
   useEffect(() => {
     if (previousFakeUser.current === fakeUser) return
     previousFakeUser.current = fakeUser
+    targetConversation.current = null
     setSelectedEmployeeId(null)
     setSelectedConversationId(null)
     setRunIdOverrides({})
@@ -694,9 +640,6 @@ export function ConversationWorkbenchPage() {
     setOptimisticConversation(null)
     setActionError(null)
     setRuntimeConfigNotice(null)
-    setQueuedRunsOpen(false)
-    setQueuedRunsNotice(null)
-    cancelQueuedRunMutation.reset()
   }, [fakeUser])
 
   useEffect(() => {
@@ -721,10 +664,26 @@ export function ConversationWorkbenchPage() {
   }, [runId, runQuery.data, selectedConversation?.id])
 
   useEffect(() => {
+    // 任务页可能链接到较早的对话，先按页查找，避免首屏加载时选中其他对话。
+    if (targetConversation.current) {
+      if (conversationContexts.some((row) => row.id === targetConversation.current)) {
+        targetConversation.current = null
+        return
+      }
+      if (conversationsQuery.isLoading || conversationsQuery.isFetchingNextPage) return
+      if (conversationsQuery.hasNextPage && !conversationsQuery.isError) {
+        void conversationsQuery.fetchNextPage()
+        return
+      }
+      targetConversation.current = null
+      setActionError('无法找到该对话，可能已无访问权限。')
+    }
     if (!selectedConversationId || !conversationContexts.some((row) => row.id === selectedConversationId)) {
       setSelectedConversationId(conversationContexts[0]?.id ?? null)
     }
-  }, [conversationContexts, selectedConversationId])
+  }, [conversationContexts, selectedConversationId, conversationsQuery.isLoading,
+    conversationsQuery.isFetchingNextPage, conversationsQuery.hasNextPage,
+    conversationsQuery.isError, conversationsQuery.fetchNextPage])
 
   const createConversationMutation = useMutation({
     mutationFn: async () => {
@@ -968,24 +927,9 @@ export function ConversationWorkbenchPage() {
       artifactPreviewError={artifactPreviewQuery.error ? 'Artifact 预览失败，请重试。' : null}
       artifactPreviewOpen={Boolean(previewArtifactId)}
       currentRunId={runId}
-      queuedRuns={queuedRuns}
-      queuedRunsTotal={queuedRunsTotal}
-      queuedRunsLoading={queuedRunsQuery.isLoading}
-      queuedRunsError={queuedRunsQuery.isError ? '排队任务列表读取失败，请重试。' : null}
-      queuedRunsOpen={queuedRunsOpen}
-      queuedRunsHasMore={Boolean(queuedRunsQuery.hasNextPage)}
-      queuedRunsLoadingMore={queuedRunsQuery.isFetchingNextPage}
-      cancelingQueuedRunId={cancelQueuedRunMutation.isPending ? cancelQueuedRunMutation.variables : null}
-      queuedRunsNotice={queuedRunsNotice}
-      onOpenQueuedRuns={() => {
-        setQueuedRunsNotice(null)
-        setQueuedRunsOpen(true)
-        void queuedRunsQuery.refetch()
-      }}
-      onCloseQueuedRuns={() => setQueuedRunsOpen(false)}
-      onRetryQueuedRuns={() => { void queuedRunsQuery.refetch() }}
-      onLoadMoreQueuedRuns={() => { void queuedRunsQuery.fetchNextPage() }}
-      onCancelQueuedRun={(queuedRunId) => cancelQueuedRunMutation.mutate(queuedRunId)}
+      currentRunErrorCategory={runQuery.data?.id === runId ? runQuery.data.error_category ?? null : null}
+      currentRunStartedAt={runQuery.data?.id === runId ? runQuery.data.started_at ?? null : null}
+      onOpenMyTasks={() => navigate('/enterprise/my-tasks')}
       onCloseArtifactPreview={() => setPreviewArtifactId(null)}
       onRetryArtifactPreview={() => { void artifactPreviewQuery.refetch() }}
       onRetryWorkspace={() => {
@@ -1017,12 +961,14 @@ export function ConversationWorkbenchPage() {
       submitting={submitTurnMutation.isPending}
       approvalBusy={approvalMutation.isPending}
       onEmployeeChange={(employeeId) => {
+        targetConversation.current = null
         setSelectedEmployeeId(employeeId)
         setSelectedConversationId(null)
         setOptimisticConversation(null)
         setRuntimeConfigNotice(null)
       }}
       onSelectConversation={(conversationId) => {
+        targetConversation.current = null
         setSelectedConversationId(conversationId)
         setRuntimeConfigNotice(null)
       }}

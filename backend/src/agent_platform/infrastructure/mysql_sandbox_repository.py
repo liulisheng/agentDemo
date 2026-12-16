@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from agent_platform.domain.common import DomainError, generate_database_id
 from agent_platform.domain.execution_isolation import SandboxReuseScope
 from agent_platform.domain.identity import IdentityContext
-from agent_platform.domain.sandbox import SandboxInstance, SandboxInstanceStatus
+from agent_platform.domain.sandbox import SandboxInstance, SandboxInstanceStatus, sha256_scope_key
 
 _KEEP_PROVIDER_REF = object()
 
@@ -60,6 +60,91 @@ class MySqlSandboxInstanceRepository:
     @staticmethod
     def _scope(identity: IdentityContext) -> tuple[str, str]:
         return identity.platform_id, identity.tenant_id
+
+    def personal_usage(
+        self, identity: IdentityContext, *, run_ids: tuple[str, ...], now: datetime
+    ) -> tuple[int, list[dict[str, Any]], list[dict[str, Any]]]:
+        """只读查询本人空闲实例和额度阻塞；审计缺失时不推断最近对话。"""
+        owner = sha256_scope_key(identity.tenant_id, identity.user_id)
+        scope = (*self._scope(identity), owner)
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT COUNT(*) FROM sandbox_instances WHERE platform_id=%s AND tenant_id=%s "
+                "AND owner_user_hash=%s AND status IN ('PROVISIONING','RUNNING','IDLE','STOPPING','UNKNOWN')",
+                scope,
+            )
+            count = int(cursor.fetchone()[0])
+            cursor.execute(
+                "SELECT s.sandbox_instance_id,s.scope_type,s.idle_expires_at,"
+                "JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.conversation_id')),"
+                "JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.employee_id')) "
+                "FROM sandbox_instances s LEFT JOIN audit_events a ON a.platform_id=s.platform_id "
+                "AND a.tenant_id=s.tenant_id AND a.event_id=(SELECT x.event_id FROM audit_events x "
+                "WHERE x.platform_id=s.platform_id AND x.tenant_id=s.tenant_id "
+                "AND x.resource_id=s.sandbox_instance_id AND x.event_type='SANDBOX_RUN_RELEASED' "
+                "ORDER BY x.created_at DESC,x.event_id DESC LIMIT 1) "
+                "LEFT JOIN runs r ON r.platform_id=s.platform_id AND r.tenant_id=s.tenant_id "
+                "AND r.run_id=a.run_id AND r.submitted_by_user_id=%s "
+                "WHERE s.platform_id=%s AND s.tenant_id=%s AND s.owner_user_hash=%s AND s.status='IDLE' "
+                "ORDER BY s.idle_expires_at,s.sandbox_instance_id",
+                (identity.user_id, *scope),
+            )
+            idle = [
+                {"id": row[0], "scope_type": row[1], "expires_at": _utc(row[2]),
+                 "conversation_id": row[3] if row[3] != "null" else None, "employee_id": row[4]}
+                for row in cursor.fetchall()
+            ]
+            if not run_ids or not idle:
+                return count, idle, []
+            placeholders = ",".join("%s" for _ in run_ids)
+            cursor.execute(
+                "SELECT r.run_id,JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,"
+                "'$.execution_isolation_policy.max_active_sandboxes_per_user')), "
+                "EXISTS(SELECT 1 FROM sandbox_instances s WHERE s.platform_id=r.platform_id "
+                "AND s.tenant_id=r.tenant_id "
+                "AND s.scope_key_hash=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash')) "
+                "AND s.policy_fingerprint=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_policy_fingerprint')) "
+                "AND s.status='IDLE' AND s.idle_expires_at>%s) "
+                "FROM runs r WHERE r.platform_id=%s AND r.tenant_id=%s AND r.submitted_by_user_id=%s "
+                "AND r.state='QUEUED' AND r.orchestration_id IS NULL AND r.task_id IS NULL "
+                "AND r.parent_run_id IS NULL "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode'))='SANDBOX_REQUIRED' "
+                "AND JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash') IS NOT NULL "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_owner_user_hash'))=%s "
+                f"AND r.run_id IN ({placeholders})",
+                (now.replace(tzinfo=None), identity.platform_id, identity.tenant_id, identity.user_id, owner, *run_ids),
+            )
+            blocked = []
+            for run_id, limit, reusable in cursor.fetchall():
+                if limit is not None and str(limit).isdigit() and 0 < int(limit) <= count and not reusable:
+                    blocked.append({"run_id": run_id, "used": count, "limit": int(limit)})
+        return count, idle, blocked
+
+    def claim_idle_for_stop(
+        self, identity: IdentityContext, sandbox_instance_id: str, owner_user_hash: str
+    ) -> SandboxInstance:
+        """仅在锁内仍为本人的 IDLE 时进入 STOPPING，防止与复用竞争。"""
+        with self._transaction() as (_, cursor):
+            current = self._select_for_update(cursor, identity, sandbox_instance_id)
+            if current.owner_user_hash != owner_user_hash:
+                raise DomainError("RESOURCE_NOT_FOUND", "空闲沙箱不存在")
+            if current.status is not SandboxInstanceStatus.IDLE:
+                raise DomainError("INVALID_STATE", "沙箱已被复用或正在回收")
+            cursor.execute(
+                "UPDATE sandbox_instances SET status='STOPPING',fencing_token=fencing_token+1,"
+                "current_worker_id='owner-stop',lease_expires_at=TIMESTAMPADD(SECOND,120,CURRENT_TIMESTAMP(6)),"
+                "idle_expires_at=NULL WHERE platform_id=%s AND tenant_id=%s "
+                "AND sandbox_instance_id=%s AND owner_user_hash=%s AND status='IDLE'",
+                (*self._scope(identity), sandbox_instance_id, owner_user_hash),
+            )
+            if cursor.rowcount != 1:
+                raise DomainError("INVALID_STATE", "沙箱已被复用或正在回收")
+            return self._replace_lease(
+                current, None, "owner-stop", current.fencing_token + 1,
+                datetime.now(UTC) + timedelta(seconds=120),
+                status=SandboxInstanceStatus.STOPPING,
+                idle_expires_at=None,
+            )
 
     def reserve(
         self,
@@ -276,9 +361,11 @@ class MySqlSandboxInstanceRepository:
         with self._reader() as (_, cursor):
             cursor.execute(
                 f"SELECT {self._COLUMNS} FROM sandbox_instances WHERE "
-                "((status='IDLE' AND idle_expires_at<=%s) OR status IN ('STOPPING','UNKNOWN')) "
+                "((status='IDLE' AND idle_expires_at<=%s) OR "
+                "(status='STOPPING' AND (current_worker_id IS NULL OR lease_expires_at<=%s)) "
+                "OR status='UNKNOWN') "
                 "ORDER BY COALESCE(idle_expires_at,updated_at),sandbox_instance_id LIMIT %s",
-                (now, limit),
+                (now, now, limit),
             )
             rows = cursor.fetchall()
         return tuple(self._from_row(row) for row in rows)

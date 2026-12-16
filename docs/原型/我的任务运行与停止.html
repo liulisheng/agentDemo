@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的任务运行与停止 · 静态演示</title>
+<style>
+
+:root{color-scheme:light;--ink:#183330;--muted:#647672;--line:#d6e2de;--canvas:#edf3f1;--paper:#fff;--pine:#21645a;--pine-soft:#e7f2ee;--amber:#a86b12;--amber-soft:#fff5df;--rust:#9b4c3f;--rust-soft:#fff4f0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font-size:14px;line-height:1.5}button,select{font:inherit;color:inherit}button:focus-visible,select:focus-visible{outline:3px solid #78b4a4;outline-offset:2px}.app{display:grid;min-height:100vh;grid-template-columns:206px minmax(0,1fr)}.nav{display:flex;flex-direction:column;gap:14px;padding:16px 10px;border-right:1px solid var(--line);background:var(--paper)}.brand{display:flex;align-items:center;gap:9px;padding:4px 7px;font-size:13px;font-weight:800}.mark{display:grid;width:29px;height:29px;place-items:center;border-radius:8px;color:#fff;background:var(--pine)}.nav-label{padding:0 8px;color:var(--muted);font-size:10px;font-weight:750}.nav-list{display:grid;gap:4px}.nav-list a{padding:8px 10px;border-radius:7px;color:#46575d;text-decoration:none;font-size:11px;font-weight:650}.nav-list a[aria-current=page]{color:var(--pine);background:var(--pine-soft)}.nav-note{margin-top:auto;padding:10px;color:var(--muted);font-size:10px}.main{min-width:0}.topbar{display:flex;align-items:center;justify-content:space-between;min-height:64px;padding:9px 22px;border-bottom:1px solid var(--line);background:var(--paper)}.topbar small{color:var(--muted)}.topbar strong{font-size:12px}.page{max-width:1120px;margin:0 auto;padding:18px 20px 28px}.heading{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:14px}.kicker{color:var(--pine);font-size:10px;font-weight:700}.heading h1{margin:3px 0;font-size:23px;font-weight:650}.heading p{margin:0;color:var(--muted);font-size:11px}.button{min-height:32px;padding:6px 11px;border:1px solid var(--line);border-radius:7px;background:white;font-size:10px;font-weight:650;cursor:pointer}.button.primary{border-color:var(--pine);color:white;background:var(--pine)}.button.danger{border-color:#e5c6c0;color:#8b4339;background:#fff8f6}.button:disabled{opacity:.5;cursor:not-allowed}.preview{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 12px;padding:9px 11px;border:1px dashed #b8c9c2;border-radius:8px;background:#f8fbfa}.preview label{color:var(--muted);font-size:10px}.preview select{min-height:30px;padding:4px 7px;border:1px solid var(--line);border-radius:6px;background:white;font-size:10px}.notice{display:flex;gap:9px;margin-bottom:12px;padding:10px 12px;border:1px solid #d4e4dc;border-radius:8px;color:#315e50;background:#f3f8f5;font-size:10px}.notice.wait{border-color:#ecd9ad;color:#6f5928;background:var(--amber-soft)}.notice.error{border-color:#e6c2b8;color:#743a32;background:var(--rust-soft)}.notice strong{font-size:10px}.panel{border:1px solid var(--line);border-radius:11px;background:var(--paper)}.underlay-grid{display:grid;grid-template-columns:minmax(210px,245px) minmax(0,1fr) minmax(220px,260px);gap:10px}.underlay-panel{min-height:150px;padding:13px}.underlay-panel h2{margin:0 0 9px;font-size:12px}.underlay-panel p,.underlay-panel span{color:var(--muted);font-size:9px}.underlay-panel .underlay-run{padding:8px;border:1px solid var(--line);border-radius:8px;background:#fbfdfc}.queue-backdrop{position:fixed;inset:0;z-index:4;display:grid;place-items:center;padding:16px;background:rgb(19 35 30 / 38%)}.queue-backdrop[hidden]{display:none}.queue{width:min(820px,100%);max-height:calc(100dvh - 32px);overflow:hidden}.queue-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}.queue-head h2{margin:0;font-size:14px}.queue-subtitle{display:block;margin-top:3px;color:var(--muted);font-size:9px}.count{padding:4px 7px;border-radius:6px;color:#6f5928;background:var(--amber-soft);font-size:9px;font-weight:700}.list{display:grid;gap:0}.item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:13px 16px;border-bottom:1px solid #eaf0ed}.item:last-child{border-bottom:0}.item-main{display:grid;min-width:0;gap:6px}.item-title{display:flex;align-items:center;flex-wrap:wrap;gap:7px}.item-title strong{font-size:11px}.wait-pill{padding:3px 6px;border-radius:5px;color:#6f5928;background:var(--amber-soft);font-size:8px;font-weight:650}.cancel-pill{padding:3px 6px;border-radius:5px;color:#315e50;background:var(--pine-soft);font-size:8px;font-weight:650}.metadata{display:flex;flex-wrap:wrap;gap:5px 14px;color:var(--muted);font-size:9px}.metadata span{overflow-wrap:anywhere}.item-action{min-width:88px}.state{padding:20px;text-align:center}.state[hidden],.notice[hidden],.dialog[hidden]{display:none}.state strong{display:block;font-size:11px}.state p{margin:4px 0 12px;color:var(--muted);font-size:10px}.state.error{color:#743a32}.footer{max-width:920px;margin:10px 0;color:var(--muted);font-size:9px}.dialog-backdrop{position:fixed;inset:0;z-index:5;display:grid;place-items:center;padding:16px;background:rgb(19 35 30 / 38%)}.dialog{width:min(430px,100%);padding:16px;border:1px solid var(--line);border-radius:11px;background:white;box-shadow:0 16px 50px rgb(20 42 32 / 20%)}.dialog h2{margin:0;font-size:14px}.dialog p{margin:9px 0;color:var(--muted);font-size:10px}.dialog-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:14px}.toast{position:fixed;right:20px;bottom:20px;z-index:8;padding:10px 13px;border:1px solid #c8ddd6;border-radius:8px;color:#285e53;background:white;box-shadow:0 5px 18px rgb(20 42 32 / 12%);font-size:10px}.toast[hidden]{display:none}@media(max-width:740px){.app{grid-template-columns:1fr}.nav{gap:7px;padding:8px;border-right:0;border-bottom:1px solid var(--line)}.nav-list{display:flex;overflow:auto}.nav-list a{white-space:nowrap}.topbar{padding:8px 12px}.page{padding:11px}.heading{align-items:stretch;flex-direction:column}.heading>.button{width:100%}.preview{align-items:stretch;flex-direction:column}.preview select{width:100%}.underlay-grid{grid-template-columns:1fr}.underlay-panel:last-child{grid-column:auto}.queue-backdrop{padding:10px}.queue{max-height:calc(100dvh - 20px)}.item{grid-template-columns:1fr}.item-action{width:100%}.queue-head{align-items:start}.dialog-actions{display:grid;grid-template-columns:1fr 1fr}.dialog-actions .button{width:100%}}
+/* 布局样式不能覆盖 hidden，否则确认框和列表会在隐藏时继续遮住页面。 */
+[hidden]{display:none!important}
+.queue{background:#fff;display:flex;flex-direction:column;overflow:auto}
+.dialog{background:#fff}
+
+.running-pill{color:#315e50;background:var(--pine-soft);padding:3px 6px;border-radius:5px;font-size:10px}
+.section-title{margin:0;padding:12px 16px;background:#f8fbfa;font-size:12px}
+.queue-feedback{padding:10px 16px;color:#315e50;background:#f3f8f5;font-size:11px}
+.queue-feedback:empty{display:none}
+.queue-feedback.warn{color:#743a32;background:var(--rust-soft)}
+.queue .item{flex-shrink:0}
+.queue-head .button,.dialog .button,.item .button{font-size:12px}
+.demo-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px}
+.demo-controls select{padding:6px;border:1px solid var(--line);border-radius:6px;background:white}
+
+.queue-backdrop{position:static;display:block;background:none;padding:0}
+.queue{width:100%;max-height:none}
+.queue-head{padding:16px}
+.page-view[hidden]{display:none!important}
+a.button{display:inline-block;text-decoration:none;color:inherit}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="nav">
+    <div class="brand"><span class="mark">A</span><span>Agent Platform</span></div>
+    <div class="nav-label">运行</div>
+    <nav class="nav-list" aria-label="运行导航"><a href="#chat" id="chat-nav">数字员工对话</a><a href="#tasks" id="tasks-nav" aria-current="page">我的任务</a><a href="#team" id="team-nav">团队协作</a></nav>
+    <p class="nav-note">当前租户：租户 A · 静态演示</p>
+  </aside>
+  <div class="main">
+    <header class="topbar"><div><small>当前租户</small><br><strong>租户 A · 数仓空间</strong></div><div><small>当前身份</small>　<strong>当前用户 · 仅本人任务</strong></div></header>
+    <main class="page">
+      <header class="heading"><div><div class="kicker">运行 / 个人任务</div><h1 id="page-title">我的任务</h1><p>跨对话查看本人活动任务。</p></div><span id="count">3</span></header>
+      <section id="chat-view" class="page-view panel underlay-panel" hidden><h2>数字员工对话</h2><p>原排队任务入口跳转到我的任务。</p><a class="button primary" href="#tasks">我的任务</a></section>
+      <section id="team-view" class="page-view panel underlay-panel" hidden><h2>团队协作</h2><p>团队编排和成员任务在团队协作中管理。</p></section>
+      <section class="panel demo-controls"><label for="mode">演示场景</label><select id="mode">
+        <option value="ready">运行与排队</option><option value="running">仅运行中</option><option value="empty">无活动任务</option>
+        <option value="loading">加载中</option><option value="error">查询失败</option><option value="denied">无权限</option>
+        <option value="cleanup">清理失败</option><option value="unknown">停止超时</option>
+      </select><button class="button" id="reset">重置演示</button></section>
+      <p class="footer">静态演示，使用虚构数据，不连接服务。通过导航或员工对话入口进入“我的任务”。</p>
+      <section class="panel underlay-panel" id="destination"><h2>最近对话</h2><p>工作流异常排查 · 数据整理助手</p></section>
+<div class="queue-backdrop page-view" id="overlay">
+  <section class="panel queue" aria-labelledby="title">
+    <header class="queue-head"><div><h2 id="title">我的任务</h2><span class="queue-subtitle">租户 A · 本人提交的单员工任务</span></div><button class="button" id="refresh">刷新</button></header>
+    <div id="feedback" class="queue-feedback" role="status" aria-live="polite"></div>
+    <div id="rows"></div>
+    <p class="footer">运行状态每 10 秒刷新。团队任务请前往团队协作。</p>
+  </section>
+</div>
+    </main>
+  </div>
+</div>
+<div class="dialog-backdrop" id="confirm" hidden>
+  <section class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="description">
+    <h2 id="confirm-title"></h2><p id="description"></p>
+    <div class="dialog-actions"><button class="button" id="keep">保留任务</button><button class="button danger" id="accept">确认停止</button></div>
+  </section>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let tasks=[], selected=null, previous=null, timers=[];
+const sample=[
+  {id:1,title:'工作流异常排查',employee:'数据整理助手',status:'RUNNING',time:'已运行 4 分钟'},
+  {id:2,title:'销售日报',employee:'报表助手',status:'STARTING',time:'正在启动'},
+  {id:3,title:'月报复核',employee:'文件助手',status:'QUEUED',time:'排队 2 分钟'}
+];
+const labels={RUNNING:'运行中',STARTING:'启动中',QUEUED:'排队中',CANCELLING:'正在停止'};
+function reset(){
+  timers.forEach(clearTimeout);timers=[];
+  const mode=$('mode').value;
+  tasks=sample.filter(t=>mode!=='empty'&&(mode!=='running'||t.status!=='QUEUED')).map(t=>({...t}));
+  $('feedback').textContent='';$('feedback').className='queue-feedback';
+  render();
+}
+function feedback(text,warn=false){$('feedback').textContent=text;$('feedback').className='queue-feedback'+(warn?' warn':'')}
+function render(){
+  const mode=$('mode').value;
+  $('count').textContent=['loading','error','denied'].includes(mode)?'—':tasks.length;
+  const root=$('rows');root.replaceChildren();
+  if(['loading','error','denied','empty'].includes(mode)||!tasks.length){
+    const state=document.createElement('div');state.className='state';
+    state.textContent=({loading:'正在读取任务…',error:'任务读取失败，请重试。',denied:'当前身份无权查看任务。'})[mode]||'当前没有活动任务';
+    if(mode==='error'){const b=document.createElement('button');b.className='button';b.textContent='重试';b.onclick=()=>{$('mode').value='ready';reset()};state.append(b)}
+    root.append(state);return;
+  }
+  for(const [label,group] of [['运行中',tasks.filter(t=>t.status!=='QUEUED')],['排队中',tasks.filter(t=>t.status==='QUEUED')]]){
+    const h=document.createElement('h3');h.className='section-title';h.textContent=label+' · '+group.length;root.append(h);
+    if(!group.length){const p=document.createElement('div');p.className='state';p.textContent='暂无'+label+'任务';root.append(p)}
+    for(const t of group){
+      const row=document.createElement('article');row.className='item';
+      const main=document.createElement('div');main.className='item-main';
+      const heading=document.createElement('div');heading.className='item-title';
+      const title=document.createElement('strong');title.textContent=t.title;
+      const pill=document.createElement('span');pill.className=t.status==='QUEUED'?'wait-pill':'running-pill';pill.textContent=labels[t.status];
+      heading.append(title,pill);
+      const meta=document.createElement('div');meta.className='metadata';meta.textContent='数字员工：'+t.employee+'　·　'+t.time;
+      main.append(heading,meta);
+      const actions=document.createElement('div');actions.className='actions';
+      const jump=document.createElement('button');jump.className='button';jump.textContent='查看对话';
+      jump.onclick=()=>{$('destination').textContent='对话：'+t.title+' · '+labels[t.status];location.hash='chat'};
+      const stop=document.createElement('button');stop.className='button danger';stop.textContent=t.status==='QUEUED'?'取消排队':t.status==='CANCELLING'?'正在停止':'停止执行';
+      stop.disabled=t.status==='CANCELLING';stop.onclick=()=>openConfirm(t,stop);
+      actions.append(jump,stop);row.append(main,actions);root.append(row);
+    }
+  }
+}
+function openConfirm(t,button){
+  selected=t;previous=button;const queued=t.status==='QUEUED';
+  $('confirm-title').textContent=queued?'取消这项排队任务？':'停止这次执行？';
+  $('description').textContent=queued?'取消后任务将不再启动。':'将停止本次运行并回收对应沙箱。已发生的外部操作不会自动撤销。';
+  $('accept').textContent=queued?'确认取消':'确认停止';$('confirm').hidden=false;$('keep').focus();
+}
+function closeConfirm(){$('confirm').hidden=true;selected=null;previous?.focus()}
+
+function showPage(){
+  const page=location.hash.slice(1)||'tasks';
+  $('overlay').hidden=page!=='tasks';$('chat-view').hidden=page!=='chat';$('team-view').hidden=page!=='team';
+  $('page-title').textContent=page==='chat'?'数字员工对话':page==='team'?'团队协作':'我的任务';
+  for(const [id,name] of [['chat-nav','chat'],['tasks-nav','tasks'],['team-nav','team']]){
+    if(page===name)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current');
+  }
+}
+window.addEventListener('hashchange',showPage);
+$('refresh').onclick=()=>{reset();feedback('任务列表已刷新。')};
+showPage();$('keep').onclick=closeConfirm;
+$('accept').onclick=()=>{
+  if(!selected)return;
+  const t=selected;closeConfirm();
+  if(t.status==='QUEUED'){tasks=tasks.filter(x=>x.id!==t.id);feedback('已取消排队。');render();return}
+  t.status='CANCELLING';t.time='等待 Worker 停止';feedback('已请求停止，正在等待执行与沙箱清理。');render();
+  timers.push(setTimeout(()=>{
+    tasks=tasks.filter(x=>x.id!==t.id);
+    if($('mode').value==='cleanup')feedback('执行已停止，沙箱清理失败，等待后台回收。',true);
+    else if($('mode').value==='unknown')feedback('无法确认执行是否停止，待对账。',true);
+    else feedback('已停止执行，沙箱清理完成。');
+    render();
+  },1200));
+};
+$('mode').onchange=reset;$('reset').onclick=reset;
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!$('confirm').hidden)closeConfirm();}});
+reset();
+</script>
+</body>
+</html>

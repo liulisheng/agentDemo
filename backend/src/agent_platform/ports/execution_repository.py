@@ -46,6 +46,8 @@ class QueuedRunSummary:
     conversation_id: str | None
     conversation_title: str | None
     created_at: datetime
+    status: str = "QUEUED"
+    requires_sandbox: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +185,8 @@ class ExecutionRepository(Protocol):
         *,
         limit: int,
         cursor: tuple[datetime, str] | None,
+        active: bool = False,
+        group: str | None = None,
     ) -> tuple[tuple[QueuedRunSummary, ...], int]:
         """只读返回当前用户排队 Run 的一页安全摘要和总数。"""
         ...

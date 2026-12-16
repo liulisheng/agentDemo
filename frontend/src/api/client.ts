@@ -1717,6 +1717,7 @@ export interface RunDetails {
   session_id: string
   trace_id?: string
   status: string
+  started_at?: string | null
   result: string
   result_ref?: string | null
   error_category?: string | null
@@ -1761,6 +1762,17 @@ export interface QueuedRunSummary {
 
 export interface QueuedRunPage {
   items: QueuedRunSummary[]
+  next_cursor: string | null
+  total: number
+}
+
+export interface ActiveRunSummary extends Omit<QueuedRunSummary, 'status'> {
+  status: 'QUEUED' | 'STARTING' | 'RUNNING' | 'CANCELLING'
+  requires_sandbox: boolean | null
+}
+
+export interface ActiveRunPage {
+  items: ActiveRunSummary[]
   next_cursor: string | null
   total: number
 }
@@ -2095,6 +2107,46 @@ export async function listQueuedRuns(
   const query = params.toString()
   const suffix = query ? `?${query}` : ''
   return request(`/api/v1/runs/queued${suffix}`, fakeUser)
+}
+
+/** 查询本人单员工活动任务，不返回消息或沙箱引用。 */
+export async function listActiveRuns(
+  input: { limit?: number; cursor?: string | null; group?: 'running' | 'queued' } = {},
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<ActiveRunPage> {
+  return request(`/api/v1/runs/active${queryString(input)}`, fakeUser)
+}
+
+/** 读取本人任务状态，不读取运行结果正文。 */
+export async function getPersonalRunActivity(runId: string, fakeUser = DEFAULT_FAKE_USER): Promise<{ id: string; status: string }> {
+  return request(`/api/v1/runs/${encodeURIComponent(runId)}/activity`, fakeUser)
+}
+
+export interface PersonalSandboxUsage {
+  used: number
+  idle: Array<{
+    id: string
+    scope_type: 'PER_USER' | 'PER_CONVERSATION' | 'PER_RUN'
+    expires_at: string | null
+    conversation: { id: string; title: string; employee_id: string } | null
+  }>
+  waiting: Array<{ run_id: string; used: number; limit: number; next_idle_expires_at: string | null }>
+}
+
+/** 查询本人空闲沙箱及指定排队任务的个人额度原因。 */
+export async function getPersonalSandboxUsage(runIds: string[], fakeUser = DEFAULT_FAKE_USER): Promise<PersonalSandboxUsage> {
+  const params = new URLSearchParams()
+  runIds.forEach((id) => params.append('run_id', id))
+  const query = params.toString()
+  return request(`/api/v1/runs/sandbox-usage${query ? `?${query}` : ''}`, fakeUser)
+}
+
+/** 停止并销毁本人仍处于 IDLE 的沙箱实例。 */
+export async function stopPersonalIdleSandbox(id: string, fakeUser = DEFAULT_FAKE_USER): Promise<{ sandbox_instance_id: string; status: string }> {
+  return request(`/api/v1/runs/sandboxes/${encodeURIComponent(id)}/stop`, fakeUser, {
+    method: 'POST',
+    body: jsonBody({}),
+  })
 }
 
 /** 请求取消本人提交的 Run；QUEUED 会直接取消，已领取则可能进入 CANCELLING。 */

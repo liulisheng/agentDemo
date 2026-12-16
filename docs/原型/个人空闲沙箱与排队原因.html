@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>个人空闲沙箱与排队原因 · 静态演示</title>
+<style>
+
+:root{color-scheme:light;--ink:#183330;--muted:#647672;--line:#d6e2de;--canvas:#edf3f1;--paper:#fff;--pine:#21645a;--pine-soft:#e7f2ee;--amber:#a86b12;--amber-soft:#fff5df;--rust:#9b4c3f;--rust-soft:#fff4f0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font-size:14px;line-height:1.5}button,select{font:inherit;color:inherit}button:focus-visible,select:focus-visible{outline:3px solid #78b4a4;outline-offset:2px}.app{display:grid;min-height:100vh;grid-template-columns:206px minmax(0,1fr)}.nav{display:flex;flex-direction:column;gap:14px;padding:16px 10px;border-right:1px solid var(--line);background:var(--paper)}.brand{display:flex;align-items:center;gap:9px;padding:4px 7px;font-size:13px;font-weight:800}.mark{display:grid;width:29px;height:29px;place-items:center;border-radius:8px;color:#fff;background:var(--pine)}.nav-label{padding:0 8px;color:var(--muted);font-size:10px;font-weight:750}.nav-list{display:grid;gap:4px}.nav-list a{padding:8px 10px;border-radius:7px;color:#46575d;text-decoration:none;font-size:11px;font-weight:650}.nav-list a[aria-current=page]{color:var(--pine);background:var(--pine-soft)}.nav-note{margin-top:auto;padding:10px;color:var(--muted);font-size:10px}.main{min-width:0}.topbar{display:flex;align-items:center;justify-content:space-between;min-height:64px;padding:9px 22px;border-bottom:1px solid var(--line);background:var(--paper)}.topbar small{color:var(--muted)}.topbar strong{font-size:12px}.page{max-width:1120px;margin:0 auto;padding:18px 20px 28px}.heading{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:14px}.kicker{color:var(--pine);font-size:10px;font-weight:700}.heading h1{margin:3px 0;font-size:23px;font-weight:650}.heading p{margin:0;color:var(--muted);font-size:11px}.button{min-height:32px;padding:6px 11px;border:1px solid var(--line);border-radius:7px;background:white;font-size:10px;font-weight:650;cursor:pointer}.button.primary{border-color:var(--pine);color:white;background:var(--pine)}.button.danger{border-color:#e5c6c0;color:#8b4339;background:#fff8f6}.button:disabled{opacity:.5;cursor:not-allowed}.preview{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 12px;padding:9px 11px;border:1px dashed #b8c9c2;border-radius:8px;background:#f8fbfa}.preview label{color:var(--muted);font-size:10px}.preview select{min-height:30px;padding:4px 7px;border:1px solid var(--line);border-radius:6px;background:white;font-size:10px}.notice{display:flex;gap:9px;margin-bottom:12px;padding:10px 12px;border:1px solid #d4e4dc;border-radius:8px;color:#315e50;background:#f3f8f5;font-size:10px}.notice.wait{border-color:#ecd9ad;color:#6f5928;background:var(--amber-soft)}.notice.error{border-color:#e6c2b8;color:#743a32;background:var(--rust-soft)}.notice strong{font-size:10px}.panel{border:1px solid var(--line);border-radius:11px;background:var(--paper)}.underlay-grid{display:grid;grid-template-columns:minmax(210px,245px) minmax(0,1fr) minmax(220px,260px);gap:10px}.underlay-panel{min-height:150px;padding:13px}.underlay-panel h2{margin:0 0 9px;font-size:12px}.underlay-panel p,.underlay-panel span{color:var(--muted);font-size:9px}.underlay-panel .underlay-run{padding:8px;border:1px solid var(--line);border-radius:8px;background:#fbfdfc}.queue-backdrop{position:fixed;inset:0;z-index:4;display:grid;place-items:center;padding:16px;background:rgb(19 35 30 / 38%)}.queue-backdrop[hidden]{display:none}.queue{width:min(820px,100%);max-height:calc(100dvh - 32px);overflow:hidden}.queue-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}.queue-head h2{margin:0;font-size:14px}.queue-subtitle{display:block;margin-top:3px;color:var(--muted);font-size:9px}.count{padding:4px 7px;border-radius:6px;color:#6f5928;background:var(--amber-soft);font-size:9px;font-weight:700}.list{display:grid;gap:0}.item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:13px 16px;border-bottom:1px solid #eaf0ed}.item:last-child{border-bottom:0}.item-main{display:grid;min-width:0;gap:6px}.item-title{display:flex;align-items:center;flex-wrap:wrap;gap:7px}.item-title strong{font-size:11px}.wait-pill{padding:3px 6px;border-radius:5px;color:#6f5928;background:var(--amber-soft);font-size:8px;font-weight:650}.cancel-pill{padding:3px 6px;border-radius:5px;color:#315e50;background:var(--pine-soft);font-size:8px;font-weight:650}.metadata{display:flex;flex-wrap:wrap;gap:5px 14px;color:var(--muted);font-size:9px}.metadata span{overflow-wrap:anywhere}.item-action{min-width:88px}.state{padding:20px;text-align:center}.state[hidden],.notice[hidden],.dialog[hidden]{display:none}.state strong{display:block;font-size:11px}.state p{margin:4px 0 12px;color:var(--muted);font-size:10px}.state.error{color:#743a32}.footer{max-width:920px;margin:10px 0;color:var(--muted);font-size:9px}.dialog-backdrop{position:fixed;inset:0;z-index:5;display:grid;place-items:center;padding:16px;background:rgb(19 35 30 / 38%)}.dialog{width:min(430px,100%);padding:16px;border:1px solid var(--line);border-radius:11px;background:white;box-shadow:0 16px 50px rgb(20 42 32 / 20%)}.dialog h2{margin:0;font-size:14px}.dialog p{margin:9px 0;color:var(--muted);font-size:10px}.dialog-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:14px}.toast{position:fixed;right:20px;bottom:20px;z-index:8;padding:10px 13px;border:1px solid #c8ddd6;border-radius:8px;color:#285e53;background:white;box-shadow:0 5px 18px rgb(20 42 32 / 12%);font-size:10px}.toast[hidden]{display:none}@media(max-width:740px){.app{grid-template-columns:1fr}.nav{gap:7px;padding:8px;border-right:0;border-bottom:1px solid var(--line)}.nav-list{display:flex;overflow:auto}.nav-list a{white-space:nowrap}.topbar{padding:8px 12px}.page{padding:11px}.heading{align-items:stretch;flex-direction:column}.heading>.button{width:100%}.preview{align-items:stretch;flex-direction:column}.preview select{width:100%}.underlay-grid{grid-template-columns:1fr}.underlay-panel:last-child{grid-column:auto}.queue-backdrop{padding:10px}.queue{max-height:calc(100dvh - 20px)}.item{grid-template-columns:1fr}.item-action{width:100%}.queue-head{align-items:start}.dialog-actions{display:grid;grid-template-columns:1fr 1fr}.dialog-actions .button{width:100%}}
+/* 布局样式不能覆盖 hidden，否则确认框和列表会在隐藏时继续遮住页面。 */
+[hidden]{display:none!important}
+.queue{background:#fff;display:flex;flex-direction:column;overflow:auto}
+.dialog{background:#fff}
+
+.queue-backdrop{position:static;display:block;padding:0;background:none}
+.queue{width:100%;max-height:none;margin-top:14px}
+.demo-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px}
+.demo-controls select{padding:6px;background:white;border:1px solid var(--line);border-radius:6px}
+.queue-head{padding:16px}
+.item{grid-template-columns:minmax(0,1fr)}
+.item p{margin:0;color:var(--muted)}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+@media(max-width:740px){.item{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="nav"><div class="brand"><span class="mark">A</span>Agent Platform</div>
+    <div class="nav-label">运行</div><nav class="nav-list"><a href="#">数字员工对话</a><a href="#" aria-current="page">我的任务</a><a href="#">团队协作</a></nav>
+    <p class="nav-note">租户 A · 静态演示</p>
+  </aside>
+  <div class="main">
+    <header class="topbar"><div><small>当前租户</small><br><strong>租户 A · 数仓空间</strong></div><strong>当前用户</strong></header>
+    <main class="page">
+      <header class="heading"><div><div class="kicker">运行 / 个人任务</div><h1>我的任务</h1><p>查看本人任务和沙箱占用。</p></div><button class="button" id="refresh">刷新</button></header>
+      <div class="panel demo-controls"><label for="mode">演示状态</label><select id="mode">
+        <option value="busy">空闲沙箱占用额度</option><option value="empty">无空闲沙箱</option>
+        <option value="loading">加载中</option><option value="error">查询失败</option><option value="denied">无权限</option>
+      </select></div>
+      <p class="footer">静态演示，不连接真实服务。</p>
+      <section class="panel queue">
+        <header class="queue-head"><div><h2>空闲沙箱</h2><span class="queue-subtitle">本人保留的实例，仍占用个人额度</span></div></header>
+        <div id="sandbox" class="item" hidden>
+          <div class="item-title"><strong>新对话 12/15 20:38</strong><span class="wait-pill">空闲保留中</span></div>
+          <p>预计空闲到期：20:54:11 · 个人额度占用 1 / 1</p>
+          <button class="button" id="conversation">查看最近使用对话</button>
+          <button class="button danger" id="stop-sandbox">停止沙箱</button>
+        </div>
+        <div id="state" class="state" role="status"></div>
+      </section>
+      <section class="panel queue">
+        <header class="queue-head"><h2>排队中</h2></header>
+        <div class="item"><strong>新对话 12/15 20:39</strong><span class="wait-pill">等待沙箱额度</span>
+          <p id="reason" hidden>个人沙箱额度已满，当前空闲实例属于其他对话。预计空闲到期 20:54:11，实际启动时间以调度为准。</p>
+        </div>
+        <div class="item"><strong>报表对话</strong><span class="running-pill">等待 Worker · 无需沙箱</span></div>
+      </section>
+      <p id="detail" role="status"></p>
+    </main>
+  </div>
+</div>
+<div class="dialog-backdrop" id="confirm" hidden>
+  <section class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">停止并回收这个空闲沙箱？</h2>
+    <p>只会销毁沙箱实例，不会删除对话或工作区文件。回收失败时额度会继续保留。</p>
+    <div class="dialog-actions"><button class="button" id="keep">保留沙箱</button><button class="button danger" id="accept">停止并回收</button></div>
+  </section>
+</div>
+<script>
+const mode=document.getElementById('mode');
+function render(){
+  const value=mode.value;
+  document.getElementById('sandbox').hidden=value!=='busy';
+  document.getElementById('reason').hidden=value!=='busy';
+  document.getElementById('state').textContent=({empty:'当前没有空闲沙箱',loading:'正在读取沙箱…',error:'读取失败，请刷新重试',denied:'当前身份无权查看沙箱'})[value]||'';
+  document.getElementById('detail').textContent='';
+}
+mode.addEventListener('change',render);
+document.getElementById('refresh').onclick=render;
+document.getElementById('conversation').onclick=()=>{document.getElementById('detail').textContent='演示：打开新对话 12/15 20:38'};
+const confirmDialog=document.getElementById('confirm');
+document.getElementById('stop-sandbox').onclick=()=>{confirmDialog.hidden=false;document.getElementById('keep').focus()};
+document.getElementById('keep').onclick=()=>{confirmDialog.hidden=true;document.getElementById('stop-sandbox').focus()};
+document.getElementById('accept').onclick=()=>{confirmDialog.hidden=true;document.getElementById('sandbox').hidden=true;document.getElementById('detail').textContent='演示：沙箱已停止并回收，个人额度已释放。';document.getElementById('stop-sandbox').focus()};
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!confirmDialog.hidden)document.getElementById('keep').click()});
+render();
+</script>
+</body>
+</html>

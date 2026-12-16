@@ -210,6 +210,7 @@ class RunRecord:
     attempt_no: int | None = None
     worker_id: str | None = None
     fencing_token: int = 0
+    started_at: datetime | None = None
 
     def __post_init__(self) -> None:
         """Run 创建时固定复用键，队列 Worker 不读取可变租户/Deployment 默认。"""

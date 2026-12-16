@@ -1136,7 +1136,7 @@ class MySqlExecutionRepository:
         # 会让并发 Worker 同时跳过本可领取的行。READ COMMITTED 仍保留显式行锁和 Session 租约约束。
         with self._transaction(isolation_level="READ COMMITTED") as (_, cursor):
             cursor.execute(
-                "SELECT r.tenant_id,r.run_id,r.session_id,r.fencing_token FROM runs r "
+                "SELECT r.tenant_id,r.run_id,r.session_id,r.fencing_token,r.state,r.started_at,r.error_code FROM runs r "
                 "JOIN sessions s ON s.platform_id=r.platform_id AND s.tenant_id=r.tenant_id "
                 "AND s.session_id=r.session_id WHERE r.platform_id=%s "
                 "AND r.state IN ('STARTING','RUNNING','CANCELLING') "
@@ -1146,7 +1146,44 @@ class MySqlExecutionRepository:
             )
             expired = cursor.fetchone()
             if expired is not None:
-                tenant_id, expired_run_id, session_id, fencing_token = expired
+                tenant_id, expired_run_id, session_id, fencing_token, expired_state, started_at, error_code = expired
+                identity = IdentityContext(
+                    platform_id,
+                    str(tenant_id),
+                    worker_id,
+                    frozenset(),
+                    auth_source="worker",
+                )
+                if str(expired_state) == "STARTING" and started_at is None:
+                    # STARTING 尚未写 started_at，Runtime 无法收到请求；先 fencing 旧 Worker，
+                    # 清掉它的 Session lease，再最多自动恢复一次，避免把未执行任务伪报为远端 UNKNOWN。
+                    recovered_before = str(error_code or "") == "RUN_PRESTART_LEASE_RECOVERED"
+                    next_state = "FAILED" if recovered_before else "QUEUED"
+                    next_error = "RUN_PRESTART_LEASE_TIMEOUT" if recovered_before else "RUN_PRESTART_LEASE_RECOVERED"
+                    cursor.execute(
+                        "UPDATE runs SET state=%s,error_code=%s,worker_id=NULL,lease_expires_at=NULL,"
+                        "fencing_token=fencing_token+1,finished_at=%s "
+                        "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s AND state='STARTING' "
+                        "AND started_at IS NULL AND fencing_token=%s AND lease_expires_at<=CURRENT_TIMESTAMP(6)",
+                        (
+                            next_state,
+                            next_error,
+                            datetime.now(UTC).replace(tzinfo=None) if next_state == "FAILED" else None,
+                            platform_id,
+                            tenant_id,
+                            expired_run_id,
+                            int(fencing_token),
+                        ),
+                    )
+                    if cursor.rowcount == 1:
+                        cursor.execute(
+                            "DELETE FROM session_runtime_leases WHERE platform_id=%s AND tenant_id=%s "
+                            "AND session_id=%s AND run_id=%s AND fencing_token=%s AND state='ACTIVE'",
+                            (platform_id, tenant_id, session_id, expired_run_id, int(fencing_token)),
+                        )
+                        self._touch_conversations_for_run(cursor, identity, str(expired_run_id))
+                    # 本轮只收敛失租 Run，不在同一事务继续领取，旧 Worker 已被 fencing。
+                    return None
                 cursor.execute(
                     "UPDATE runs SET state='UNKNOWN', error_code='RUN_LEASE_EXPIRED_RESULT_UNKNOWN', "
                     "worker_id=NULL, lease_expires_at=NULL, fencing_token=fencing_token+1, "
@@ -1156,13 +1193,6 @@ class MySqlExecutionRepository:
                     (platform_id, tenant_id, expired_run_id, int(fencing_token)),
                 )
                 if cursor.rowcount == 1:
-                    identity = IdentityContext(
-                        platform_id,
-                        str(tenant_id),
-                        worker_id,
-                        frozenset(),
-                        auth_source="worker",
-                    )
                     self._quarantine_session_runtime_lease(
                         cursor, identity, str(session_id), str(expired_run_id)
                     )
@@ -1467,6 +1497,8 @@ class MySqlExecutionRepository:
         *,
         limit: int,
         cursor: tuple[datetime, str] | None,
+        active: bool = False,
+        group: str | None = None,
     ) -> tuple[tuple[QueuedRunSummary, ...], int]:
         """按认证提交者分页读取 QUEUED 单员工 Run，不读取消息或 Run 正文。"""
 
@@ -1484,9 +1516,15 @@ class MySqlExecutionRepository:
             "LEFT JOIN conversations AS c ON c.platform_id=r.platform_id AND c.tenant_id=r.tenant_id "
             f"AND c.conversation_id=COALESCE(NULLIF({conversation_id},'null'),m.conversation_id) "
         )
+        if group == "running" and active:
+            states = "r.state IN ('STARTING','RUNNING','CANCELLING')"
+        elif group == "queued" and active:
+            states = "r.state='QUEUED'"
+        else:
+            states = "r.state IN ('QUEUED','STARTING','RUNNING','CANCELLING')" if active else "r.state='QUEUED'"
         predicates = (
             "WHERE r.platform_id=%s AND r.tenant_id=%s AND r.submitted_by_user_id=%s "
-            "AND r.state='QUEUED' AND r.orchestration_id IS NULL AND r.task_id IS NULL "
+            f"AND {states} AND r.orchestration_id IS NULL AND r.task_id IS NULL "
             "AND r.parent_run_id IS NULL AND (c.conversation_id IS NULL OR c.conversation_mode='SINGLE_AGENT')"
         )
         identity_params = (identity.platform_id, identity.tenant_id, identity.user_id)
@@ -1504,7 +1542,9 @@ class MySqlExecutionRepository:
                 cursor_params = (cursor[0].replace(tzinfo=None), cursor[0].replace(tzinfo=None), cursor[1])
             cursor_db.execute(
                 "SELECT r.run_id,r.session_id," + employee_id + ",COALESCE(e.name,'数字员工'),"
-                "c.conversation_id,c.title,r.created_at " + joins + predicates + cursor_predicate
+                "c.conversation_id,c.title,r.created_at,r.state,"
+                "JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode')) "
+                + joins + predicates + cursor_predicate
                 + " ORDER BY r.created_at ASC,r.run_id ASC LIMIT %s",
                 (*identity_params, *cursor_params, limit),
             )
@@ -1525,6 +1565,10 @@ class MySqlExecutionRepository:
                     conversation_id=str(row[4]) if row[4] is not None else None,
                     conversation_title=str(row[5]) if row[5] is not None else None,
                     created_at=created_at,
+                    status=str(row[7]),
+                    requires_sandbox=(
+                        str(row[8]) == "SANDBOX_REQUIRED" if row[8] is not None else None
+                    ),
                 )
             )
         return tuple(summaries), total
@@ -2168,7 +2212,7 @@ class MySqlExecutionRepository:
                 "runs.request_digest, runs.state, runs.error_code, runs.snapshot_json, "
                 "runs.context_snapshot_json, runs.runtime_session_ref, runs.runtime_result_ref, "
                 "runs.result_ref, runs.submitted_by_user_id, sessions.engine_name, "
-                "runs.orchestration_id, runs.task_id, runs.attempt_no, runs.worker_id, runs.fencing_token, runs.created_at "
+                "runs.orchestration_id, runs.task_id, runs.attempt_no, runs.worker_id, runs.fencing_token, runs.created_at, runs.started_at "
                 "FROM runs JOIN sessions ON sessions.platform_id=runs.platform_id "
                 "AND sessions.tenant_id=runs.tenant_id AND sessions.session_id=runs.session_id "
                 "WHERE runs.platform_id=%s AND runs.tenant_id=%s AND runs.run_id=%s",
@@ -2323,6 +2367,11 @@ class MySqlExecutionRepository:
                 row[20].replace(tzinfo=UTC)
                 if row[20].tzinfo is None
                 else row[20].astimezone(UTC)
+            ),
+            started_at=(
+                row[21].replace(tzinfo=UTC)
+                if row[21] is not None and row[21].tzinfo is None
+                else row[21].astimezone(UTC) if row[21] is not None else None
             ),
         )
 

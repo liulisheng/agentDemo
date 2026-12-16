@@ -69,6 +69,7 @@ from agent_platform.domain.reasoning_debug import (
     ReasoningSegment,
     ReasoningView,
 )
+from agent_platform.domain.sandbox import sha256_scope_key
 from agent_platform.ports.conversation_repository import ConversationRepository
 from agent_platform.ports.execution_repository import (
     AssistantMessageRef,
@@ -3312,18 +3313,122 @@ class ControlPlaneService:
             run = self.persistence.get_run(identity, run_id)
         return self._load_result(identity, run)
 
+    def get_personal_sandbox_usage(
+        self, identity: IdentityContext, run_ids: tuple[str, ...] = ()
+    ) -> dict[str, object]:
+        """展示本人占用；对话定位须再次通过参与权限，不能由沙箱归属推导访问权。"""
+        if self.sandbox_lease_service is None:
+            raise DomainError("SANDBOX_PROVIDER_UNAVAILABLE", "沙箱租约服务未配置")
+        if len(run_ids) > 100 or any(not value or len(value) > 128 for value in run_ids):
+            raise DomainError("INVALID_ARGUMENT", "任务标识最多 100 个且不能为空")
+        now = datetime.now(UTC)
+        used, instances, blocked = self.sandbox_lease_service.repository.personal_usage(
+            identity, run_ids=run_ids, now=now
+        )
+        lookup = self.conversation_repository or self.conversation_lookup
+        items = []
+        for instance in instances:
+            conversation = None
+            if lookup is not None and instance.get("conversation_id") and instance.get("employee_id"):
+                try:
+                    candidate = lookup.get_conversation(identity, str(instance["conversation_id"]))
+                    mode = getattr(candidate.conversation_mode, "value", candidate.conversation_mode)
+                    if mode == ConversationMode.SINGLE_AGENT.value:
+                        conversation = {
+                            "id": candidate.conversation_id,
+                            "title": candidate.title,
+                            "employee_id": instance["employee_id"],
+                        }
+                except DomainError as error:
+                    if error.code not in {"RESOURCE_NOT_FOUND", "AUTHORIZATION_DENIED"}:
+                        raise
+            expires = instance.get("expires_at")
+            items.append({
+                "id": instance["id"],
+                "scope_type": instance["scope_type"],
+                "expires_at": expires.isoformat() if expires else None,
+                "conversation": conversation,
+            })
+        expiries = [item["expires_at"] for item in instances if item.get("expires_at") is not None]
+        next_expiry = min(expiries).isoformat() if expiries else None
+        return {
+            "used": used,
+            "idle": items,
+            "waiting": [{**item, "next_idle_expires_at": next_expiry} for item in blocked],
+        }
+
+    def stop_personal_idle_sandbox(self, identity: IdentityContext, sandbox_instance_id: str) -> dict[str, str]:
+        """原子占有本人空闲实例，确认 Provider 销毁后才释放额度。"""
+        if self.sandbox_lease_service is None or self.sandbox_provider_registry is None:
+            raise DomainError("SANDBOX_PROVIDER_UNAVAILABLE", "沙箱回收服务未配置")
+        owner = sha256_scope_key(identity.tenant_id, identity.user_id)
+        instance = self.sandbox_lease_service.repository.claim_idle_for_stop(
+            identity, sandbox_instance_id, owner
+        )
+        if not instance.provider_ref:
+            raise DomainError("SANDBOX_STATE_UNKNOWN", "沙箱引用缺失，实例保留待回收")
+        provider = self.sandbox_provider_registry.get(instance.provider_kind)
+        if provider is None:
+            raise DomainError("SANDBOX_PROVIDER_UNAVAILABLE", "沙箱 Provider 不可用，实例保留待回收")
+        handle = SandboxHandle(instance.provider_kind, instance.provider_ref, instance.sandbox_instance_id)
+        try:
+            if provider.inspect(handle) is not SandboxProviderState.STOPPED:
+                provider.stop(handle)
+            if provider.inspect(handle) is not SandboxProviderState.STOPPED:
+                raise DomainError("SANDBOX_STATE_UNKNOWN", "Provider 未确认沙箱已停止")
+            provider.destroy(handle)
+            stopped = self.sandbox_lease_service.mark_stopped(identity, instance)
+        except DomainError:
+            raise
+        except Exception as error:  # noqa: BLE001 — 未确认销毁前保持 STOPPING 并占额度
+            raise DomainError("SANDBOX_RECLAIM_FAILED", "沙箱回收未确认，后台将重试") from error
+        self._record_sandbox_audit(
+            identity, None, "SANDBOX_INSTANCE_RECLAIMED",
+            resource_type="sandbox_instance", resource_id=stopped.sandbox_instance_id,
+            policy_version=stopped.policy_version, provider_kind=stopped.provider_kind,
+            sandbox_status=stopped.status.value, reclaim_reason="OWNER_REQUESTED",
+        )
+        return {"sandbox_instance_id": stopped.sandbox_instance_id, "status": stopped.status.value}
+
+    def get_personal_run_activity(self, identity: IdentityContext, run_id: str) -> dict[str, str]:
+        """只向提交者返回单员工任务状态，避免为轮询读取结果正文。"""
+
+        try:
+            run = self._get_run(identity, run_id)
+        except DomainError as error:
+            if error.code != "RESOURCE_NOT_FOUND" or self.persistence is None or not hasattr(self.persistence, "get_run"):
+                raise
+            run = self.persistence.get_run(identity, run_id)
+        if (
+            run.submitted_by_user_id != identity.user_id
+            or run.orchestration_id is not None
+            or run.task_id is not None
+        ):
+            raise DomainError("RESOURCE_NOT_FOUND", "任务不存在")
+        conversation_lookup = self.conversation_lookup or self.conversation_repository
+        if run.snapshot.conversation_id and conversation_lookup is not None:
+            conversation = conversation_lookup.get_conversation(identity, run.snapshot.conversation_id)
+            mode = getattr(conversation.conversation_mode, "value", conversation.conversation_mode)
+            if mode != ConversationMode.SINGLE_AGENT.value:
+                raise DomainError("RESOURCE_NOT_FOUND", "任务不存在")
+        return {"id": run.run_id, "status": run.status.value}
+
     def list_queued_runs(
         self,
         identity: IdentityContext,
         *,
         limit: int = 20,
         cursor: str | None = None,
+        active: bool = False,
+        group: str | None = None,
     ) -> QueuedRunPage:
-        """返回当前提交者的单员工 QUEUED Run；服务端身份绑定游标和结果范围。"""
+        """返回本人单员工队列或活动任务；游标绑定身份和查询分组。"""
 
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise DomainError("INVALID_ARGUMENT", "limit 必须在 1 到 100 之间")
         scope_hash = self._queued_runs_scope_hash(identity)
+        if active:
+            scope_hash = hashlib.sha256(f"{scope_hash}:active:{group}".encode("utf-8")).hexdigest()
         decoded_cursor = self._decode_queued_runs_cursor(cursor, scope_hash) if cursor else None
         repository_query = getattr(self.persistence, "list_queued_runs", None)
         if callable(repository_query):
@@ -3331,12 +3436,15 @@ class ControlPlaneService:
                 identity,
                 limit=limit + 1,
                 cursor=decoded_cursor,
+                **({"active": True, "group": group} if active else {}),
             )
         else:
             rows, total = self._list_memory_queued_runs(
                 identity,
                 limit=limit + 1,
                 cursor=decoded_cursor,
+                active=active,
+                group=group,
             )
 
         has_more = len(rows) > limit
@@ -3354,6 +3462,8 @@ class ControlPlaneService:
         *,
         limit: int,
         cursor: tuple[datetime, str] | None,
+        active: bool = False,
+        group: str | None = None,
     ) -> tuple[tuple[QueuedRunSummary, ...], int]:
         """为 Fake/内存模式提供与持久仓储相同的提交者和状态过滤。"""
 
@@ -3364,7 +3474,12 @@ class ControlPlaneService:
                 run.platform_id != identity.platform_id
                 or run.tenant_id != identity.tenant_id
                 or run.submitted_by_user_id != identity.user_id
-                or run.status is not RuntimeStatus.QUEUED
+                or run.status not in (
+                    {RuntimeStatus.QUEUED, RuntimeStatus.STARTING, RuntimeStatus.RUNNING, RuntimeStatus.CANCELLING}
+                    if active else {RuntimeStatus.QUEUED}
+                )
+                or (active and group == "running" and run.status is RuntimeStatus.QUEUED)
+                or (active and group == "queued" and run.status is not RuntimeStatus.QUEUED)
                 or run.orchestration_id is not None
                 or run.task_id is not None
             ):
@@ -3415,6 +3530,10 @@ class ControlPlaneService:
                     conversation_id=conversation_id,
                     conversation_title=conversation_title,
                     created_at=self._queued_runs_as_utc(run.created_at),
+                    status=run.status.value.upper(),
+                    requires_sandbox=(
+                        run.snapshot.execution_isolation_policy.mode is ExecutionIsolationMode.SANDBOX_REQUIRED
+                    ),
                 )
             )
         summaries.sort(key=lambda item: (item.created_at, item.run_id))

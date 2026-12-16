@@ -5,13 +5,16 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import { ConversationWorkbenchPage } from './ConversationWorkbenchPage'
+import { MyTasksPage } from '../runs/MyTasksPage'
 
 const { api, identity } = vi.hoisted(() => ({
   api: {
     listDeployments: vi.fn(),
     getDigitalEmployee: vi.fn(),
     listConversations: vi.fn(),
-    listQueuedRuns: vi.fn(),
+    listActiveRuns: vi.fn(),
+    getPersonalRunActivity: vi.fn(),
+    getPersonalSandboxUsage: vi.fn(),
     cancelRun: vi.fn(),
     createSession: vi.fn(),
     createConversation: vi.fn(),
@@ -67,7 +70,9 @@ beforeEach(() => {
   api.getConversationWorkspace.mockResolvedValue({ conversation_id: 'conversation-1', enabled: true, workspace_id: 'workspace-1' })
   api.listConversationWorkspaceFiles.mockResolvedValue({ conversation_id: 'conversation-1', workspace_status: 'ACTIVE', items: [] })
   api.listConversationArtifacts.mockResolvedValue({ items: [], next_cursor: null })
-  api.listQueuedRuns.mockResolvedValue({ items: [], next_cursor: null, total: 0 })
+  api.listActiveRuns.mockResolvedValue({ items: [], next_cursor: null, total: 0 })
+  api.getPersonalRunActivity.mockResolvedValue({ id: 'run-queued-1', status: 'CANCELLED' })
+  api.getPersonalSandboxUsage.mockResolvedValue({ used: 0, idle: [], waiting: [] })
   api.cancelRun.mockResolvedValue({ id: 'run-queued-1', session_id: 'session-queued-1', status: 'cancelled', result: '', snapshot: { employee_version: 1, skill_ids: [], tool_ids: [] } })
   api.previewArtifact.mockResolvedValue({ artifact_id: 'artifact-1', filename: 'report.md', content: '预览内容' })
   api.downloadArtifact.mockResolvedValue(new Blob(['file']))
@@ -76,11 +81,11 @@ beforeEach(() => {
   api.deleteRunReasoning.mockResolvedValue({ run_id: 'run-1', status: 'DELETED' })
 })
 
-function renderPage() {
+function renderPage(page = <ConversationWorkbenchPage />) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter><ConversationWorkbenchPage /></MemoryRouter>
+      <MemoryRouter>{page}</MemoryRouter>
     </QueryClientProvider>,
   )
   return { ...view, queryClient }
@@ -196,10 +201,10 @@ test('shows the current user queue across conversations and confirms cancellatio
     created_at: new Date(Date.now() - 8.8 * 60_000).toISOString(),
   }
   let cancelled = false
-  api.listQueuedRuns.mockImplementation(async () => ({
-    items: cancelled ? [] : [queuedRun],
+  api.listActiveRuns.mockImplementation(async ({ group }: { group: string }) => ({
+    items: cancelled || group === 'running' ? [] : [queuedRun],
     next_cursor: null,
-    total: cancelled ? 0 : 1,
+    total: cancelled || group === 'running' ? 0 : 1,
   }))
   api.cancelRun.mockImplementation(async (runId: string) => {
     cancelled = true
@@ -212,35 +217,37 @@ test('shows the current user queue across conversations and confirms cancellatio
     }
   })
   const user = userEvent.setup()
-  renderPage()
+  renderPage(<MyTasksPage />)
 
-  await user.click(await screen.findByRole('button', { name: '我的排队任务，1 项' }))
   expect(await screen.findByText('工作流超时排查')).toBeInTheDocument()
-  expect(screen.getByText(/排队 \d+ 分钟|刚刚排队/)).toBeInTheDocument()
+  expect(screen.getByText('排队中')).toBeInTheDocument()
   expect(screen.queryByText(/内部.*正文/)).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: '取消排队' }))
   expect(await screen.findByText('取消这项排队任务？')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: '确认取消' }))
 
   expect(api.cancelRun).toHaveBeenCalledWith('run-queued-1', 'admin-local')
-  expect(await screen.findByText('已取消排队；Worker 不会再领取这项 Run。')).toBeInTheDocument()
+  expect(await screen.findByText('任务已取消。')).toBeInTheDocument()
   expect(await screen.findByText('当前没有排队任务')).toBeInTheDocument()
 })
 
 test('shows a retryable queue error instead of an empty state', async () => {
   baseApiState()
-  api.listQueuedRuns
-    .mockRejectedValueOnce(new Error('temporary queue failure'))
-    .mockRejectedValueOnce(new Error('temporary queue failure'))
-    .mockResolvedValue({ items: [], next_cursor: null, total: 0 })
+  let failed = false
+  api.listActiveRuns.mockImplementation(async ({ group }: { group: string }) => {
+    if (group === 'queued' && !failed) {
+      failed = true
+      throw new Error('temporary queue failure')
+    }
+    return { items: [], next_cursor: null, total: 0 }
+  })
   const user = userEvent.setup()
-  renderPage()
+  renderPage(<MyTasksPage />)
 
-  await user.click(await screen.findByRole('button', { name: '我的排队任务，0 项' }))
-  expect(await screen.findByText('排队列表读取失败；当前列表可能尚未更新。')).toBeInTheDocument()
+  expect(await screen.findByText('任务列表读取失败，已有数据可能尚未更新。')).toBeInTheDocument()
   expect(screen.queryByText('当前没有排队任务')).not.toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: '重试' }))
+  await user.click(screen.getAllByRole('button', { name: '重试' })[0])
   expect(await screen.findByText('当前没有排队任务')).toBeInTheDocument()
 })
 
@@ -256,7 +263,8 @@ test('loads a later queue page and explains the Worker claim cancellation race',
     conversation_title: '第二页对话', created_at: new Date(Date.now() - 1 * 60_000).toISOString(),
   }
   let firstRunClaimed = false
-  api.listQueuedRuns.mockImplementation(async ({ cursor }: { cursor?: string | null }) => {
+  api.listActiveRuns.mockImplementation(async ({ cursor, group }: { cursor?: string | null; group?: string }) => {
+    if (group === 'running') return { items: [], next_cursor: null, total: 0 }
     if (firstRunClaimed && !cursor) return { items: [], next_cursor: null, total: 1 }
     return cursor
       ? { items: [secondRun], next_cursor: null, total: 2 }
@@ -270,17 +278,16 @@ test('loads a later queue page and explains the Worker claim cancellation race',
     }
   })
   const user = userEvent.setup()
-  renderPage()
+  renderPage(<MyTasksPage />)
 
-  await user.click(await screen.findByRole('button', { name: '我的排队任务，2 项' }))
   expect(await screen.findByText('第一页对话')).toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: '加载更多排队任务' }))
+  await user.click(screen.getByRole('button', { name: '加载更多' }))
   expect(await screen.findByText('第二页对话')).toBeInTheDocument()
-  expect(api.listQueuedRuns).toHaveBeenCalledWith({ limit: 20, cursor: 'queue-cursor-2' }, 'admin-local')
+  expect(api.listActiveRuns).toHaveBeenCalledWith({ limit: 20, cursor: 'queue-cursor-2', group: 'queued' }, 'admin-local')
 
   await user.click(screen.getAllByRole('button', { name: '取消排队' })[0])
   await user.click(screen.getByRole('button', { name: '确认取消' }))
-  expect(await screen.findByText('Run 已被 Worker 领取，正在取消；请稍后查看最新状态。')).toBeInTheDocument()
+  expect(await screen.findByText('已请求停止，正在等待执行端确认。')).toBeInTheDocument()
 })
 
 test('loads tenant scoped Conversation, Run, Trace and exact Approval preview', async () => {

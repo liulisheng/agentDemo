@@ -30,6 +30,7 @@ test('management shell separates runtime entries from management destinations', 
   const managementNav = screen.getByRole('navigation', { name: '管理导航' })
   expect(within(runtimeNav).getByRole('link', { name: '运行工作台' })).toHaveAttribute('href', '/enterprise/workbench')
   expect(within(runtimeNav).getByRole('link', { name: '数字员工对话' })).toHaveAttribute('href', '/enterprise/employee-chat')
+  expect(within(runtimeNav).getByRole('link', { name: '我的任务' })).toHaveAttribute('href', '/enterprise/my-tasks')
   expect(within(runtimeNav).getByRole('link', { name: '团队协作' })).toHaveAttribute('href', '/enterprise/team-collaboration')
   expect(within(managementNav).getByRole('link', { name: '数字员工管理' })).toHaveAttribute('href', '/enterprise/employees')
   expect(within(managementNav).getByRole('link', { name: '团队管理' })).toHaveAttribute('href', '/enterprise/teams')

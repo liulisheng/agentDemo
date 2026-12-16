@@ -9,6 +9,7 @@ const { Text, Title } = Typography
 const runtimeNavigation = [
   { path: '/enterprise/workbench', label: '运行工作台' },
   { path: '/enterprise/employee-chat', label: '数字员工对话' },
+  { path: '/enterprise/my-tasks', label: '我的任务' },
   { path: '/enterprise/team-collaboration', label: '团队协作' },
 ]
 
