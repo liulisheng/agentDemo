@@ -60,15 +60,23 @@ class SandboxModelEgressLease:
         self._closed = False
         self._lock = threading.Lock()
         self._connections: set[http.client.HTTPConnection] = set()
+        self._request_count = 0
+        self._last_status: int | None = None
+        self._last_transport_error_type: str | None = None
 
     def forward(self, request: SandboxModelEgressRequest) -> SandboxModelEgressResponse:
         """将 loopback 请求转发到固定 endpoint，丢弃沙箱提供的 Authorization/Host。"""
 
         with self._lock:
-            if self._closed or time.monotonic() >= self._expires_at:
+            self._request_count += 1
+            expired = self._closed or time.monotonic() >= self._expires_at
+            if expired:
                 self._revoke_locked()
-                return self._error(request.request_id, 401, "Run model authorization expired")
-            secret = self._secret
+                secret = ""
+            else:
+                secret = self._secret
+        if expired:
+            return self._error(request.request_id, 401, "Run model authorization expired")
         target = self._target_path(request)
         if target is None:
             return self._error(request.request_id, 404, "ModelRoute path is not allowed")
@@ -88,11 +96,14 @@ class SandboxModelEgressLease:
         connection_type = http.client.HTTPSConnection if self._scheme == "https" else http.client.HTTPConnection
         connection = connection_type(self._host, self._port, timeout=max(0.1, min(60.0, remaining)))
         with self._lock:
-            if self._closed or time.monotonic() >= self._expires_at:
-                connection.close()
+            expired = self._closed or time.monotonic() >= self._expires_at
+            if expired:
                 self._revoke_locked()
-                return self._error(request.request_id, 401, "Run model authorization expired")
-            self._connections.add(connection)
+            else:
+                self._connections.add(connection)
+        if expired:
+            connection.close()
+            return self._error(request.request_id, 401, "Run model authorization expired")
         headers = {
             "Content-Type": "application/json",
             "Accept": request.headers.get("accept", "application/json"),
@@ -130,13 +141,22 @@ class SandboxModelEgressLease:
             )
             if request_id:
                 response_headers["x-request-id"] = request_id
-            return SandboxModelEgressResponse(
+            response = SandboxModelEgressResponse(
                 request.request_id,
                 upstream.status,
                 response_headers,
                 response_body,
             )
-        except (OSError, http.client.HTTPException, TimeoutError):
+            with self._lock:
+                self._last_status = upstream.status
+                self._last_transport_error_type = None
+            return response
+        except (OSError, http.client.HTTPException, TimeoutError) as error:
+            error_type = type(error).__name__
+            with self._lock:
+                self._last_transport_error_type = (
+                    error_type if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type) else "Exception"
+                )
             return self._error(request.request_id, 502, "ModelRoute request failed")
         finally:
             with self._lock:
@@ -148,6 +168,16 @@ class SandboxModelEgressLease:
 
         with self._lock:
             self._revoke_locked()
+
+    def diagnostic_snapshot(self) -> dict[str, object]:
+        """提供不含正文、路由地址或凭据的 Run 出站计数，供失败日志定位边界。"""
+
+        with self._lock:
+            return {
+                "request_count": self._request_count,
+                "last_http_status": self._last_status,
+                "transport_error_type": self._last_transport_error_type,
+            }
 
     def _revoke_locked(self) -> None:
         self._secret = ""
@@ -171,8 +201,9 @@ class SandboxModelEgressLease:
             return None
         return self._base_path + suffix or "/"
 
-    @staticmethod
-    def _error(request_id: str, status: int, message: str) -> SandboxModelEgressResponse:
+    def _error(self, request_id: str, status: int, message: str) -> SandboxModelEgressResponse:
+        with self._lock:
+            self._last_status = status
         body = json.dumps(
             {"error": {"type": "sandbox_model_proxy_error", "message": message}},
             separators=(",", ":"),

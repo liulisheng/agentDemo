@@ -102,7 +102,9 @@ Worker 必须先 claim Run 与 slot lease，再在现有 SandboxInstance 启动 
 
 claim 使用事务锁和唯一 Run slot 约束；重复 claim 返回既有状态而不创建第二槽。过期 slot 提升 fencing 后转 STOPPING，再 stop/inspect/destroy，确认回收后释放配额。单槽位 UNKNOWN 只隔离该 Run，不影响其它有效槽位。停止/销毁不确定则保留额度并重试，不自动复用。
 
-审计记录 slot 生命周期、Run、fencing token、Provider 能力决策和稳定错误类别；不记录 Prompt、文件路径、SecretRef 或 Provider 凭据。日志指标包括槽位占用/上限、排队时长、slot provision/cleanup latency、围栏拒绝次数和未知回收数。
+审计记录 slot 生命周期、Run、fencing token、Provider 能力决策和稳定错误类别；不记录 Prompt、文件路径、SecretRef 或 Provider 凭据。日志指标包括槽位占用/上限、排队时长、slot provision/cleanup latency、围栏拒绝次数和未知回收数。Runtime 结果未知时追加受限诊断日志：Run ID、失败边界、模型出站请求数、最后 HTTP 状态和异常类型；不记录请求/响应正文、endpoint、凭据或用户文本。该日志用于区分 Worker egress、Controller WebSocket 和 Runtime 回执中断，不改变 UNKNOWN 的终态语义，也不触发重试。
+
+PER_USER sibling Run 复用 Workspace lease 时，Collector 通过 SandboxExecutionSlotRepository 校验 owner/sibling 两个活动槽位同属同一 SandboxInstance 且都授权目标 Workspace，再以当前 Run/Worker 身份读取和登记文件；只有最后一个 slot 释放后才统一释放共享 Workspace leases。Runtime 已返回确定结果后，共享 Conversation 文件收集属于旁路步骤；收集错误只写脱敏日志并继续持久化已确认的 Runtime 结果，不把文件收集异常转成 UNKNOWN 或自动重放。
 
 ## 迁移与回滚
 

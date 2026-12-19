@@ -301,6 +301,7 @@ class RemoteDockerSandboxProvider:
             raise ValueError("sandbox Runtime request is empty or too large")
         if not 1 <= timeout_seconds <= 3600:
             raise ValueError("sandbox Runtime timeout is invalid")
+        stage = "CONNECT_CONTROLLER"
         try:
             from websockets.sync.client import connect
 
@@ -312,11 +313,13 @@ class RemoteDockerSandboxProvider:
                 max_size=_MAX_RUNTIME_REQUEST_BYTES,
                 ping_interval=None,
             ) as socket:
+                stage = "SEND_RUNTIME_REQUEST"
                 with self._active_lock:
                     self._active_sockets[slot.opaque_ref] = socket
                 socket.send(encode_controller_frame(b"I", payload))
                 deadline = time.monotonic() + timeout_seconds
                 while True:
+                    stage = "WAIT_RUNTIME_FRAME"
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("sandbox Runtime deadline exceeded")
@@ -325,6 +328,7 @@ class RemoteDockerSandboxProvider:
                         raise SandboxControllerProtocolError("Controller returned a non-binary Runtime frame")
                     frame_type, frame_payload = decode_controller_frame(raw)
                     if frame_type == b"E":
+                        stage = "MODEL_EGRESS"
                         request = decode_model_egress_request(frame_payload)
                         if on_model_egress is None:
                             response = SandboxModelEgressResponse(
@@ -339,9 +343,17 @@ class RemoteDockerSandboxProvider:
                                     request.request_id, 502, {"content-type": "application/json"},
                                     b'{"error":{"type":"sandbox_model_proxy_error","message":"egress request failed"}}',
                                 )
+                        if response.status_code >= 400:
+                            _logger.warning(
+                                "Sandbox 模型出站返回错误 run_id=%s http_status=%s",
+                                slot.run_id,
+                                response.status_code,
+                            )
+                        stage = "SEND_MODEL_EGRESS_RESPONSE"
                         socket.send(encode_controller_frame(b"R", encode_model_egress_response(response)))
                         continue
                     if frame_type == b"Z":
+                        stage = "READ_RUNTIME_RESULT"
                         if len(frame_payload) > _MAX_RUNTIME_RESULT_BYTES:
                             raise SandboxControllerProtocolError("Runtime result exceeds output limit")
                         return frame_payload
@@ -366,9 +378,28 @@ class RemoteDockerSandboxProvider:
                 str(error) in {"SANDBOX_RUNTIME_EXECUTION_FAILED", "SANDBOX_RUNTIME_EXECUTION_UNKNOWN"}
                 or str(error).startswith("SANDBOX_RUNTIME_EXECUTION_FAILED:")
             ):
+                if str(error) == "SANDBOX_RUNTIME_EXECUTION_UNKNOWN":
+                    _logger.warning(
+                        "Sandbox Controller Runtime 通道结果未知 run_id=%s stage=%s error_type=%s",
+                        slot.run_id,
+                        stage,
+                        type(error).__name__,
+                    )
                 raise
+            _logger.warning(
+                "Sandbox Controller Runtime 通道中断 run_id=%s stage=%s error_type=%s",
+                slot.run_id,
+                stage,
+                type(error).__name__,
+            )
             raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_UNKNOWN") from None
-        except Exception:  # noqa: BLE001 — 不透出 WebSocket/Controller 错误正文
+        except Exception as error:  # noqa: BLE001 — 只记录异常类型，不透出 WebSocket 错误正文
+            _logger.warning(
+                "Sandbox Controller Runtime 通道中断 run_id=%s stage=%s error_type=%s",
+                slot.run_id,
+                stage,
+                type(error).__name__,
+            )
             raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_UNKNOWN") from None
         finally:
             with self._active_lock:

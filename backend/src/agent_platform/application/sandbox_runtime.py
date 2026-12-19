@@ -166,7 +166,10 @@ class SandboxRuntimeExecutor:
                     timeout_seconds=timeout,
                     on_model_egress=egress_lease.forward,
                 )
-            return decode_runtime_result(result_bytes)
+            result = decode_runtime_result(result_bytes)
+            if result.status is RuntimeStatus.UNKNOWN:
+                self._log_unknown_result(request, egress_lease, "runtime_result_unknown")
+            return result
         except RuntimeError as error:
             if active.cancel_requested.is_set():
                 return self._cancelled_result(request)
@@ -191,16 +194,38 @@ class SandboxRuntimeExecutor:
                     else:
                         _logger.warning("Sandbox Runtime 固定入口失败 stage=%s", stage)
                 code = "SANDBOX_RUNTIME_EXECUTION_FAILED"
+            elif code == "SANDBOX_RUNTIME_EXECUTION_UNKNOWN":
+                self._log_unknown_result(request, egress_lease, "provider_transport_unknown")
             if code not in {"SANDBOX_RUNTIME_EXECUTION_FAILED", "SANDBOX_RUNTIME_EXECUTION_UNKNOWN"}:
                 code = "SANDBOX_RUNTIME_EXECUTION_FAILED"
             raise DomainError(code, "Sandbox Runtime 执行失败或结果未知") from error
         except SandboxRuntimeProtocolError as error:
+            self._log_unknown_result(request, egress_lease, "runtime_protocol_error")
             raise DomainError("SANDBOX_RUNTIME_PROTOCOL_ERROR", "Sandbox Runtime 响应格式无效") from error
         finally:
             egress_lease.close()
             with self._lock:
                 if self._active.get(execution_key) is active:
                     self._active.pop(execution_key, None)
+
+    @staticmethod
+    def _log_unknown_result(
+        request: RuntimeRequest,
+        egress_lease: SandboxModelEgressLease,
+        boundary: str,
+    ) -> None:
+        """仅记录 Run 引用和出站计数，帮助区分模型代理与 Runtime 回执边界。"""
+
+        diagnostics = egress_lease.diagnostic_snapshot()
+        _logger.warning(
+            "Sandbox Run 结果待确认 run_id=%s boundary=%s model_egress_requests=%s "
+            "last_http_status=%s egress_transport_error_type=%s",
+            request.run_id,
+            boundary,
+            diagnostics["request_count"],
+            diagnostics["last_http_status"],
+            diagnostics["transport_error_type"],
+        )
 
     def cancel(self, session_ref: str) -> bool:
         """先关闭本次 egress lease，再停止沙箱使 Provider stdin/stdout Runtime 退出。"""

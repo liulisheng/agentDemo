@@ -2041,7 +2041,7 @@ class ControlPlaneService:
                 workspace_profile_id=run.snapshot.workspace_profile_id or "",
                 workspace_profile_version=run.snapshot.workspace_profile_version or 1,
                 run_id=run.run_id,
-                worker_id=workspace_lease.lease_worker_id or worker_id or f"sync-{identity.user_id}",
+                worker_id=worker_id or workspace_lease.lease_worker_id or f"sync-{identity.user_id}",
                 fencing_token=workspace_lease.lease_fencing_token,
                 source_engine=run.snapshot.engine_name or session.engine_name,
             )
@@ -3111,18 +3111,46 @@ class ControlPlaneService:
                     leased = leases_by_workspace.get(access.workspace_id)
                     if leased is None:
                         continue
-                    collection = self.workspace_artifact_collector.collect(
-                        identity,
-                        workspace_id=access.workspace_id,
-                        conversation_id=access.conversation_id,
-                        workspace_profile_id=access.workspace_profile_id,
-                        workspace_profile_version=access.workspace_profile_version,
-                        run_id=run.run_id,
-                        worker_id=leased.lease_worker_id or worker_id or f"sync-{identity.user_id}",
-                        fencing_token=leased.lease_fencing_token,
-                        source_engine=run.snapshot.engine_name or session.engine_name,
-                        publish_artifacts=False,
-                    )
+                    try:
+                        collection = self.workspace_artifact_collector.collect(
+                            identity,
+                            workspace_id=access.workspace_id,
+                            conversation_id=access.conversation_id,
+                            workspace_profile_id=access.workspace_profile_id,
+                            workspace_profile_version=access.workspace_profile_version,
+                            run_id=run.run_id,
+                            worker_id=worker_id or leased.lease_worker_id or f"sync-{identity.user_id}",
+                            fencing_token=leased.lease_fencing_token,
+                            source_engine=run.snapshot.engine_name or session.engine_name,
+                            publish_artifacts=False,
+                        )
+                    except DomainError as error:
+                        safe_error_code = (
+                            error.code
+                            if 1 <= len(error.code) <= 64
+                            and error.code.isascii()
+                            and all(
+                                character.isupper() or character.isdigit() or character == "_"
+                                for character in error.code
+                            )
+                            else "UNCLASSIFIED"
+                        )
+                        _logger.warning(
+                            "PER_USER 共享 Workspace 收集失败 run_id=%s error_code=%s",
+                            run.run_id,
+                            safe_error_code,
+                        )
+                        continue
+                    except Exception as error:  # noqa: BLE001 — Runtime 已返回，旁路收集失败不改写结果
+                        error_type = type(error).__name__
+                        if not error_type.isascii() or not error_type.isidentifier():
+                            error_type = "Exception"
+                        _logger.warning(
+                            "PER_USER 共享 Workspace 收集失败 run_id=%s error_type=%s",
+                            run.run_id,
+                            error_type,
+                        )
+                        continue
                     self._append_span(
                         session.trace_id,
                         run_id=run.run_id,
@@ -3150,17 +3178,42 @@ class ControlPlaneService:
             }:
                 # Adapter 以稳定类别明确报告的配置错误属于出站前拒绝。
                 return finish_runtime_error(RuntimeStatus.FAILED, error.code)
+            safe_error_code = (
+                error.code
+                if 1 <= len(error.code) <= 64
+                and error.code.isascii()
+                and all(character.isupper() or character.isdigit() or character == "_" for character in error.code)
+                else "UNCLASSIFIED"
+            )
+            _logger.warning(
+                "Run Runtime 返回不确定 DomainError run_id=%s error_code=%s",
+                run.run_id,
+                safe_error_code,
+            )
             finish_runtime_error(RuntimeStatus.UNKNOWN, "RUNTIME_RESULT_UNKNOWN")
             raise
-        except Exception:
+        except Exception as error:
             self._collect_workspace_outputs(identity, session, run, workspace_lease, worker_id, None)
+            _logger.warning(
+                "Run Runtime 返回不确定异常 run_id=%s error_type=%s",
+                run.run_id,
+                type(error).__name__,
+            )
             finish_runtime_error(RuntimeStatus.UNKNOWN, "RUNTIME_RESULT_UNKNOWN")
             raise
         finally:
+            defer_shared_lease_release = (
+                prepared_sandbox is not None
+                and prepared_sandbox.execution_slot is not None
+            )
             workspace_leases_to_release = (
-                prepared_sandbox.workspace_leases
-                if prepared_sandbox is not None and prepared_sandbox.workspace_leases
-                else ((workspace_lease,) if workspace_lease is not None else ())
+                ()
+                if defer_shared_lease_release
+                else (
+                    prepared_sandbox.workspace_leases
+                    if prepared_sandbox is not None and prepared_sandbox.workspace_leases
+                    else ((workspace_lease,) if workspace_lease is not None else ())
+                )
             )
             if workspace_leases_to_release and self.workspace_service is not None:
                 try:

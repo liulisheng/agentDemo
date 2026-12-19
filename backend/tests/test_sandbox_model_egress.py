@@ -59,15 +59,23 @@ def test_run_model_egress_lease_injects_secret_on_worker_and_revokes_after_close
             replace(request, body=json.dumps({"model": "attacker-model"}).encode())
         )
         assert denied_model.status_code == 403
+        assert lease.diagnostic_snapshot() == {
+            "request_count": 2,
+            "last_http_status": 403,
+            "transport_error_type": None,
+        }
         assert observed == []
 
         response = lease.forward(request)
         assert response.status_code == 200
+        assert lease.diagnostic_snapshot()["last_http_status"] == 200
         assert observed == [f"Bearer {secret}"]
 
         lease.close()
         revoked = lease.forward(request)
         assert revoked.status_code == 401
+        assert lease.diagnostic_snapshot()["request_count"] == 4
+        assert lease.diagnostic_snapshot()["last_http_status"] == 401
         assert observed == [f"Bearer {secret}"]
 
         expiring = SandboxModelEgressLease(route, secret, timeout_seconds=1)

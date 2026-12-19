@@ -353,6 +353,8 @@ def test_mysql_workspace_manifest_accepts_authorized_sibling_slot_lease(
     tmp_path: Path, workspace_mysql_database,
 ) -> None:
     from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
+    from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
+    from agent_platform.application.conversations import ConversationService
     from agent_platform.domain.execution_isolation import SandboxReuseScope
     from agent_platform.domain.identity import IdentityContext
     from agent_platform.domain.sandbox import sha256_scope_key
@@ -495,3 +497,18 @@ def test_mysql_workspace_manifest_accepts_authorized_sibling_slot_lease(
     assert updated.manifest_revision == existing_lease.manifest_revision + 2
     assert owner_update.manifest_revision == existing_lease.manifest_revision + 1
     assert updated.used_bytes == 12
+
+    workspace_service = ConversationWorkspaceService(
+        workspace_repository,
+        ConversationService(),
+        lambda *_args, **_kwargs: None,
+        execution_slot_repository=slot_repository,
+    )
+    sibling_files = workspace_service.list_files_for_run(
+        identity,
+        workspace.workspace_id,
+        run_id=sibling_run,
+        worker_id="worker-c",
+        fencing_token=existing_lease.lease_fencing_token,
+    )
+    assert {item.relative_path for item in sibling_files} == {"owner.txt", "sibling.txt"}

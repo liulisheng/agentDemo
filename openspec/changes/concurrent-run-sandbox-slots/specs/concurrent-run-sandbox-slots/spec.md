@@ -73,3 +73,16 @@
 #### Scenario: 迟到 Worker 写入
 - **WHEN** 旧 Worker 在槽位被围栏后尝试提交结果
 - **THEN** 系统拒绝迟到结果且不修改其他 Run 状态
+
+### Requirement: 共享工作区收集保持已确认结果
+系统 SHALL 在 PER_USER 槽位共享工作区时，仅允许同一活动 SandboxInstance 中、且被两个 Run 同时授权的 sibling slot 读取共享 Workspace 文件清单。Runtime 已返回确定终态后，旁路共享文件收集失败 MUST NOT 将 Run 改写为 UNKNOWN。
+
+#### Scenario: 并发对话收集 sibling Workspace 文件
+- **WHEN** 当前 Run 收集同一用户另一活动 Conversation 的工作区文件
+- **THEN** Collector 验证 owner 与 sibling 的槽位仍活动、同宿主且都授权该 Workspace 后读取文件
+- **AND** 读取和登记文件沿用 owner lease 的 fencing token，并将写入归属记录到当前 Run
+
+#### Scenario: Runtime 已完成但共享文件收集失败
+- **WHEN** Runtime 已返回结果而共享 Workspace Collector 因 fencing 或存储问题失败
+- **THEN** Run 保留 Runtime 的已确认终态
+- **AND** 系统记录脱敏的共享收集失败日志，不自动重放 Runtime

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -9,6 +10,7 @@ from agent_platform.adapters.identity.fake import FakeIdentityProvider
 from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
 from agent_platform.application.catalog_service import CatalogService, InMemoryCatalogRepository
 from agent_platform.application.control_plane import ControlPlaneService
+from agent_platform.application.conversations import ConversationService
 from agent_platform.domain.catalog import SkillType
 from agent_platform.domain.common import DomainError
 from agent_platform.domain.observability import SpanType
@@ -74,6 +76,84 @@ def test_run_idempotency_replays_and_conflicts() -> None:
     with pytest.raises(DomainError) as error:
         service.create_run(identity, session.session_id, "changed", "idem-1")
     assert error.value.code == "IDEMPOTENCY_CONFLICT"
+
+
+def test_runtime_unknown_logs_only_safe_error_category(caplog) -> None:
+    service, identity, deployment = _published_service()
+    session = service.create_session(identity, deployment.deployment_id)
+
+    def fail_after_runtime_start(_request):
+        raise DomainError("SANDBOX_RUNTIME_EXECUTION_FAILED", "internal details must not be logged")
+
+    service.runtime.run = fail_after_runtime_start
+    with (
+        caplog.at_level(logging.WARNING, logger="agent_platform.application.control_plane"),
+        pytest.raises(DomainError),
+    ):
+        service.create_run(identity, session.session_id, "test unknown outcome", "unknown-1")
+
+    assert "Run Runtime 返回不确定 DomainError" in caplog.text
+    assert "error_code=SANDBOX_RUNTIME_EXECUTION_FAILED" in caplog.text
+    assert "internal details must not be logged" not in caplog.text
+
+
+def test_100_conversations_complete_120_runs_with_20_session_reuses() -> None:
+    service, identity, deployment = _published_service()
+    conversations = ConversationService()
+    employee_id = deployment.employee_id
+    sessions = []
+    conversation_ids = []
+    completed_runs = []
+
+    for index in range(100):
+        session = service.create_session(identity, deployment.deployment_id)
+        conversation = conversations.create_conversation(
+            identity, f"压力验收对话 {index + 1}", is_group=False,
+        )
+        conversations.bind_agent(
+            identity,
+            conversation.conversation_id,
+            employee_id,
+            "压力验收员工",
+            session.session_id,
+        )
+        sessions.append(session)
+        conversation_ids.append(conversation.conversation_id)
+
+    for index, session in enumerate(sessions):
+        first = service.create_run(
+            identity,
+            session.session_id,
+            f"验收对话 {index + 1} 第一轮",
+            f"volume-first-{index}",
+        )
+        assert first.status.value == "succeeded"
+        completed_runs.append(first)
+        conversations.note_run(
+            identity, conversation_ids[index], employee_id, first.run_id, first.status.value.upper(),
+        )
+        if index < 20:
+            second = service.create_run(
+                identity,
+                session.session_id,
+                f"验收对话 {index + 1} 复用 Session 第二轮",
+                f"volume-reuse-{index}",
+            )
+            assert second.status.value == "succeeded"
+            completed_runs.append(second)
+            conversations.note_run(
+                identity, conversation_ids[index], employee_id, second.run_id,
+                second.status.value.upper(),
+            )
+
+    listed = conversations.list_for_employee(identity, employee_id, limit=100)
+    assert len(conversation_ids) == 100
+    assert len(set(conversation_ids)) == 100
+    assert len({session.session_id for session in sessions}) == 100
+    assert len(completed_runs) == 120
+    assert all(run.status.value == "succeeded" for run in completed_runs)
+    assert len(listed.items) == 100
+    assert sum(item.last_run_status == "SUCCEEDED" for item in listed.items) == 100
 
 
 def test_prepared_conversation_turn_is_queued_and_idempotent_without_running_runtime() -> None:

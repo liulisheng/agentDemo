@@ -5,12 +5,14 @@ from pathlib import Path
 from agent_platform.adapters.identity.fake import FakeIdentityProvider
 from agent_platform.adapters.runtime.fake import FakeRuntimeAdapter
 from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
+from agent_platform.application.artifacts import ArtifactService
 from agent_platform.application.catalog_service import CatalogService, InMemoryCatalogRepository
 from agent_platform.application.control_plane import ControlPlaneService
 from agent_platform.application.conversation_workspaces import ConversationWorkspaceService
 from agent_platform.application.conversations import ConversationService
 from agent_platform.application.sandbox_leases import SandboxLeaseService
 from agent_platform.application.sandbox_providers import SandboxProviderRegistry
+from agent_platform.application.workspace_artifacts import WorkspaceArtifactCollector
 from agent_platform.domain.execution import RuntimeStatus
 from agent_platform.domain.execution_isolation import (
     ExecutionIsolationPolicy,
@@ -21,6 +23,7 @@ from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.observability import RunRecord, RunSnapshot
 from agent_platform.domain.sandbox import sha256_scope_key
 from agent_platform.domain.workspaces import ConversationWorkspaceStatus
+from agent_platform.infrastructure.artifact_repository import InMemoryArtifactRepository
 from agent_platform.infrastructure.execution_slot_repository import (
     InMemorySandboxExecutionSlotRepository,
 )
@@ -35,6 +38,7 @@ from agent_platform.ports.sandbox_provider import (
     SandboxProviderCapabilities,
     SandboxProviderState,
 )
+from agent_platform.ports.storage import LocalObjectStore
 from agent_platform.ports.workspaces import WorkspaceProfile
 
 
@@ -223,6 +227,34 @@ def test_sibling_per_user_runs_share_workspace_lease_and_last_slot_releases_it(t
     assert {item.relative_path for item in workspace_service.list_files(
         owner, workspace_pairs[0][0].conversation_id,
     )} == {"sibling-0.txt", "sibling-1.txt"}
+
+    shared_workspace = workspace_pairs[0][1]
+    shared_root = workspace_storage.root_for(shared_workspace)
+    (shared_root / "collector-output.md").write_text("shared slot output", encoding="utf-8")
+    collector = WorkspaceArtifactCollector(
+        workspace_service,
+        ArtifactService(InMemoryArtifactRepository(), LocalObjectStore(tmp_path / "objects")),
+        workspace_storage,
+        lambda _identity, _profile_id, *, version: workspace_profile if version == 1 else None,
+    )
+    sibling_collection = collector.collect(
+        owner,
+        workspace_id=shared_workspace.workspace_id,
+        conversation_id=shared_workspace.conversation_id,
+        workspace_profile_id=workspace_profile.profile_id,
+        workspace_profile_version=1,
+        run_id=runs[1].run_id,
+        worker_id=prepared_runs[1][0].user_id,
+        fencing_token=workspace_token,
+        source_engine="fake",
+        publish_artifacts=False,
+    )
+    assert not sibling_collection.failures
+    assert sibling_collection.artifacts == ()
+    assert [item.relative_path for item in workspace_service.list_files(
+        owner, shared_workspace.conversation_id,
+    )] == ["collector-output.md", "sibling-0.txt", "sibling-1.txt"]
+
     for worker, run, prepared in prepared_runs:
         control_plane.release_prepared_sandbox(worker, run, worker_id=worker.user_id, prepared=prepared)
     assert all(

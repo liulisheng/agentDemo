@@ -418,14 +418,33 @@ class ConversationWorkspaceService:
         """Worker Collector 在有效 fencing lease 内读取清单，不授予用户额外 read Tool。"""
 
         workspace = self._repository.get_workspace(identity, workspace_id)
-        if (
-            workspace.status.value != "LEASED"
-            or workspace.lease_run_id != run_id
-            or workspace.lease_worker_id != worker_id
-            or workspace.lease_fencing_token != fencing_token
-            or workspace.lease_expires_at is None
-            or workspace.lease_expires_at <= self._clock()
-        ):
+        now = self._clock()
+        active_lease = (
+            workspace.status.value == "LEASED"
+            and workspace.lease_run_id is not None
+            and workspace.lease_worker_id is not None
+            and workspace.lease_fencing_token == fencing_token
+            and workspace.lease_expires_at is not None
+            and workspace.lease_expires_at > now
+        )
+        same_run = (
+            workspace.lease_run_id == run_id
+            and workspace.lease_worker_id == worker_id
+        )
+        shared_sibling = bool(
+            active_lease
+            and not same_run
+            and self._slot_repository is not None
+            and self._slot_repository.shared_workspace_lease_allows(
+                identity,
+                workspace_id=workspace_id,
+                owner_run_id=workspace.lease_run_id or "",
+                owner_worker_id=workspace.lease_worker_id or "",
+                sibling_run_id=run_id,
+                sibling_worker_id=worker_id,
+            )
+        )
+        if not active_lease or (not same_run and not shared_sibling):
             raise DomainError("WORKSPACE_STALE_FENCE", "Workspace Collector 租约或 fencing token 已失效")
         return self._repository.list_files(identity, workspace_id, include_deleted=include_deleted)
 

@@ -485,7 +485,7 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
     if use_remote:
         # 对齐真实 PER_USER slot：一个 Run 会显式授权用户下的多个 Conversation Workspace。
         extra_mounts = list(spec.authorized_workspaces)
-        for index in range(87):
+        for index in range(114):
             workspace_id = generate_database_id()
             workspace_root = tmp_path / f"shared-conversation-{index}"
             workspace_root.mkdir()
@@ -593,7 +593,10 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
             )
         egress_thread.start()
         synced_files = provider.sync_workspace_in(handle, spec)
-        assert synced_files == 1 if not use_remote else synced_files >= 1
+        if use_remote:
+            assert synced_files >= 1
+        else:
+            assert synced_files == 1
         host_handle = controller.handle(handle.opaque_ref)[0] if controller is not None else handle
         unauthorized_check = subprocess.run(
             ["docker", "exec", host_handle.opaque_ref, "test", "-e", "/workspace/" + "c" * 26 + "/private.md"],
@@ -673,6 +676,49 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
             timeout=20,
         )
         assert leftover.stdout.strip() == ""
+        if use_remote:
+            # 先释放首个槽位，再用同一 PER_USER 宿主并行跑两个独立 Conversation。
+            from concurrent.futures import ThreadPoolExecutor
+
+            provider.stop_execution_slot(slot)
+            provider.destroy_execution_slot(slot)
+            slot = None
+            (shared_workspace / "shared-result.md").unlink(missing_ok=True)
+            _SandboxEgressMockHandler.requests.clear()
+            concurrent_slots = []
+            concurrent_requests = []
+            try:
+                for index in range(2):
+                    run_id = generate_database_id()
+                    run_spec = replace(spec, run_id=run_id)
+                    run_slot = provider.start_execution_slot(
+                        handle, run_spec, fencing_token=index + 2,
+                    )
+                    concurrent_slots.append(run_slot)
+                    concurrent_requests.append(
+                        replace(
+                            request,
+                            run_id=run_id,
+                            session_ref=None,
+                            harness_home_ref="harness-session:" + run_id.encode().hex().ljust(64, "0"),
+                            workspace_ref=("a" if index == 0 else "b") * 26,
+                            prompt=f"独立 Conversation {index}：完成并返回结果。",
+                            sandbox_execution_slot_ref=run_slot.opaque_ref,
+                            sandbox_execution_slot_fencing_token=run_slot.fencing_token,
+                        )
+                    )
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    concurrent_results = list(pool.map(runtime_adapter.run, concurrent_requests))
+                assert [item.status.value for item in concurrent_results] == [
+                    "succeeded", "succeeded",
+                ]
+                assert all(item.text == "sandbox-platform-runtime-ok" for item in concurrent_results)
+                assert len(_SandboxEgressMockHandler.requests) >= 2
+                assert len(concurrent_results) == 2
+            finally:
+                for run_slot in concurrent_slots:
+                    provider.stop_execution_slot(run_slot)
+                    provider.destroy_execution_slot(run_slot)
     finally:
         if slot is not None:
             provider.stop_execution_slot(slot)

@@ -105,6 +105,79 @@ def test_shared_per_user_slot_extends_original_workspace_fence_without_transferr
         )
 
 
+def test_workspace_collector_can_read_shared_file_with_active_sibling_slot() -> None:
+    identity, _, service, _repository, _conversation, workspace, _ = _service()
+    owner = service.acquire_worker_lease(
+        identity,
+        workspace.workspace_id,
+        conversation_id=workspace.conversation_id,
+        run_id="run-owner",
+        worker_id="worker-owner",
+        ttl_seconds=60,
+    )
+    service.record_file(
+        identity,
+        workspace.workspace_id,
+        relative_path="result.txt",
+        content=b"shared result",
+        run_id="run-owner",
+        worker_id="worker-owner",
+        fencing_token=owner.lease_fencing_token,
+        expected_revision=owner.manifest_revision,
+    )
+
+    class ActiveSiblingSlots:
+        def shared_workspace_lease_allows(self, _identity, **scope):
+            return scope == {
+                "workspace_id": workspace.workspace_id,
+                "owner_run_id": "run-owner",
+                "owner_worker_id": "worker-owner",
+                "sibling_run_id": "run-sibling",
+                "sibling_worker_id": "worker-sibling",
+            }
+
+    service.configure_execution_slot_repository(ActiveSiblingSlots())
+
+    entries = service.list_files_for_run(
+        identity,
+        workspace.workspace_id,
+        run_id="run-sibling",
+        worker_id="worker-sibling",
+        fencing_token=owner.lease_fencing_token,
+    )
+
+    assert [item.relative_path for item in entries] == ["result.txt"]
+
+
+def test_workspace_collector_rejects_shared_lease_without_active_authorized_sibling() -> None:
+    identity, _, service, _repository, _conversation, workspace, _ = _service()
+    owner = service.acquire_worker_lease(
+        identity,
+        workspace.workspace_id,
+        conversation_id=workspace.conversation_id,
+        run_id="run-owner",
+        worker_id="worker-owner",
+        ttl_seconds=60,
+    )
+
+    class UnrelatedSlots:
+        def shared_workspace_lease_allows(self, *_args, **_kwargs):
+            return False
+
+    service.configure_execution_slot_repository(UnrelatedSlots())
+
+    with pytest.raises(DomainError) as error:
+        service.list_files_for_run(
+            identity,
+            workspace.workspace_id,
+            run_id="run-unrelated",
+            worker_id="worker-unrelated",
+            fencing_token=owner.lease_fencing_token,
+        )
+
+    assert error.value.code == "WORKSPACE_STALE_FENCE"
+
+
 def test_worker_lease_retries_when_a_concurrent_release_advances_the_fence(monkeypatch) -> None:
     identity, _, service, repository, conversation, workspace, _ = _service()
     acquire = repository.acquire_lease
