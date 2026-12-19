@@ -190,7 +190,7 @@ test('shows one current progress summary while a run is active without user-faci
   expect(screen.getByRole('status')).toHaveTextContent('员工正在处理任务')
   expect(screen.queryByText('模型处理')).not.toBeVisible()
   expect(screen.queryByText('上下文准备')).not.toBeVisible()
-  expect(screen.getByText(/执行详情/)).toBeInTheDocument()
+  expect(screen.getByRole('complementary', { name: 'Run 快照与会话文件' })).toBeInTheDocument()
 })
 
 test('attaches current Run Artifact summary and actions to the employee result', () => {

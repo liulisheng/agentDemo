@@ -431,6 +431,85 @@ def test_expired_runtime_lease_becomes_unknown_without_replay(mysql_execution_da
     )
     assert repeated.run_id == pending.run_id
     assert repeated.status is RuntimeStatus.UNKNOWN
+
+
+def test_expired_prestart_run_is_requeued_once_then_fails_without_quarantine(
+    mysql_execution_database,
+) -> None:
+    """未写入 started_at 的失租 Run 只能安全重排一次，不能污染 Session。"""
+    from agent_platform.adapters.identity.fake import FakeIdentityProvider
+    from agent_platform.application.catalog_service import CatalogService
+    from agent_platform.application.control_plane import ControlPlaneService
+    from agent_platform.domain.catalog import SkillType
+    from agent_platform.domain.execution import RuntimeStatus
+    from agent_platform.infrastructure.mysql_catalog import MySqlCatalogRepository
+    from agent_platform.infrastructure.mysql_execution import MySqlExecutionRepository
+
+    database, config = mysql_execution_database
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    catalog = CatalogService(MySqlCatalogRepository(lambda: mysql.connect(**config, database=database)))
+    skill = catalog.create_skill(identity, "技能", SkillType.INSTRUCTION, "回答", [])
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "助手", "支持", "启动前恢复验证")
+    version = catalog.create_employee_version(identity, employee.employee_id, "系统指令", [skill.skill_id], [])
+    catalog.publish_employee_version(identity, employee.employee_id, version.version)
+    deployment = catalog.deploy(identity, employee.employee_id, version.version)
+    deployment = configure_in_memory_deployment(catalog, identity, deployment)
+
+    repository = MySqlExecutionRepository(lambda: mysql.connect(**config, database=database))
+    runtime = _CountingRuntime()
+    service = ControlPlaneService(catalog, runtime, persistence=repository)
+    session = service.create_session(identity, deployment.deployment_id)
+    template = service._prepare_run(identity, session, "任务", "prestart-expiry")[0]
+    pending, created = repository.submit_run(identity, template, "prestart-expiry")
+    assert created
+
+    first_claim = repository.claim_next_queued_run(identity.platform_id, "worker-first")
+    assert first_claim is not None and first_claim.run_id == pending.run_id
+    assert repository.get_run(identity, pending.run_id).started_at is None
+
+    def expire_claim() -> None:
+        connection = mysql.connect(**config, database=database)
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                "UPDATE runs SET lease_expires_at=DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 1 SECOND) "
+                "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s",
+                (identity.platform_id, identity.tenant_id, pending.run_id),
+            )
+            connection.commit()
+        finally:
+            cursor.close()
+            connection.close()
+
+    expire_claim()
+    assert repository.claim_next_queued_run(identity.platform_id, "worker-recovery") is None
+    recovered = repository.get_run(identity, pending.run_id)
+    assert recovered.status is RuntimeStatus.QUEUED
+    assert recovered.error_category == "RUN_PRESTART_LEASE_RECOVERED"
+    assert not repository.heartbeat(identity, pending.run_id, first_claim.fencing_token)
+
+    second_claim = repository.claim_next_queued_run(identity.platform_id, "worker-second")
+    assert second_claim is not None and second_claim.run_id == pending.run_id
+    assert second_claim.fencing_token > first_claim.fencing_token
+    expire_claim()
+    assert repository.claim_next_queued_run(identity.platform_id, "worker-no-third-retry") is None
+
+    failed = repository.get_run(identity, pending.run_id)
+    assert failed.status is RuntimeStatus.FAILED
+    assert failed.error_category == "RUN_PRESTART_LEASE_TIMEOUT"
+    connection = mysql.connect(**config, database=database)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT state FROM session_runtime_leases WHERE platform_id=%s AND tenant_id=%s "
+            "AND session_id=%s AND run_id=%s",
+            (identity.platform_id, identity.tenant_id, session.session_id, pending.run_id),
+        )
+        assert cursor.fetchone() is None
+    finally:
+        cursor.close()
+        connection.close()
     assert runtime.calls == 0
 
 

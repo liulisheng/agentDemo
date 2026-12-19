@@ -42,7 +42,7 @@ test('digital employee conversation is a standalone sibling entry', () => {
 
   expect(screen.getByRole('navigation', { name: '对话列表' })).toBeInTheDocument()
   expect(screen.getByRole('main', { name: '对话与运行时间线' })).toBeInTheDocument()
-  expect(screen.getByRole('complementary', { name: '本次 Run 快照' })).toBeInTheDocument()
+  expect(screen.getByRole('complementary', { name: 'Run 快照与会话文件' })).toBeInTheDocument()
 })
 
 test('runtime workbench is a lightweight launcher for both conversation modes', () => {
