@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import time
@@ -90,6 +91,23 @@ def execute_runtime_command(
                 process.stdin.close()
                 return frame_payload
             if frame_type == b"X":
+                prefix = b"SANDBOX_RUNTIME_EXECUTION_FAILED:"
+                if frame_payload.startswith(prefix):
+                    parts = frame_payload[len(prefix):].decode("ascii", errors="ignore").split(":")
+                    stage = parts[0]
+                    if stage and all(character.isupper() or character == "_" for character in stage):
+                        error_type = parts[1] if len(parts) > 1 else ""
+                        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+                            exit_code = parts[2] if len(parts) > 2 else ""
+                            if re.fullmatch(r"-?[0-9]+|none", exit_code):
+                                raise RuntimeError(
+                                    "SANDBOX_RUNTIME_EXECUTION_FAILED:" + stage + ":"
+                                    + error_type + ":" + exit_code
+                                )
+                            raise RuntimeError(
+                                "SANDBOX_RUNTIME_EXECUTION_FAILED:" + stage + ":" + error_type
+                            )
+                        raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_FAILED:" + stage)
                 raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_FAILED")
             raise SandboxRuntimeProtocolError("unexpected Provider Runtime frame")
     except (OSError, EOFError, TimeoutError, SandboxRuntimeProtocolError) as error:

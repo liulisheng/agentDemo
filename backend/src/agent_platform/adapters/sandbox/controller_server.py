@@ -16,13 +16,16 @@ from pydantic import BaseModel, ConfigDict
 from starlette.responses import Response
 
 from agent_platform.adapters.sandbox.controller_protocol import (
+    ControllerExecutionSlotClaims,
     ControllerHandleClaims,
     ControllerWorkspaceScope,
     SandboxControllerProtocolError,
     decode_controller_frame,
     decode_controller_handle,
+    decode_controller_slot,
     decode_workspace_bundle,
     encode_controller_handle,
+    encode_controller_slot,
     validate_workspace_archive,
 )
 from agent_platform.adapters.sandbox.docker import DockerSandboxProvider
@@ -31,6 +34,7 @@ from agent_platform.adapters.sandbox.runtime_protocol import (
 )
 from agent_platform.domain.execution_isolation import ExecutionIsolationPolicy
 from agent_platform.ports.sandbox_provider import (
+    SandboxExecutionSlot,
     SandboxHandle,
     SandboxLaunchSpec,
     SandboxProviderState,
@@ -38,6 +42,7 @@ from agent_platform.ports.sandbox_provider import (
 from agent_platform.ports.workspaces import SandboxProfile
 
 _WORKSPACE_ID = re.compile(r"^[a-z2-7]{26}$")
+_RUNTIME_HOME_ID = re.compile(r"^[a-f0-9]{64}$")
 _MAX_RUNTIME_FRAME = 32 * 1024 * 1024
 _MAX_RESULT_FRAME = 4 * 1024 * 1024
 _MAX_WORKSPACE_ARCHIVE = 64 * 1024 * 1024
@@ -56,10 +61,28 @@ class _CreateSandboxRequest(_StrictModel):
     profile: dict[str, Any]
     image_ref: str
     workspace_ids: list[str]
+    runtime_home_volume_id: str | None = None
+    host_pids_limit: int | None = None
 
 
 class _WorkspaceOutRequest(_StrictModel):
     workspace_id: str
+
+
+class _CreateExecutionSlotRequest(_StrictModel):
+    run_id: str
+    fencing_token: int
+    policy: dict[str, Any]
+    profile: dict[str, Any]
+    slot_cpu_limit_millis: int
+    slot_memory_limit_mb: int
+    slot_pids_limit: int
+    workspace_ids: list[str]
+    runtime_home_id: str | None = None
+
+
+class _StopExecutionSlotRequest(_StrictModel):
+    timeout_seconds: int = 10
 
 
 class _DockerController:
@@ -75,9 +98,29 @@ class _DockerController:
             runtime_execution_attested=(
                 os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_RUNTIME_EXECUTION_ATTESTED") == "1"
             ),
+            concurrent_execution_attested=(
+                os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_SLOTS_ATTESTED") == "1"
+                and os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_WORKSPACE_ATTESTED") == "1"
+                and os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_ATTESTED") == "1"
+                and os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_RUNTIME_EXECUTION_ATTESTED") == "1"
+                and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_MAX_SLOTS", "1")) > 1
+                and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_CPU_MILLIS", "0")) > 0
+                and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_MEMORY_MB", "0")) > 0
+                and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_PIDS", "0")) > 0
+            ),
+            concurrent_workspace_access_attested=(
+                os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_WORKSPACE_ATTESTED") == "1"
+            ),
+            concurrent_max_slots=int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_MAX_SLOTS", "1")),
+            concurrent_total_cpu_millis=int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_CPU_MILLIS", "0")),
+            concurrent_total_memory_mb=int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_MEMORY_MB", "0")),
+            concurrent_total_pids=int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_PIDS", "0")),
+            concurrent_pids_per_slot=int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_PIDS_PER_SLOT", "128")),
         )
         # Workspace allowlist 跟随 Controller 内存 handle 生命周期；重启后旧 handle 不再能读写文件。
         self._workspace_ids: dict[str, frozenset[str]] = {}
+        self._slot_workspace_ids: dict[str, frozenset[str]] = {}
+        self._slot_home_ids: dict[str, str] = {}
         self._workspace_lock = threading.Lock()
 
     def authenticate(self, authorization: str | None) -> None:
@@ -127,6 +170,8 @@ class _DockerController:
             or len(value.workspace_ids) > 256
             or any(not _WORKSPACE_ID.fullmatch(item) for item in value.workspace_ids)
             or len(set(value.workspace_ids)) != len(value.workspace_ids)
+            or (value.runtime_home_volume_id is not None and not _RUNTIME_HOME_ID.fullmatch(value.runtime_home_volume_id))
+            or (value.host_pids_limit is not None and value.host_pids_limit < 1)
         ):
             raise HTTPException(status_code=422, detail={"code": "SANDBOX_CONTROLLER_SCOPE_INVALID"})
         try:
@@ -153,6 +198,8 @@ class _DockerController:
                 profile=profile,
                 image_ref=self._image_ref,
                 workspace_id=value.workspace_ids[0] if value.workspace_ids else None,
+                runtime_home_volume_id=value.runtime_home_volume_id,
+                host_pids_limit=value.host_pids_limit,
             )
             inner = self._provider.create(spec)
             claims = ControllerHandleClaims(
@@ -183,15 +230,124 @@ class _DockerController:
             claims,
         )
 
+    def execution_slot(self, reference: str) -> SandboxExecutionSlot:
+        """仅从 Controller 签名引用还原 slot，拒绝 Worker 自选 Docker ID。"""
+        try:
+            claims = decode_controller_slot(reference, self._signing_key)
+        except SandboxControllerProtocolError as error:
+            raise HTTPException(status_code=404, detail={"code": "SANDBOX_SLOT_NOT_FOUND"}) from error
+        return SandboxExecutionSlot(
+            claims.instance_id, claims.run_id, claims.container_id, claims.fencing_token,
+        )
+
+    def create_execution_slot(
+        self, host_reference: str, value: _CreateExecutionSlotRequest
+    ) -> dict[str, str]:
+        host, host_claims = self.handle(host_reference)
+        if not self._provider.availability("runc").capabilities.concurrent_isolated_execution:
+            raise HTTPException(status_code=503, detail={"code": "SANDBOX_CONCURRENCY_UNAVAILABLE"})
+        if (
+            not _WORKSPACE_ID.fullmatch(value.run_id)
+            or value.fencing_token < 1
+            or (value.runtime_home_id is not None and not _RUNTIME_HOME_ID.fullmatch(value.runtime_home_id))
+            or any(not _WORKSPACE_ID.fullmatch(item) for item in value.workspace_ids)
+            or len(set(value.workspace_ids)) != len(value.workspace_ids)
+            or any(not self.workspace_is_authorized(host_reference, item) for item in value.workspace_ids)
+        ):
+            raise HTTPException(status_code=422, detail={"code": "SANDBOX_SLOT_SCOPE_INVALID"})
+        try:
+            policy = ExecutionIsolationPolicy.from_mapping(value.policy)
+            if policy.provider_kind.value not in {"AUTO", "DOCKER"} or policy.runtime_class not in {"default", "runc"}:
+                raise ValueError("unsupported slot runtime policy")
+            profile_fields = {"profile_id", "network_policy", "cpu_limit", "memory_mb"}
+            if set(value.profile).difference(profile_fields):
+                raise ValueError("sandbox slot profile contains unsupported fields")
+            profile = SandboxProfile(
+                profile_id=str(value.profile["profile_id"]),
+                network_policy=str(value.profile.get("network_policy", "default-deny")),
+                cpu_limit=int(value.profile.get("cpu_limit", 1)),
+                memory_mb=int(value.profile.get("memory_mb", 512)),
+            )
+            spec = SandboxLaunchSpec(
+                platform_id=host_claims.platform_hash,
+                tenant_id=host_claims.tenant_hash,
+                sandbox_instance_id=host_claims.instance_id,
+                run_id=value.run_id,
+                policy=policy,
+                profile=profile,
+                image_ref=self._image_ref,
+                authorized_workspace_ids=tuple(value.workspace_ids),
+                runtime_home_id=value.runtime_home_id,
+                slot_cpu_limit_millis=value.slot_cpu_limit_millis,
+                slot_memory_limit_mb=value.slot_memory_limit_mb,
+                slot_pids_limit=value.slot_pids_limit,
+            )
+            slot = self._provider.start_execution_slot(
+                host, spec, fencing_token=value.fencing_token,
+            )
+            reference = encode_controller_slot(
+                ControllerExecutionSlotClaims(
+                    slot.opaque_ref,
+                    host_claims.instance_id,
+                    slot.run_id,
+                    host_claims.platform_hash,
+                    host_claims.tenant_hash,
+                    slot.fencing_token,
+                ),
+                self._signing_key,
+            )
+            with self._workspace_lock:
+                self._slot_workspace_ids[reference] = frozenset(value.workspace_ids)
+                self._slot_home_ids[reference] = value.runtime_home_id
+            return {"opaque_ref": reference, "sandbox_instance_id": slot.sandbox_instance_id}
+        except (ValueError, TypeError, KeyError, SandboxControllerProtocolError) as error:
+            raise HTTPException(status_code=422, detail={"code": "SANDBOX_SLOT_SPEC_INVALID"}) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=503, detail={"code": "SANDBOX_SLOT_PROVISIONING_FAILED"}) from error
+
+    def slot_workspace_is_authorized(self, reference: str, workspace_id: str) -> bool:
+        with self._workspace_lock:
+            return workspace_id in self._slot_workspace_ids.get(reference, frozenset())
+
+    def forget_slot_workspace_scope(self, reference: str) -> None:
+        with self._workspace_lock:
+            self._slot_workspace_ids.pop(reference, None)
+            self._slot_home_ids.pop(reference, None)
+
     def workspace_is_authorized(self, reference: str, workspace_id: str) -> bool:
-        """仅允许在创建该沙箱时由控制面声明的 Workspace 目录间传输文件。"""
+        """仅允许在控制面已授权并完成首次同步的 Workspace 目录间传输文件。"""
 
         with self._workspace_lock:
             return workspace_id in self._workspace_ids.get(reference, frozenset())
 
+    def extend_workspace_scope(self, reference: str, workspace_ids: tuple[str, ...]) -> None:
+        """加入经认证控制面同步的新 Conversation 工作区；范围只增不减到宿主销毁。"""
+        if not workspace_ids or any(_WORKSPACE_ID.fullmatch(value) is None for value in workspace_ids):
+            raise SandboxControllerProtocolError("workspace scope extension is invalid")
+        with self._workspace_lock:
+            current = self._workspace_ids.get(reference)
+            if current is None:
+                raise SandboxControllerProtocolError("sandbox workspace scope is unavailable")
+            self._workspace_ids[reference] = current.union(workspace_ids)
+
     def forget_workspace_scope(self, reference: str) -> None:
         with self._workspace_lock:
             self._workspace_ids.pop(reference, None)
+            try:
+                host_claims = decode_controller_handle(reference, self._signing_key)
+            except SandboxControllerProtocolError:
+                return
+            stale_slots = []
+            for slot_reference in self._slot_workspace_ids:
+                try:
+                    slot_claims = decode_controller_slot(slot_reference, self._signing_key)
+                except SandboxControllerProtocolError:
+                    continue
+                if slot_claims.instance_id == host_claims.instance_id:
+                    stale_slots.append(slot_reference)
+            for slot_reference in stale_slots:
+                self._slot_workspace_ids.pop(slot_reference, None)
+                self._slot_home_ids.pop(slot_reference, None)
 
 
 def _capabilities(value, *, runtime_execution: bool) -> dict[str, Any]:
@@ -204,6 +360,15 @@ def _capabilities(value, *, runtime_execution: bool) -> dict[str, Any]:
         "supports_reuse": value.supports_reuse,
         "runtime_execution": runtime_execution,
         "supported_network_policies": list(value.supported_network_policies),
+        "persistent_runtime_session_home": value.persistent_runtime_session_home,
+        "concurrent_isolated_execution": value.concurrent_isolated_execution,
+        "max_concurrent_slots": value.max_concurrent_slots,
+        "concurrent_workspace_access": value.concurrent_workspace_access,
+        "per_run_model_egress": value.per_run_model_egress,
+        "concurrent_total_cpu_millis": value.concurrent_total_cpu_millis,
+        "concurrent_total_memory_mb": value.concurrent_total_memory_mb,
+        "concurrent_total_pids": value.concurrent_total_pids,
+        "concurrent_pids_per_slot": value.concurrent_pids_per_slot,
     }
 
 
@@ -311,6 +476,49 @@ def create_controller_app(controller: _DockerController | None = None) -> FastAP
         active.authenticate(authorization)
         return active.create(request)
 
+    @app.post("/v1/sandboxes/{reference}/slots")
+    def create_execution_slot(
+        reference: str,
+        request: _CreateExecutionSlotRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, str]:
+        active.authenticate(authorization)
+        return active.create_execution_slot(reference, request)
+
+    @app.get("/v1/execution-slots/{reference}")
+    def inspect_execution_slot(reference: str, authorization: str | None = Header(default=None)) -> dict[str, str]:
+        active.authenticate(authorization)
+        slot = active.execution_slot(reference)
+        state = active._provider.inspect_execution_slot(slot)
+        return {"status": state.value.upper()}
+
+    @app.post("/v1/execution-slots/{reference}/stop")
+    def stop_execution_slot(
+        reference: str,
+        request: _StopExecutionSlotRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, str]:
+        active.authenticate(authorization)
+        slot = active.execution_slot(reference)
+        try:
+            active._provider.stop_execution_slot(
+                slot, timeout_seconds=max(1, min(request.timeout_seconds, 60)),
+            )
+        except RuntimeError as error:
+            raise HTTPException(status_code=503, detail={"code": "SANDBOX_SLOT_STOP_FAILED"}) from error
+        return {"status": "STOPPED"}
+
+    @app.delete("/v1/execution-slots/{reference}")
+    def destroy_execution_slot(reference: str, authorization: str | None = Header(default=None)) -> dict[str, str]:
+        active.authenticate(authorization)
+        slot = active.execution_slot(reference)
+        try:
+            active._provider.destroy_execution_slot(slot)
+        except RuntimeError as error:
+            raise HTTPException(status_code=503, detail={"code": "SANDBOX_SLOT_DESTROY_FAILED"}) from error
+        active.forget_slot_workspace_scope(reference)
+        return {"status": "DESTROYED"}
+
     @app.post("/v1/sandboxes/{reference}/start")
     def start_sandbox(reference: str, authorization: str | None = Header(default=None)) -> dict[str, str]:
         active.authenticate(authorization)
@@ -373,9 +581,8 @@ def create_controller_app(controller: _DockerController | None = None) -> FastAP
         bundle = bytes(body)
         try:
             scopes, archive = decode_workspace_bundle(bundle)
-            allowed_ids = active._workspace_ids.get(reference, frozenset())
-            if not scopes or any(scope.workspace_id not in allowed_ids for scope in scopes):
-                raise SandboxControllerProtocolError("workspace scope was not authorized at sandbox creation")
+            if not scopes:
+                raise SandboxControllerProtocolError("workspace scope is empty")
             file_count = validate_workspace_archive(archive, scopes)
             await asyncio.to_thread(
                 active._provider._archive_call,
@@ -383,6 +590,7 @@ def create_controller_app(controller: _DockerController | None = None) -> FastAP
                 input_bytes=archive,
                 timeout=60,
             )
+            active.extend_workspace_scope(reference, tuple(scope.workspace_id for scope in scopes))
         except (SandboxControllerProtocolError, RuntimeError, ValueError) as error:
             raise HTTPException(status_code=422, detail={"code": "WORKSPACE_TRANSFER_REJECTED"}) from error
         return {"file_count": file_count}
@@ -478,6 +686,105 @@ def create_controller_app(controller: _DockerController | None = None) -> FastAP
                 pass
         finally:
             if process is not None and process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+            if process is not None and process.stdin is not None:
+                process.stdin.close()
+
+    @app.websocket("/v1/execution-slots/{reference}/runtime")
+    async def execution_slot_runtime(websocket: WebSocket, reference: str) -> None:
+        try:
+            active.authenticate(_bearer(websocket))
+            slot = active.execution_slot(reference)
+            if active._provider.inspect_execution_slot(slot) is not SandboxProviderState.RUNNING:
+                await websocket.close(code=4409, reason="SANDBOX_SLOT_STATE_UNKNOWN")
+                return
+        except HTTPException as error:
+            await websocket.close(code=4401 if error.status_code == 401 else 4503, reason="SANDBOX_CONTROLLER_UNAVAILABLE")
+            return
+        except RuntimeError:
+            await websocket.close(code=4409, reason="SANDBOX_SLOT_STATE_UNKNOWN")
+            return
+
+        await websocket.accept()
+        process: asyncio.subprocess.Process | None = None
+        try:
+            initial_frame = await asyncio.wait_for(websocket.receive_bytes(), timeout=5)
+            frame_type, payload = decode_controller_frame(initial_frame)
+            if frame_type != b"I":
+                raise SandboxControllerProtocolError("slot Runtime requires an init frame")
+            envelope = decode_runtime_envelope(payload)
+            authorized_ids = {item.workspace_id for item in envelope.request.authorized_workspaces}
+            if not authorized_ids.issubset(active._slot_workspace_ids.get(reference, frozenset())):
+                raise SandboxControllerProtocolError("slot Runtime requested an unauthorized workspace")
+            runtime_home_id = active._slot_home_ids.get(reference)
+            if runtime_home_id is None:
+                raise SandboxControllerProtocolError("slot Session Home is unavailable")
+            pid_file = DockerSandboxProvider._slot_path(slot.run_id, slot.fencing_token, "pid")
+            active_file = DockerSandboxProvider._slot_path(slot.run_id, slot.fencing_token, "active")
+            runtime_home_path = f"/runtime-home/sessions/{runtime_home_id}"
+            run_tmp_path = f"/tmp/agent-platform-runs/{slot.run_id}-{slot.fencing_token}"
+            slot_runtime_path = f"/run/native-cache/agent-platform-runs/{slot.run_id}-{slot.fencing_token}"
+            process = await asyncio.create_subprocess_exec(
+                active._provider._docker,
+                "exec",
+                "-i",
+                "-e", "AGENT_PLATFORM_RUNTIME_HOME=" + runtime_home_path,
+                "-e", "AGENT_PLATFORM_SLOT_PID_FILE=" + pid_file,
+                "-e", "AGENT_PLATFORM_SLOT_ACTIVE_FILE=" + active_file,
+                "-e", "TMPDIR=" + run_tmp_path,
+                "-e", "NARB_NATIVE_CACHE_DIR=" + slot_runtime_path,
+                slot.opaque_ref,
+                "python",
+                "-m",
+                "agent_platform.adapters.sandbox.runtime_entrypoint",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            if process.stdin is None or process.stdout is None:
+                raise SandboxControllerProtocolError("slot Runtime exec pipes are unavailable")
+            process.stdin.write(initial_frame)
+            await process.stdin.drain()
+            deadline = asyncio.get_running_loop().time() + envelope.timeout_seconds
+            while True:
+                frame_type, frame_payload, raw_frame = await _read_runtime_frame_or_disconnect(
+                    websocket, process.stdout, deadline=deadline,
+                )
+                if frame_type == b"Z" and len(frame_payload) > _MAX_RESULT_FRAME:
+                    raise SandboxControllerProtocolError("slot Runtime result exceeds limit")
+                await websocket.send_bytes(raw_frame)
+                if frame_type == b"E":
+                    response_frame = await asyncio.wait_for(
+                        websocket.receive_bytes(),
+                        timeout=max(0.1, deadline - asyncio.get_running_loop().time()),
+                    )
+                    response_type, _response_payload = decode_controller_frame(response_frame)
+                    if response_type != b"R":
+                        raise SandboxControllerProtocolError("slot model egress response frame is invalid")
+                    process.stdin.write(response_frame)
+                    await process.stdin.drain()
+                    continue
+                if frame_type in {b"Z", b"X"}:
+                    break
+                raise SandboxControllerProtocolError("slot Runtime output frame is invalid")
+            await websocket.close(code=1000)
+        except (TimeoutError, WebSocketDisconnect, asyncio.IncompleteReadError, OSError, SandboxControllerProtocolError, ValueError):
+            try:
+                await websocket.close(code=1011, reason="SANDBOX_SLOT_RUNTIME_EXECUTION_FAILED")
+            except RuntimeError:
+                pass
+        finally:
+            if process is not None and process.returncode is None:
+                try:
+                    active._provider.stop_execution_slot(slot, timeout_seconds=2)
+                except RuntimeError:
+                    pass
                 process.terminate()
                 try:
                     await asyncio.wait_for(process.wait(), timeout=2)

@@ -33,6 +33,7 @@ from agent_platform.adapters.sandbox.runtime_transport import ModelEgressHandler
 from agent_platform.domain.execution_isolation import SandboxProviderKind
 from agent_platform.domain.workspaces import normalize_workspace_path
 from agent_platform.ports.sandbox_provider import (
+    SandboxExecutionSlot,
     SandboxHandle,
     SandboxLaunchSpec,
     SandboxModelEgressResponse,
@@ -134,6 +135,13 @@ class RemoteDockerSandboxProvider:
                 "SANDBOX_START_FAILED",
                 "SANDBOX_STOP_FAILED",
                 "SANDBOX_DESTROY_FAILED",
+                "SANDBOX_CONCURRENCY_UNAVAILABLE",
+                "SANDBOX_SLOT_SCOPE_INVALID",
+                "SANDBOX_SLOT_SPEC_INVALID",
+                "SANDBOX_SLOT_PROVISIONING_FAILED",
+                "SANDBOX_SLOT_NOT_FOUND",
+                "SANDBOX_SLOT_STOP_FAILED",
+                "SANDBOX_SLOT_DESTROY_FAILED",
                 "WORKSPACE_SCOPE_INVALID",
                 "WORKSPACE_ARCHIVE_TOO_LARGE",
                 "WORKSPACE_TRANSFER_REJECTED",
@@ -195,6 +203,8 @@ class RemoteDockerSandboxProvider:
             },
             "image_ref": spec.image_ref,
             "workspace_ids": [item.workspace_id for item in mounts],
+            "runtime_home_volume_id": spec.runtime_home_volume_id,
+            "host_pids_limit": spec.host_pids_limit,
         }
         _status, body, _headers = self._request(
             "POST", "/v1/sandboxes", body=json.dumps(payload, separators=(",", ":")).encode()
@@ -232,6 +242,169 @@ class RemoteDockerSandboxProvider:
             "POST",
             f"/v1/sandboxes/{quote(handle.opaque_ref, safe='')}/stop?timeout_seconds={max(1, min(timeout_seconds, 60))}",
         )
+
+    def start_execution_slot(
+        self, handle: SandboxHandle, spec: SandboxLaunchSpec, *, fencing_token: int
+    ) -> SandboxExecutionSlot:
+        """向 Controller 登记同一宿主容器内的逐 Run 执行槽位。"""
+        self._validate_handle(handle)
+        capabilities = self.availability(spec.policy.runtime_class).capabilities
+        if not capabilities.concurrent_isolated_execution:
+            raise RuntimeError("SANDBOX_CONCURRENCY_UNAVAILABLE")
+        if (
+            spec.sandbox_instance_id != handle.sandbox_instance_id
+            or spec.slot_cpu_limit_millis is None
+            or spec.slot_memory_limit_mb is None
+            or spec.slot_pids_limit is None
+        ):
+            raise ValueError("sandbox slot launch spec is invalid")
+        mounts = resolve_sandbox_workspace_mounts(spec)
+        payload = {
+            "run_id": spec.run_id,
+            "fencing_token": fencing_token,
+            "policy": spec.policy.to_mapping(),
+            "profile": {
+                "profile_id": spec.profile.profile_id,
+                "network_policy": spec.profile.network_policy,
+                "cpu_limit": spec.profile.cpu_limit,
+                "memory_mb": spec.profile.memory_mb,
+            },
+            "slot_cpu_limit_millis": spec.slot_cpu_limit_millis,
+            "slot_memory_limit_mb": spec.slot_memory_limit_mb,
+            "slot_pids_limit": spec.slot_pids_limit,
+            "workspace_ids": [mount.workspace_id for mount in mounts],
+            "runtime_home_id": spec.runtime_home_id,
+        }
+        value = self._json_request(
+            "POST", f"/v1/sandboxes/{quote(handle.opaque_ref, safe='')}/slots", payload,
+        )
+        reference = value.get("opaque_ref")
+        if not isinstance(reference, str) or _REMOTE_REF.fullmatch(reference) is None:
+            raise RuntimeError("SANDBOX_CONTROLLER_INVALID_SLOT_HANDLE")
+        if value.get("sandbox_instance_id") != spec.sandbox_instance_id:
+            raise RuntimeError("SANDBOX_CONTROLLER_SCOPE_MISMATCH")
+        return SandboxExecutionSlot(
+            spec.sandbox_instance_id, spec.run_id, reference, fencing_token,
+        )
+
+    def execute_slot(
+        self,
+        slot: SandboxExecutionSlot,
+        payload: bytes,
+        *,
+        timeout_seconds: int,
+        on_model_egress: ModelEgressHandler | None = None,
+    ) -> bytes:
+        """通过 Controller 双向帧通道在宿主容器内执行指定 Run。"""
+        self._validate_execution_slot(slot)
+        if not isinstance(payload, bytes) or not 0 < len(payload) <= _MAX_RUNTIME_REQUEST_BYTES:
+            raise ValueError("sandbox Runtime request is empty or too large")
+        if not 1 <= timeout_seconds <= 3600:
+            raise ValueError("sandbox Runtime timeout is invalid")
+        try:
+            from websockets.sync.client import connect
+
+            with connect(
+                self._execution_slot_runtime_url(slot),
+                additional_headers={"Authorization": "Bearer " + self._controller_token},
+                open_timeout=min(10, timeout_seconds),
+                close_timeout=2,
+                max_size=_MAX_RUNTIME_REQUEST_BYTES,
+                ping_interval=None,
+            ) as socket:
+                with self._active_lock:
+                    self._active_sockets[slot.opaque_ref] = socket
+                socket.send(encode_controller_frame(b"I", payload))
+                deadline = time.monotonic() + timeout_seconds
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("sandbox Runtime deadline exceeded")
+                    raw = socket.recv(timeout=remaining)
+                    if not isinstance(raw, bytes):
+                        raise SandboxControllerProtocolError("Controller returned a non-binary Runtime frame")
+                    frame_type, frame_payload = decode_controller_frame(raw)
+                    if frame_type == b"E":
+                        request = decode_model_egress_request(frame_payload)
+                        if on_model_egress is None:
+                            response = SandboxModelEgressResponse(
+                                request.request_id, 502, {"content-type": "application/json"},
+                                b'{"error":{"type":"sandbox_model_proxy_error","message":"egress unavailable"}}',
+                            )
+                        else:
+                            try:
+                                response = on_model_egress(request)
+                            except Exception:  # noqa: BLE001 — 不向 Controller 回传出站凭据或正文
+                                response = SandboxModelEgressResponse(
+                                    request.request_id, 502, {"content-type": "application/json"},
+                                    b'{"error":{"type":"sandbox_model_proxy_error","message":"egress request failed"}}',
+                                )
+                        socket.send(encode_controller_frame(b"R", encode_model_egress_response(response)))
+                        continue
+                    if frame_type == b"Z":
+                        if len(frame_payload) > _MAX_RUNTIME_RESULT_BYTES:
+                            raise SandboxControllerProtocolError("Runtime result exceeds output limit")
+                        return frame_payload
+                    if frame_type == b"X":
+                        prefix = b"SANDBOX_RUNTIME_EXECUTION_FAILED:"
+                        if frame_payload.startswith(prefix):
+                            details = frame_payload[len(prefix):].decode("ascii", errors="ignore").split(":")
+                            stage = details[0]
+                            error_type = details[1] if len(details) > 1 else ""
+                            exit_code = details[2] if len(details) > 2 else ""
+                            if stage and all(character.isupper() or character == "_" for character in stage):
+                                suffix = ":" + stage
+                                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+                                    suffix += ":" + error_type
+                                if re.fullmatch(r"-?[0-9]+|none", exit_code):
+                                    suffix += ":" + exit_code
+                                raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_FAILED" + suffix)
+                        raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_FAILED")
+                    raise SandboxControllerProtocolError("Controller returned an unexpected frame")
+        except RuntimeError as error:
+            if (
+                str(error) in {"SANDBOX_RUNTIME_EXECUTION_FAILED", "SANDBOX_RUNTIME_EXECUTION_UNKNOWN"}
+                or str(error).startswith("SANDBOX_RUNTIME_EXECUTION_FAILED:")
+            ):
+                raise
+            raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_UNKNOWN") from None
+        except Exception:  # noqa: BLE001 — 不透出 WebSocket/Controller 错误正文
+            raise RuntimeError("SANDBOX_RUNTIME_EXECUTION_UNKNOWN") from None
+        finally:
+            with self._active_lock:
+                self._active_sockets.pop(slot.opaque_ref, None)
+
+    def inspect_execution_slot(self, slot: SandboxExecutionSlot) -> SandboxProviderState:
+        self._validate_execution_slot(slot)
+        try:
+            value = self._json_request("GET", f"/v1/execution-slots/{quote(slot.opaque_ref, safe='')}")
+            return SandboxProviderState(str(value.get("status", "unknown")).lower())
+        except (RuntimeError, ValueError):
+            return SandboxProviderState.UNKNOWN
+
+    def stop_execution_slot(
+        self, slot: SandboxExecutionSlot, *, timeout_seconds: int = 10
+    ) -> None:
+        self._validate_execution_slot(slot)
+        with self._active_lock:
+            active = self._active_sockets.get(slot.opaque_ref)
+        if active is not None:
+            try:
+                active.close()
+            except Exception as error:  # noqa: BLE001 — 继续通过 Controller 停止指定 Run 进程组
+                _logger.debug("Controller slot WebSocket close failed error_type=%s", type(error).__name__)
+        self._json_request(
+            "POST", f"/v1/execution-slots/{quote(slot.opaque_ref, safe='')}/stop",
+            {"timeout_seconds": max(1, min(timeout_seconds, 60))},
+        )
+
+    def destroy_execution_slot(self, slot: SandboxExecutionSlot) -> None:
+        self._validate_execution_slot(slot)
+        try:
+            self._request("DELETE", f"/v1/execution-slots/{quote(slot.opaque_ref, safe='')}")
+        except RuntimeError as error:
+            if str(error) != "SANDBOX_SLOT_NOT_FOUND":
+                raise
 
     def destroy(self, handle: SandboxHandle) -> None:
         self._validate_handle(handle)
@@ -449,6 +622,12 @@ class RemoteDockerSandboxProvider:
             return "wss://" + self._base_url.removeprefix("https://") + f"/v1/sandboxes/{quote(handle.opaque_ref, safe='')}/runtime"
         return "ws://" + self._base_url.removeprefix("http://") + f"/v1/sandboxes/{quote(handle.opaque_ref, safe='')}/runtime"
 
+    def _execution_slot_runtime_url(self, slot: SandboxExecutionSlot) -> str:
+        path = f"/v1/execution-slots/{quote(slot.opaque_ref, safe='')}/runtime"
+        if self._base_url.startswith("https://"):
+            return "wss://" + self._base_url.removeprefix("https://") + path
+        return "ws://" + self._base_url.removeprefix("http://") + path
+
     @staticmethod
     def _validate_handle(handle: SandboxHandle) -> None:
         if (
@@ -458,6 +637,16 @@ class RemoteDockerSandboxProvider:
             or not re.fullmatch(r"[a-z2-7]{26}", handle.sandbox_instance_id)
         ):
             raise ValueError("sandbox handle does not belong to the remote Docker Provider")
+
+    @staticmethod
+    def _validate_execution_slot(slot: SandboxExecutionSlot) -> None:
+        if (
+            not isinstance(slot, SandboxExecutionSlot)
+            or _REMOTE_REF.fullmatch(slot.opaque_ref) is None
+            or not re.fullmatch(r"[a-z2-7]{26}", slot.sandbox_instance_id)
+            or not re.fullmatch(r"[a-z2-7]{26}", slot.run_id)
+        ):
+            raise ValueError("execution slot does not belong to the remote Docker Provider")
 
 
 def _scope_payload(mount) -> dict[str, Any]:
@@ -477,9 +666,18 @@ def _capabilities_from_mapping(value: Any) -> SandboxProviderCapabilities:
         provider_kind="DOCKER",
         runtime_classes=tuple(str(item) for item in value["runtime_classes"]),
         persistent_workspace_mount=bool(value["persistent_workspace_mount"]),
+        persistent_runtime_session_home=bool(value.get("persistent_runtime_session_home", False)),
         network_policy=bool(value["network_policy"]),
         resource_limits=bool(value["resource_limits"]),
         supports_reuse=bool(value["supports_reuse"]),
         runtime_execution=bool(value["runtime_execution"]),
         supported_network_policies=tuple(str(item) for item in value["supported_network_policies"]),
+        concurrent_isolated_execution=bool(value.get("concurrent_isolated_execution", False)),
+        max_concurrent_slots=int(value.get("max_concurrent_slots", 1)),
+        concurrent_workspace_access=bool(value.get("concurrent_workspace_access", False)),
+        per_run_model_egress=bool(value.get("per_run_model_egress", False)),
+        concurrent_total_cpu_millis=int(value.get("concurrent_total_cpu_millis", 0)),
+        concurrent_total_memory_mb=int(value.get("concurrent_total_memory_mb", 0)),
+        concurrent_total_pids=int(value.get("concurrent_total_pids", 0)),
+        concurrent_pids_per_slot=int(value.get("concurrent_pids_per_slot", 128)),
     )

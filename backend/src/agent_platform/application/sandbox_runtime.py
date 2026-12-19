@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass, replace
 from threading import Event, RLock
 
@@ -22,7 +24,13 @@ from agent_platform.ports.runtime import (
     RuntimeRequest,
     RuntimeResult,
 )
-from agent_platform.ports.sandbox_provider import SandboxHandle, SandboxProviderState
+from agent_platform.ports.sandbox_provider import (
+    SandboxExecutionSlot,
+    SandboxHandle,
+    SandboxProviderState,
+)
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -31,6 +39,7 @@ class _ActiveSandboxExecution:
 
     provider: object
     handle: SandboxHandle
+    slot: SandboxExecutionSlot | None
     egress_lease: SandboxModelEgressLease
     cancel_requested: Event
 
@@ -87,6 +96,14 @@ class SandboxRuntimeExecutor:
         )
         if provider.inspect(handle) is not SandboxProviderState.RUNNING:
             raise DomainError("SANDBOX_STATE_UNKNOWN", "Sandbox 状态无法确认")
+        slot = None
+        if request.sandbox_execution_slot_ref is not None:
+            slot = SandboxExecutionSlot(
+                sandbox_instance_id=request.sandbox_instance_id,
+                run_id=request.run_id,
+                opaque_ref=request.sandbox_execution_slot_ref,
+                fencing_token=request.sandbox_execution_slot_fencing_token or 0,
+            )
 
         snapshot = request.model_route_snapshot
         if snapshot is None:
@@ -110,7 +127,7 @@ class SandboxRuntimeExecutor:
         timeout = max(1, min(timeout, 3600))
         egress_lease = SandboxModelEgressLease(snapshot, secret, timeout_seconds=timeout)
         execution_key = request.session_ref or request.run_id
-        active = _ActiveSandboxExecution(provider, handle, egress_lease, Event())
+        active = _ActiveSandboxExecution(provider, handle, slot, egress_lease, Event())
         with self._lock:
             if execution_key in self._active:
                 egress_lease.close()
@@ -122,7 +139,12 @@ class SandboxRuntimeExecutor:
                 endpoint="http://127.0.0.1:18180/v1",
                 secret_ref=None,
             )
-            sandbox_request = replace(request, model_route_snapshot=sandbox_route)
+            sandbox_request = replace(
+                request,
+                model_route_snapshot=sandbox_route,
+                sandbox_execution_slot_ref=None,
+                sandbox_execution_slot_fencing_token=None,
+            )
             payload = encode_runtime_envelope(
                 SandboxRuntimeEnvelope(
                     request=sandbox_request,
@@ -130,18 +152,45 @@ class SandboxRuntimeExecutor:
                     model_proxy_enabled=True,
                 )
             )
-            result_bytes = provider.execute_runtime(
-                handle,
-                payload,
-                timeout_seconds=timeout,
-                on_model_egress=egress_lease.forward,
-            )
+            if slot is None:
+                result_bytes = provider.execute_runtime(
+                    handle,
+                    payload,
+                    timeout_seconds=timeout,
+                    on_model_egress=egress_lease.forward,
+                )
+            else:
+                result_bytes = provider.execute_slot(
+                    slot,
+                    payload,
+                    timeout_seconds=timeout,
+                    on_model_egress=egress_lease.forward,
+                )
             return decode_runtime_result(result_bytes)
         except RuntimeError as error:
             if active.cancel_requested.is_set():
                 return self._cancelled_result(request)
             # Provider 只抛稳定类别；不把 subprocess stderr、prompt 或密钥传入 API/审计。
             code = str(error)
+            prefix = "SANDBOX_RUNTIME_EXECUTION_FAILED:"
+            if code.startswith(prefix):
+                stage_parts = code[len(prefix):].split(":", 1)
+                stage = stage_parts[0]
+                detail_parts = stage_parts[1].split(":", 1) if len(stage_parts) > 1 else []
+                error_type = detail_parts[0] if detail_parts else ""
+                exit_code = detail_parts[1] if len(detail_parts) > 1 else ""
+                if re.fullmatch(r"[A-Z_]{1,64}", stage):
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", error_type):
+                        if re.fullmatch(r"-?[0-9]+|none", exit_code):
+                            _logger.warning(
+                                "Sandbox Runtime 固定入口失败 stage=%s error_type=%s exit_code=%s",
+                                stage, error_type, exit_code,
+                            )
+                        else:
+                            _logger.warning("Sandbox Runtime 固定入口失败 stage=%s error_type=%s", stage, error_type)
+                    else:
+                        _logger.warning("Sandbox Runtime 固定入口失败 stage=%s", stage)
+                code = "SANDBOX_RUNTIME_EXECUTION_FAILED"
             if code not in {"SANDBOX_RUNTIME_EXECUTION_FAILED", "SANDBOX_RUNTIME_EXECUTION_UNKNOWN"}:
                 code = "SANDBOX_RUNTIME_EXECUTION_FAILED"
             raise DomainError(code, "Sandbox Runtime 执行失败或结果未知") from error
@@ -163,6 +212,9 @@ class SandboxRuntimeExecutor:
             active.cancel_requested.set()
             active.egress_lease.close()
         try:
+            if active.slot is not None:
+                active.provider.stop_execution_slot(active.slot)
+                return active.provider.inspect_execution_slot(active.slot) is SandboxProviderState.STOPPED
             active.provider.stop(active.handle)
             return active.provider.inspect(active.handle) is SandboxProviderState.STOPPED
         except Exception:  # noqa: BLE001 — 未确认停止时由 Run Worker 围栏为 UNKNOWN 并销毁

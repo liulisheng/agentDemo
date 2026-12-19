@@ -10,6 +10,7 @@ import re
 import stat
 import subprocess
 import tarfile
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +22,7 @@ from agent_platform.adapters.sandbox.runtime_transport import (
 from agent_platform.domain.execution_isolation import SandboxProviderKind
 from agent_platform.domain.workspaces import normalize_workspace_path
 from agent_platform.ports.sandbox_provider import (
+    SandboxExecutionSlot,
     SandboxHandle,
     SandboxLaunchSpec,
     SandboxProviderAvailability,
@@ -32,6 +34,8 @@ from agent_platform.ports.sandbox_provider import (
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{12,64}$")
 _PINNED_IMAGE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
 _WORKSPACE_ID = re.compile(r"^[a-z2-7]{26}$")
+_SANDBOX_INSTANCE_ID = re.compile(r"^[a-z2-7]{26}$")
+_RUNTIME_HOME_ID = re.compile(r"^[a-f0-9]{64}$")
 
 
 class DockerSandboxProvider:
@@ -53,12 +57,43 @@ class DockerSandboxProvider:
         docker_binary: str = "docker",
         attested: bool = False,
         runtime_execution_attested: bool = False,
+        concurrent_execution_attested: bool = False,
+        concurrent_workspace_access_attested: bool = False,
+        concurrent_max_slots: int = 1,
+        concurrent_total_cpu_millis: int = 0,
+        concurrent_total_memory_mb: int = 0,
+        concurrent_total_pids: int = 0,
+        concurrent_pids_per_slot: int = 128,
         runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     ) -> None:
+        if concurrent_execution_attested and not (
+            runtime_execution_attested
+            and concurrent_workspace_access_attested
+            and concurrent_max_slots > 1
+            and concurrent_total_cpu_millis > 0
+            and concurrent_total_memory_mb > 0
+            and concurrent_total_pids > 0
+            and concurrent_pids_per_slot > 0
+        ):
+            raise ValueError("Docker concurrent slot attestation requires runtime/workspace and aggregate budgets")
         self._docker = docker_binary
         self._attested = attested
         self._runtime_execution_attested = runtime_execution_attested
+        self._concurrent_capabilities = {
+            "concurrent_isolated_execution": concurrent_execution_attested,
+            "persistent_runtime_session_home": concurrent_execution_attested,
+            "concurrent_workspace_access": concurrent_workspace_access_attested,
+            "per_run_model_egress": concurrent_execution_attested,
+            "max_concurrent_slots": concurrent_max_slots if concurrent_execution_attested else 1,
+            "concurrent_total_cpu_millis": concurrent_total_cpu_millis,
+            "concurrent_total_memory_mb": concurrent_total_memory_mb,
+            "concurrent_total_pids": concurrent_total_pids,
+            "concurrent_pids_per_slot": concurrent_pids_per_slot,
+        }
         self._runner = runner or self._subprocess
+        self._slot_lock = threading.RLock()
+        self._active_slots: set[tuple[str, str, int]] = set()
+        self._slot_home_ids: dict[tuple[str, str, int], str] = {}
 
     @staticmethod
     def _subprocess(args: Sequence[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
@@ -114,7 +149,11 @@ class DockerSandboxProvider:
                 if self._runtime_execution_attested
                 else "Docker 生命周期已验收；Run Runtime 执行尚未验收"
             ),
-            replace(self._CAPABILITIES, runtime_execution=self._runtime_execution_attested),
+            replace(
+                self._CAPABILITIES,
+                runtime_execution=self._runtime_execution_attested,
+                **self._concurrent_capabilities,
+            ),
         )
 
     def create(self, spec: SandboxLaunchSpec) -> SandboxHandle:
@@ -125,6 +164,34 @@ class DockerSandboxProvider:
             raise ValueError("sandbox image must be pinned by sha256 digest")
         if spec.policy.network_policy != "default-deny":
             raise ValueError("Docker Provider only supports default-deny until an egress proxy is configured")
+        if not _SANDBOX_INSTANCE_ID.fullmatch(spec.sandbox_instance_id):
+            raise ValueError("sandbox instance identifier is invalid")
+        volume_name = self._workspace_volume_name(spec.sandbox_instance_id)
+        self._call(
+            "volume", "create", "--driver", "local",
+            "--opt", "type=tmpfs",
+            "--opt", "device=tmpfs",
+            "--opt", "o=size=512m,uid=65532,gid=65532,mode=0770",
+            "--label", "agent-platform.managed=true",
+            "--label", "agent-platform.platform=" + self._hash(spec.platform_id),
+            "--label", "agent-platform.tenant=" + self._hash(spec.tenant_id),
+            "--label", "agent-platform.instance=" + spec.sandbox_instance_id,
+            volume_name,
+        )
+        runtime_home_volume = None
+        if spec.runtime_home_volume_id is not None:
+            runtime_home_volume = self._runtime_home_volume_name(spec.runtime_home_volume_id)
+            self._call(
+                "volume", "create", "--label", "agent-platform.managed=true",
+                "--label", "agent-platform.runtime-home=true", runtime_home_volume,
+            )
+            self._call(
+                "run", "--rm", "--network", "none", "--read-only", "--user", "0:0",
+                "--cap-drop", "ALL", "--cap-add", "CHOWN",
+                "--security-opt", "no-new-privileges:true",
+                "--mount", f"type=volume,src={runtime_home_volume},dst=/runtime-home,volume-nocopy",
+                "--entrypoint", "chown", spec.image_ref, "65532:65532", "/runtime-home",
+            )
         args = [
             "create",
             "--name",
@@ -151,29 +218,37 @@ class DockerSandboxProvider:
             "--security-opt",
             "no-new-privileges:true",
             "--pids-limit",
-            "128",
+            str(spec.host_pids_limit or 128),
             "--memory",
-            f"{min(spec.policy.memory_limit_mb, spec.profile.memory_mb)}m",
+            f"{spec.profile.memory_mb if spec.host_pids_limit else min(spec.policy.memory_limit_mb, spec.profile.memory_mb)}m",
             "--cpus",
-            f"{min(spec.policy.cpu_limit_millis, spec.profile.cpu_limit * 1000) / 1000:.3f}",
+            f"{(spec.profile.cpu_limit * 1000 if spec.host_pids_limit else min(spec.policy.cpu_limit_millis, spec.profile.cpu_limit * 1000)) / 1000:.3f}",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,nodev,size=64m",
             "--tmpfs",
-            "/runtime-home:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=128m",
+            "/run/agent-platform-slots:rw,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=4m",
             "--tmpfs",
             "/run/native-cache:rw,exec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=32m",
             "--env",
             "DSH_BIN=/opt/dsh/node_modules/.bin/dsh",
             "--env",
             "NARB_NATIVE_CACHE_DIR=/run/native-cache",
-            "--tmpfs",
-            "/workspace:rw,nosuid,nodev,uid=65532,gid=65532,mode=0770,size=512m",
-            "--workdir",
-            "/workspace",
+            "--mount",
+            f"type=volume,src={volume_name},dst=/workspace,volume-nocopy",
         ]
+        if runtime_home_volume is not None:
+            args.extend(["--mount", f"type=volume,src={runtime_home_volume},dst=/runtime-home,volume-nocopy"])
+        else:
+            args.extend(["--tmpfs", "/runtime-home:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=128m"])
+        args.extend(["--workdir", "/workspace"])
         args.extend([spec.image_ref, "tail", "-f", "/dev/null"])
-        container_id = self._call(*args)
+        try:
+            container_id = self._call(*args)
+        except Exception:
+            self._call("volume", "rm", "--force", volume_name)
+            raise
         if not _CONTAINER_ID.fullmatch(container_id):
+            self._call("volume", "rm", "--force", volume_name)
             raise RuntimeError("DOCKER_PROVIDER_INVALID_HANDLE")
         return SandboxHandle(self.provider_kind, container_id, spec.sandbox_instance_id)
 
@@ -191,7 +266,8 @@ class DockerSandboxProvider:
                 workspace_id = mount.workspace_id
                 root_entry = tarfile.TarInfo(workspace_id)
                 root_entry.type = tarfile.DIRTYPE
-                root_entry.mode = 0o700
+                # 隔离槽位使用不同 UID；共享工作区只通过专用 GID 协作读写。
+                root_entry.mode = 0o770
                 archive.addfile(root_entry)
                 file_count = 0
                 total_bytes = 0
@@ -219,7 +295,7 @@ class DockerSandboxProvider:
                         data = candidate.read_bytes()
                         entry = tarfile.TarInfo(f"{workspace_id}/{relative}")
                         entry.size = len(data)
-                        entry.mode = 0o600
+                        entry.mode = 0o660
                         archive.addfile(entry, io.BytesIO(data))
                 total_files += file_count
         self._archive_call(
@@ -305,6 +381,159 @@ class DockerSandboxProvider:
             timeout_seconds=timeout_seconds,
             on_model_egress=on_model_egress,
         )
+
+    def start_execution_slot(
+        self, handle: SandboxHandle, spec: SandboxLaunchSpec, *, fencing_token: int
+    ) -> SandboxExecutionSlot:
+        """在同一宿主容器登记 Run 槽位，容器总预算约束所有并发进程。"""
+        self._validate_handle(handle)
+        capabilities = self.availability(spec.policy.runtime_class).capabilities
+        if not capabilities.concurrent_isolated_execution:
+            raise RuntimeError("SANDBOX_CONCURRENCY_UNAVAILABLE")
+        if self.inspect(handle) is not SandboxProviderState.RUNNING:
+            raise RuntimeError("DOCKER_PROVIDER_STATE_UNKNOWN")
+        if (
+            spec.sandbox_instance_id != handle.sandbox_instance_id
+            or not _WORKSPACE_ID.fullmatch(spec.run_id)
+            or fencing_token < 1
+            or spec.slot_cpu_limit_millis is None
+            or spec.slot_memory_limit_mb is None
+            or spec.slot_pids_limit is None
+        ):
+            raise ValueError("execution slot request is missing its fenced resource budget")
+        if spec.runtime_home_id is None:
+            raise ValueError("shared-container slot requires a Session Home identifier")
+        workspace_mounts = resolve_sandbox_workspace_mounts(spec)
+        workspace_ids = tuple(spec.authorized_workspace_ids) or tuple(
+            mount.workspace_id for mount in workspace_mounts
+        )
+        if workspace_ids:
+            for workspace_id in workspace_ids:
+                self._call(
+                    "exec", handle.opaque_ref, "mkdir", "-p",
+                    f"/workspace/{workspace_id}",
+                    f"/workspace/.deleted/{workspace_id}",
+                )
+        home_path = f"/runtime-home/sessions/{spec.runtime_home_id}"
+        active_path = self._slot_path(spec.run_id, fencing_token, "active")
+        run_tmp_path = f"/tmp/agent-platform-runs/{spec.run_id}-{fencing_token}"
+        slot_runtime_path = f"/run/native-cache/agent-platform-runs/{spec.run_id}-{fencing_token}"
+        self._call(
+            "exec", handle.opaque_ref, "mkdir", "-p", home_path, run_tmp_path,
+            slot_runtime_path,
+            "/run/agent-platform-slots",
+        )
+        self._call("exec", handle.opaque_ref, "touch", active_path)
+        slot_key = (handle.opaque_ref, spec.run_id, fencing_token)
+        with self._slot_lock:
+            self._active_slots.add(slot_key)
+            self._slot_home_ids[slot_key] = spec.runtime_home_id
+        return SandboxExecutionSlot(
+            handle.sandbox_instance_id, spec.run_id, handle.opaque_ref, fencing_token,
+        )
+
+    def execute_slot(
+        self,
+        slot: SandboxExecutionSlot,
+        payload: bytes,
+        *,
+        timeout_seconds: int,
+        on_model_egress: ModelEgressHandler | None = None,
+    ) -> bytes:
+        """在宿主容器内以独立进程组运行固定 Runtime 入口。"""
+        self._validate_execution_slot(slot)
+        if self.inspect_execution_slot(slot) is not SandboxProviderState.RUNNING:
+            raise RuntimeError("DOCKER_PROVIDER_SLOT_NOT_RUNNING")
+        if not isinstance(payload, bytes) or not 0 < len(payload) <= 32 * 1024 * 1024:
+            raise ValueError("sandbox Runtime request is empty or too large")
+        if not 1 <= timeout_seconds <= 3600:
+            raise ValueError("sandbox Runtime timeout is invalid")
+        slot_key = (slot.opaque_ref, slot.run_id, slot.fencing_token)
+        with self._slot_lock:
+            runtime_home_id = self._slot_home_ids.get(slot_key)
+        if runtime_home_id is None:
+            raise RuntimeError("DOCKER_PROVIDER_SLOT_NOT_FOUND")
+        return execute_runtime_command(
+            (self._docker, "exec", "-i", "-e",
+             "AGENT_PLATFORM_RUNTIME_HOME=/runtime-home/sessions/" + runtime_home_id, "-e",
+             "AGENT_PLATFORM_SLOT_PID_FILE=" + self._slot_path(slot.run_id, slot.fencing_token, "pid"),
+             "-e", "AGENT_PLATFORM_SLOT_ACTIVE_FILE=" + self._slot_path(slot.run_id, slot.fencing_token, "active"),
+             "-e", "TMPDIR=" + f"/tmp/agent-platform-runs/{slot.run_id}-{slot.fencing_token}",
+             "-e", "NARB_NATIVE_CACHE_DIR=" + f"/run/native-cache/agent-platform-runs/{slot.run_id}-{slot.fencing_token}",
+             slot.opaque_ref, "python", "-m",
+             "agent_platform.adapters.sandbox.runtime_entrypoint"),
+            payload,
+            timeout_seconds=timeout_seconds,
+            on_model_egress=on_model_egress,
+        )
+
+    def inspect_execution_slot(self, slot: SandboxExecutionSlot) -> SandboxProviderState:
+        """确认同一宿主仍运行且该 Run 槽位标记仍有效。"""
+        self._validate_execution_slot_shape(slot)
+        try:
+            state = self._call("inspect", "--format", "{{.State.Status}}", slot.opaque_ref).lower()
+        except RuntimeError:
+            return SandboxProviderState.UNKNOWN
+        if state == "running":
+            try:
+                self._call(
+                    "exec", slot.opaque_ref, "test", "-f",
+                    self._slot_path(slot.run_id, slot.fencing_token, "active"),
+                )
+            except RuntimeError:
+                return SandboxProviderState.STOPPED
+            return SandboxProviderState.RUNNING
+        if state in {"created", "restarting", "paused"}:
+            return SandboxProviderState.PROVISIONING
+        if state in {"exited", "dead", "removing"}:
+            return SandboxProviderState.STOPPED
+        return SandboxProviderState.UNKNOWN
+
+    def stop_execution_slot(
+        self, slot: SandboxExecutionSlot, *, timeout_seconds: int = 10
+    ) -> None:
+        """只终止该 Run 在宿主容器内的进程组，不停止宿主或 sibling Run。"""
+        self._validate_execution_slot(slot)
+        state = self.inspect_execution_slot(slot)
+        if state is SandboxProviderState.UNKNOWN:
+            raise RuntimeError("DOCKER_PROVIDER_SLOT_STATE_UNKNOWN")
+        if state is not SandboxProviderState.STOPPED:
+            pid_path = self._slot_path(slot.run_id, slot.fencing_token, "pid")
+            active_path = self._slot_path(slot.run_id, slot.fencing_token, "active")
+            # 先撤销进程启动标记，再查 PID，避免取消与 Runtime 刚启动时竞争。
+            self._call("exec", slot.opaque_ref, "rm", "-f", active_path)
+            script = (
+                "p=$(cat \"$1\" 2>/dev/null || true); "
+                "case \"$p\" in ''|*[!0-9]*) p='';; esac; "
+                "if [ -n \"$p\" ]; then kill -TERM -- \"-$p\" 2>/dev/null || true; "
+                "n=0; while kill -0 \"$p\" 2>/dev/null && [ \"$n\" -lt 40 ]; do "
+                "sleep 0.05; n=$((n+1)); done; "
+                "if kill -0 \"$p\" 2>/dev/null; then kill -KILL -- \"-$p\" 2>/dev/null || true; fi; fi; "
+                "rm -f \"$1\""
+            )
+            self._call(
+                "exec", slot.opaque_ref, "sh", "-c", script, "slot-stop", pid_path,
+                timeout=max(5, timeout_seconds),
+            )
+
+    def destroy_execution_slot(self, slot: SandboxExecutionSlot) -> None:
+        """清除 Run 临时目录及槽位标记，不删除共享宿主容器。"""
+        if self.inspect_execution_slot(slot) is not SandboxProviderState.STOPPED:
+            raise RuntimeError("DOCKER_PROVIDER_SLOT_NOT_STOPPED")
+        active_path = self._slot_path(slot.run_id, slot.fencing_token, "active")
+        run_tmp_path = f"/tmp/agent-platform-runs/{slot.run_id}-{slot.fencing_token}"
+        slot_runtime_path = f"/run/native-cache/agent-platform-runs/{slot.run_id}-{slot.fencing_token}"
+        try:
+            self._call("exec", slot.opaque_ref, "rm", "-f", active_path)
+            self._call("exec", slot.opaque_ref, "rm", "-rf", run_tmp_path)
+            self._call("exec", slot.opaque_ref, "rm", "-rf", slot_runtime_path)
+        except RuntimeError:
+            if self.inspect(SandboxHandle(self.provider_kind, slot.opaque_ref, slot.sandbox_instance_id)) is not SandboxProviderState.STOPPED:
+                raise
+        with self._slot_lock:
+            key = (slot.opaque_ref, slot.run_id, slot.fencing_token)
+            self._active_slots.discard(key)
+            self._slot_home_ids.pop(key, None)
 
     def _archive_call(
         self,
@@ -419,6 +648,13 @@ class DockerSandboxProvider:
 
     def destroy(self, handle: SandboxHandle) -> None:
         self._validate_handle(handle)
+        slot_ids = self._call(
+            "ps", "--all", "--quiet", "--filter",
+            "label=agent-platform.instance=" + handle.sandbox_instance_id,
+            "--filter", "label=agent-platform.slot=true",
+        ).split()
+        if slot_ids:
+            self._call("rm", "--force", *slot_ids)
         try:
             result = self._runner(
                 (self._docker, "rm", "--force", handle.opaque_ref),
@@ -428,10 +664,39 @@ class DockerSandboxProvider:
             raise RuntimeError("DOCKER_PROVIDER_UNAVAILABLE") from error
         if result.returncode != 0 and "No such container" not in result.stderr:
             raise RuntimeError("DOCKER_PROVIDER_OPERATION_FAILED")
+        volume = self._workspace_volume_name(handle.sandbox_instance_id)
+        volume_result = self._runner((self._docker, "volume", "rm", "--force", volume), timeout=30)
+        if volume_result.returncode != 0 and "No such volume" not in volume_result.stderr:
+            raise RuntimeError("DOCKER_PROVIDER_OPERATION_FAILED")
 
     @staticmethod
     def _hash(value: str) -> str:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _workspace_volume_name(sandbox_instance_id: str) -> str:
+        if not _SANDBOX_INSTANCE_ID.fullmatch(sandbox_instance_id):
+            raise ValueError("sandbox instance identifier is invalid")
+        return "agent-sandbox-workspace-" + sandbox_instance_id
+
+    @staticmethod
+    def _runtime_home_volume_name(runtime_home_id: str) -> str:
+        if _RUNTIME_HOME_ID.fullmatch(runtime_home_id) is None:
+            raise ValueError("runtime home identifier is invalid")
+        return "agent-sandbox-user-home-" + runtime_home_id
+
+    @staticmethod
+    def _slot_path(run_id: str, fencing_token: int, suffix: str) -> str:
+        """槽位文件名只接受受控 Run ID 与正 fencing token，避免容器内路径注入。"""
+        if not _WORKSPACE_ID.fullmatch(run_id) or fencing_token < 1 or suffix not in {"pid", "active"}:
+            raise ValueError("execution slot path is invalid")
+        return f"/run/agent-platform-slots/{run_id}-{fencing_token}.{suffix}"
+
+    @staticmethod
+    def _slot_container_name(sandbox_instance_id: str, run_id: str) -> str:
+        if not _SANDBOX_INSTANCE_ID.fullmatch(sandbox_instance_id) or not _WORKSPACE_ID.fullmatch(run_id):
+            raise ValueError("sandbox slot identifiers are invalid")
+        return "agent-sandbox-slot-" + sandbox_instance_id + "-" + run_id
 
     def _validate_handle(self, handle: SandboxHandle) -> None:
         if (
@@ -440,3 +705,27 @@ class DockerSandboxProvider:
             or not _CONTAINER_ID.fullmatch(handle.opaque_ref)
         ):
             raise ValueError("sandbox handle does not belong to this Docker Provider")
+
+    def _validate_execution_slot_shape(self, slot: SandboxExecutionSlot) -> None:
+        if (
+            not isinstance(slot, SandboxExecutionSlot)
+            or not _SANDBOX_INSTANCE_ID.fullmatch(slot.sandbox_instance_id)
+            or not _WORKSPACE_ID.fullmatch(slot.run_id)
+            or not _CONTAINER_ID.fullmatch(slot.opaque_ref)
+        ):
+            raise ValueError("execution slot does not belong to this Docker Provider")
+
+    def _validate_execution_slot(self, slot: SandboxExecutionSlot) -> None:
+        self._validate_execution_slot_shape(slot)
+        if self.inspect_execution_slot(slot) is SandboxProviderState.UNKNOWN:
+            raise ValueError("execution slot fencing labels or provider state are unknown")
+
+    @classmethod
+    def _slot_labels_match(cls, slot: SandboxExecutionSlot, labels: object) -> bool:
+        return bool(
+            isinstance(labels, dict)
+            and labels.get("agent-platform.slot") == "true"
+            and labels.get("agent-platform.instance") == slot.sandbox_instance_id
+            and labels.get("agent-platform.run") == cls._hash(slot.run_id)
+            and labels.get("agent-platform.fencing") == str(slot.fencing_token)
+        )

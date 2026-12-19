@@ -46,6 +46,29 @@ class ControllerHandleClaims:
 
 
 @dataclass(frozen=True, slots=True)
+class ControllerExecutionSlotClaims:
+    """由 Controller 签名的宿主容器内 Run 槽位引用，不向 Worker 暴露 Docker ID。"""
+
+    container_id: str
+    instance_id: str
+    run_id: str
+    platform_hash: str
+    tenant_hash: str
+    fencing_token: int
+
+    def __post_init__(self) -> None:
+        if (
+            _CONTAINER_ID.fullmatch(self.container_id) is None
+            or _DATABASE_ID.fullmatch(self.instance_id) is None
+            or _DATABASE_ID.fullmatch(self.run_id) is None
+            or _SCOPE_HASH.fullmatch(self.platform_hash) is None
+            or _SCOPE_HASH.fullmatch(self.tenant_hash) is None
+            or self.fencing_token < 1
+        ):
+            raise SandboxControllerProtocolError("sandbox controller slot claims are invalid")
+
+
+@dataclass(frozen=True, slots=True)
 class ControllerWorkspaceScope:
     """一次 RPC 显式携带的 Workspace 策略，不含 Worker 根目录。"""
 
@@ -147,6 +170,54 @@ def decode_controller_handle(reference: str, signing_key: bytes) -> ControllerHa
     }:
         raise SandboxControllerProtocolError("sandbox controller reference claims are invalid")
     return ControllerHandleClaims(**value)
+
+
+def encode_controller_slot(claims: ControllerExecutionSlotClaims, signing_key: bytes) -> str:
+    """签发带 Run 和 fencing 的 opaque slot 引用。"""
+    if not isinstance(claims, ControllerExecutionSlotClaims) or len(signing_key) < 32:
+        raise SandboxControllerProtocolError("sandbox controller signing key is invalid")
+    payload = json.dumps(
+        {
+            "container_id": claims.container_id,
+            "instance_id": claims.instance_id,
+            "run_id": claims.run_id,
+            "platform_hash": claims.platform_hash,
+            "tenant_hash": claims.tenant_hash,
+            "fencing_token": claims.fencing_token,
+        }, separators=(",", ":"), sort_keys=True,
+    ).encode("utf-8")
+    signature = hmac.new(signing_key, payload, hashlib.sha256).digest()
+    reference = (
+        base64.urlsafe_b64encode(payload).rstrip(b"=") + b"."
+        + base64.urlsafe_b64encode(signature).rstrip(b"=")
+    ).decode("ascii")
+    if len(reference) > 512:
+        raise SandboxControllerProtocolError("sandbox controller slot reference exceeds limit")
+    return reference
+
+
+def decode_controller_slot(reference: str, signing_key: bytes) -> ControllerExecutionSlotClaims:
+    """验证 Controller 签名的逐 Run slot 引用。"""
+    if not isinstance(reference, str) or not 80 <= len(reference) <= 512 or len(signing_key) < 32:
+        raise SandboxControllerProtocolError("sandbox controller slot reference is invalid")
+    try:
+        payload_part, signature_part = reference.encode("ascii").split(b".", 1)
+        payload = base64.urlsafe_b64decode(payload_part + b"=" * (-len(payload_part) % 4))
+        signature = base64.urlsafe_b64decode(signature_part + b"=" * (-len(signature_part) % 4))
+    except (UnicodeEncodeError, ValueError) as error:
+        raise SandboxControllerProtocolError("sandbox controller slot reference is malformed") from error
+    expected = hmac.new(signing_key, payload, hashlib.sha256).digest()
+    if not hmac.compare_digest(signature, expected):
+        raise SandboxControllerProtocolError("sandbox controller slot signature is invalid")
+    try:
+        value = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SandboxControllerProtocolError("sandbox controller slot payload is invalid") from error
+    if not isinstance(value, dict) or set(value) != {
+        "container_id", "instance_id", "run_id", "platform_hash", "tenant_hash", "fencing_token",
+    }:
+        raise SandboxControllerProtocolError("sandbox controller slot claims are invalid")
+    return ControllerExecutionSlotClaims(**value)
 
 
 def encode_controller_frame(frame_type: bytes, payload: bytes) -> bytes:

@@ -71,13 +71,14 @@ class SandboxInstance:
             raise ValueError("fencing_token must not be negative")
         if self.policy_version < 1:
             raise ValueError("policy_version must be positive")
-        if self.status is SandboxInstanceStatus.RUNNING and (
-            self.current_run_id is None
-            or self.current_worker_id is None
-            or self.lease_expires_at is None
-            or self.fencing_token < 1
-        ):
-            raise ValueError("RUNNING sandbox instance requires a fenced Run lease")
+        if self.status is SandboxInstanceStatus.RUNNING:
+            has_run_lease = any((self.current_run_id, self.current_worker_id, self.lease_expires_at))
+            if has_run_lease and not (
+                self.current_run_id and self.current_worker_id and self.lease_expires_at is not None
+            ):
+                raise ValueError("RUNNING sandbox instance Run lease must be complete")
+            if self.fencing_token < 1 or self.provider_ref is None:
+                raise ValueError("RUNNING sandbox instance requires a fenced provider reference")
         if self.status is SandboxInstanceStatus.IDLE and (
             self.current_run_id is not None or self.current_worker_id is not None
         ):

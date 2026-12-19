@@ -6,7 +6,6 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from types import MappingProxyType
 from typing import Protocol
 
@@ -205,6 +204,8 @@ class RuntimeRequest:
     sandbox_ref: str | None = None
     sandbox_provider_kind: str | None = None
     sandbox_instance_id: str | None = None
+    sandbox_execution_slot_ref: str | None = None
+    sandbox_execution_slot_fencing_token: int | None = None
     thread_ref: str | None = None
     metadata: Mapping[str, str] = field(default_factory=dict)
     system_prompt: str = ""
@@ -253,6 +254,13 @@ class RuntimeRequest:
             raise ValueError("sandbox_provider_kind must not be blank")
         if self.sandbox_instance_id is not None and self.sandbox_ref is None:
             raise ValueError("sandbox_instance_id requires a sandbox_ref")
+        if (self.sandbox_execution_slot_ref is None) != (self.sandbox_execution_slot_fencing_token is None):
+            raise ValueError("sandbox execution slot reference and fencing token must be provided together")
+        if self.sandbox_execution_slot_ref is not None:
+            if self.sandbox_ref is None or not self.sandbox_execution_slot_ref.strip():
+                raise ValueError("sandbox execution slot requires a sandbox host reference")
+            if self.sandbox_execution_slot_fencing_token is None or self.sandbox_execution_slot_fencing_token < 1:
+                raise ValueError("sandbox execution slot fencing token must be positive")
         if self.workspace_max_file_bytes is not None and self.workspace_max_file_bytes < 1:
             raise ValueError("workspace_max_file_bytes must be positive")
         if self.workspace_max_files is not None and self.workspace_max_files < 1:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
+import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,9 +17,15 @@ import pytest
 
 from agent_platform.adapters.model_secrets import EnvironmentModelSecretProvider
 from agent_platform.adapters.runtime.harness import HarnessRuntimeAdapter
+from agent_platform.adapters.sandbox.controller_server import (
+    _DockerController,
+    create_controller_app,
+)
 from agent_platform.adapters.sandbox.docker import DockerSandboxProvider
+from agent_platform.adapters.sandbox.remote_docker import RemoteDockerSandboxProvider
 from agent_platform.application.sandbox_providers import SandboxProviderRegistry
 from agent_platform.application.sandbox_runtime import SandboxRuntimeExecutor
+from agent_platform.domain.common import DomainError, generate_database_id
 from agent_platform.domain.deployment_runtime import RuntimeOptions
 from agent_platform.domain.execution_isolation import ExecutionIsolationPolicy, SandboxProviderKind
 from agent_platform.domain.model_routes import ModelRouteSnapshot, SecretRef
@@ -26,7 +34,11 @@ from agent_platform.ports.runtime import (
     RuntimeRequest,
     RuntimeWorkspaceAccess,
 )
-from agent_platform.ports.sandbox_provider import SandboxLaunchSpec, SandboxWorkspaceMount
+from agent_platform.ports.sandbox_provider import (
+    SandboxLaunchSpec,
+    SandboxProviderState,
+    SandboxWorkspaceMount,
+)
 from agent_platform.ports.workspaces import SandboxProfile
 
 
@@ -146,7 +158,14 @@ def test_docker_sandbox_runs_deepseek_harness_in_the_container(tmp_path: Path) -
         assert details["HostConfig"]["NetworkMode"] == "none"
         assert details["HostConfig"]["CapDrop"] == ["ALL"]
         assert details["HostConfig"]["PidsLimit"] == 128
-        assert all(mount["Type"] == "tmpfs" for mount in details["Mounts"])
+        assert any(
+            mount["Type"] == "volume" and mount["Destination"] == "/workspace"
+            for mount in details["Mounts"]
+        )
+        assert all(
+            mount["Type"] == "tmpfs" or mount["Destination"] == "/workspace"
+            for mount in details["Mounts"]
+        )
         assert not any("docker.sock" in mount["Source"] for mount in details["Mounts"])
         script = r'''import json, os, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -205,14 +224,201 @@ finally:
         provider.destroy(handle)
 
 
-def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(tmp_path: Path) -> None:
+def test_docker_slots_share_per_user_volume_and_cancel_independently(record_property, tmp_path: Path) -> None:
     if os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_TEST") != "1":
         pytest.skip("set AGENT_PLATFORM_DOCKER_SANDBOX_TEST=1 for local Docker provider integration")
     image = os.environ.get("AGENT_PLATFORM_SANDBOX_TEST_IMAGE")
     if not image:
         pytest.skip("set AGENT_PLATFORM_SANDBOX_TEST_IMAGE to the sandbox runtime image digest")
 
-    provider = DockerSandboxProvider(attested=True, runtime_execution_attested=True)
+    from time import perf_counter
+
+    provider = DockerSandboxProvider(
+        attested=True,
+        runtime_execution_attested=True,
+        concurrent_execution_attested=True,
+        concurrent_workspace_access_attested=True,
+        concurrent_max_slots=2,
+        concurrent_total_cpu_millis=2000,
+        concurrent_total_memory_mb=1024,
+        concurrent_total_pids=256,
+    )
+    instance_id, run_a, run_b = (generate_database_id() for _ in range(3))
+    workspace_id = generate_database_id()
+    workspace_root = tmp_path / "authorized-workspace"
+    workspace_root.mkdir()
+    policy = ExecutionIsolationPolicy(
+        provider_kind=SandboxProviderKind.DOCKER,
+        reuse_scope="PER_USER",
+        runtime_class="runc",
+        network_policy="default-deny",
+        cpu_limit_millis=1000,
+        memory_limit_mb=512,
+    )
+
+    def launch_spec(run_id: str) -> SandboxLaunchSpec:
+        return SandboxLaunchSpec(
+            platform_id="plt-local",
+            tenant_id="tenant-a",
+            sandbox_instance_id=instance_id,
+            run_id=run_id,
+            policy=policy,
+            profile=SandboxProfile(f"slot-{run_id}", network_policy="default-deny", cpu_limit=1, memory_mb=512),
+            image_ref=image,
+            workspace_id=workspace_id,
+            workspace_allowed_extensions=(".txt",),
+            authorized_workspaces=(SandboxWorkspaceMount(
+                workspace_root=workspace_root,
+                workspace_id=workspace_id,
+                allowed_extensions=(".txt",),
+                max_file_bytes=1024,
+                max_files=10,
+                max_total_bytes=4096,
+                conversation_title="授权工作区",
+                conversation_id="conversation-slot-test",
+                workspace_profile_id="profile-slot-test",
+                workspace_profile_version=1,
+                operations=("read", "create", "edit"),
+                fencing_token=1,
+                lease_expires_at=4102444800,
+            ),),
+            slot_cpu_limit_millis=1000,
+            slot_memory_limit_mb=512,
+            slot_pids_limit=128,
+        )
+
+    host = provider.create(launch_spec(run_a))
+    slots = []
+    cleanup_errors: list[str] = []
+    start_time = perf_counter()
+    try:
+        provider.start(host)
+        slots.append(provider.start_execution_slot(host, launch_spec(run_a), fencing_token=1))
+        stage_one_seconds = perf_counter() - start_time
+        record_property("stage_one_slots", len(slots))
+        record_property("stage_one_startup_seconds", stage_one_seconds)
+        slots.append(provider.start_execution_slot(host, launch_spec(run_b), fencing_token=1))
+        startup_seconds = perf_counter() - start_time
+        record_property("stage_two_slots", len(slots))
+        record_property("concurrent_slot_count", len(slots))
+        record_property("slot_startup_seconds", startup_seconds)
+
+        shared_path = f"/workspace/{workspace_id}/slot-share.txt"
+        subprocess.run(
+            ["docker", "exec", host.opaque_ref, "mkdir", "-p", f"/workspace/{workspace_id}"],
+            check=True, capture_output=True, timeout=20,
+        )
+        subprocess.run(
+            ["docker", "exec", host.opaque_ref, "sh", "-c", f"printf shared > {shared_path}"],
+            check=True, capture_output=True, timeout=20,
+        )
+        for slot in slots:
+            shared = subprocess.run(
+                ["docker", "exec", slot.opaque_ref, "cat", shared_path],
+                check=True, capture_output=True, text=True, timeout=20,
+            )
+            assert shared.stdout == "shared"
+            unauthorized = subprocess.run(
+                ["docker", "exec", slot.opaque_ref, "test", "-e", f"/workspace/{generate_database_id()}"],
+                check=False, capture_output=True, timeout=20,
+            )
+            assert unauthorized.returncode != 0
+
+        for slot in slots:
+            provider._call("exec", "-d", slot.opaque_ref, "sh", "-c", "sleep 120")
+        stop_time = perf_counter()
+        provider.stop_execution_slot(slots[0])
+        stop_seconds = perf_counter() - stop_time
+        record_property("slot_stop_seconds", stop_seconds)
+        assert provider.inspect_execution_slot(slots[0]) is SandboxProviderState.STOPPED
+        assert provider.inspect_execution_slot(slots[1]) is SandboxProviderState.RUNNING
+        assert provider.inspect(host) is SandboxProviderState.RUNNING
+        provider.destroy_execution_slot(slots[0])
+        slots.pop(0)
+        provider.stop_execution_slot(slots[0])
+        provider.destroy_execution_slot(slots[0])
+        slots.clear()
+    finally:
+        for slot in slots:
+            try:
+                provider.stop_execution_slot(slot)
+                provider.destroy_execution_slot(slot)
+            except RuntimeError as error:
+                cleanup_errors.append(type(error).__name__)
+        try:
+            provider.stop(host)
+        except RuntimeError as error:
+            cleanup_errors.append(type(error).__name__)
+        try:
+            provider.destroy(host)
+        except RuntimeError as error:
+            cleanup_errors.append(type(error).__name__)
+        record_property("cleanup_failures", len(cleanup_errors))
+        if cleanup_errors:
+            pytest.fail("Docker slot cleanup failed: " + ",".join(cleanup_errors))
+
+
+@pytest.mark.parametrize(
+    "provider_mode", ("host-runtime", "run-slot-runtime", "remote-run-slot-runtime"),
+)
+def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
+    tmp_path: Path, provider_mode: str,
+) -> None:
+    if os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_TEST") != "1":
+        pytest.skip("set AGENT_PLATFORM_DOCKER_SANDBOX_TEST=1 for local Docker provider integration")
+    image = os.environ.get("AGENT_PLATFORM_SANDBOX_TEST_IMAGE")
+    if not image:
+        pytest.skip("set AGENT_PLATFORM_SANDBOX_TEST_IMAGE to the sandbox runtime image digest")
+
+    use_slot = provider_mode != "host-runtime"
+    use_remote = provider_mode == "remote-run-slot-runtime"
+    docker_provider = DockerSandboxProvider(
+        attested=True,
+        runtime_execution_attested=True,
+        concurrent_execution_attested=use_slot,
+        concurrent_workspace_access_attested=use_slot,
+        concurrent_max_slots=2 if use_slot else 1,
+        concurrent_total_cpu_millis=2000 if use_slot else 0,
+        concurrent_total_memory_mb=1024 if use_slot else 0,
+        concurrent_total_pids=256 if use_slot else 0,
+    )
+    provider = docker_provider
+    controller = None
+    controller_server = None
+    controller_thread = None
+    controller_listener = None
+    controller_token = "t" * 40
+    controller_signing_key = b"k" * 40
+    if use_remote:
+        import uvicorn
+
+        controller = _DockerController()
+        controller._token = controller_token
+        controller._signing_key = controller_signing_key
+        controller._image_ref = image
+        controller._provider = docker_provider
+        controller_listener = socket.socket()
+        controller_listener.bind(("127.0.0.1", 0))
+        controller_listener.listen()
+        controller_port = controller_listener.getsockname()[1]
+        controller_server = uvicorn.Server(
+            uvicorn.Config(
+                create_controller_app(controller), host="127.0.0.1", port=controller_port,
+                log_level="critical", ws_max_size=33_554_437,
+            )
+        )
+        controller_thread = Thread(
+            target=controller_server.run, kwargs={"sockets": [controller_listener]}, daemon=True,
+        )
+        controller_thread.start()
+        deadline = time.monotonic() + 5
+        while not controller_server.started and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert controller_server.started
+        provider = RemoteDockerSandboxProvider(
+            f"http://127.0.0.1:{controller_port}", controller_token,
+            runtime_image_ref=image,
+        )
     _SandboxEgressMockHandler.requests.clear()
     egress_server = ThreadingHTTPServer(("127.0.0.1", 0), _SandboxEgressMockHandler)
     egress_thread = Thread(target=egress_server.serve_forever, daemon=True)
@@ -230,6 +436,8 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
         policy=policy,
         profile=SandboxProfile("docker-runtime-executor", cpu_limit=1, memory_mb=512),
         image_ref=image,
+        runtime_home_id="a" * 64,
+        runtime_home_volume_id="b" * 64,
         workspace_root=(tmp_path / "authorized-conversation").resolve(),
         workspace_id="a" * 26,
         workspace_allowed_extensions=(".md", ".txt"),
@@ -268,7 +476,37 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
                 lease_expires_at=4102444800,
             ),
         ),
+        **({
+            "slot_cpu_limit_millis": 1000,
+            "slot_memory_limit_mb": 512,
+            "slot_pids_limit": 128,
+        } if use_slot else {}),
     )
+    if use_remote:
+        # 对齐真实 PER_USER slot：一个 Run 会显式授权用户下的多个 Conversation Workspace。
+        extra_mounts = list(spec.authorized_workspaces)
+        for index in range(87):
+            workspace_id = generate_database_id()
+            workspace_root = tmp_path / f"shared-conversation-{index}"
+            workspace_root.mkdir()
+            extra_mounts.append(
+                SandboxWorkspaceMount(
+                    workspace_root=workspace_root,
+                    workspace_id=workspace_id,
+                    allowed_extensions=(".md",),
+                    max_file_bytes=1024,
+                    max_files=5,
+                    max_total_bytes=2048,
+                    conversation_title=f"共享对话{index}",
+                    conversation_id=f"conversation-extra-{index}",
+                    workspace_profile_id=f"profile-extra-{index}",
+                    workspace_profile_version=1,
+                    operations=("read",),
+                    fencing_token=1,
+                    lease_expires_at=4102444800,
+                )
+            )
+        spec = replace(spec, authorized_workspaces=tuple(extra_mounts))
     spec.workspace_root.mkdir(parents=True)
     (spec.workspace_root / "input.md").write_text("authorized workspace input", encoding="utf-8")
     shared_workspace = tmp_path / "shared-conversation"
@@ -342,13 +580,23 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
         sandbox_provider_kind="DOCKER",
         sandbox_instance_id="f" * 26,
     )
-    request = replace(request, sandbox_ref=handle.opaque_ref)
+    slot = None
     try:
         provider.start(handle)
+        request = replace(request, sandbox_ref=handle.opaque_ref)
+        if use_slot:
+            slot = provider.start_execution_slot(handle, spec, fencing_token=1)
+            request = replace(
+                request,
+                sandbox_execution_slot_ref=slot.opaque_ref,
+                sandbox_execution_slot_fencing_token=slot.fencing_token,
+            )
         egress_thread.start()
-        assert provider.sync_workspace_in(handle, spec) == 1
+        synced_files = provider.sync_workspace_in(handle, spec)
+        assert synced_files == 1 if not use_remote else synced_files >= 1
+        host_handle = controller.handle(handle.opaque_ref)[0] if controller is not None else handle
         unauthorized_check = subprocess.run(
-            ["docker", "exec", handle.opaque_ref, "test", "-e", "/workspace/" + "c" * 26 + "/private.md"],
+            ["docker", "exec", host_handle.opaque_ref, "test", "-e", "/workspace/" + "c" * 26 + "/private.md"],
             check=False,
             capture_output=True,
             timeout=20,
@@ -366,7 +614,14 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
             sandbox_runtime_executor=executor,
         )
         runtime_adapter.configure_sandbox_provider_registry(SandboxProviderRegistry([provider]))
-        result = runtime_adapter.run(request)
+        try:
+            result = runtime_adapter.run(request)
+        except DomainError as error:
+            pytest.fail(
+                f"Sandbox Runtime 返回 {type(error).__name__}; "
+                f"模型出站请求数={len(_SandboxEgressMockHandler.requests)}",
+                pytrace=True,
+            )
         assert result.text == "sandbox-platform-runtime-ok"
         assert result.status.value == "succeeded"
         assert len(_SandboxEgressMockHandler.requests) == 2
@@ -393,7 +648,7 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
         assert secret_value not in json.dumps(
             json.loads(
                 subprocess.run(
-                    ["docker", "inspect", handle.opaque_ref],
+                    ["docker", "inspect", host_handle.opaque_ref],
                     check=True,
                     capture_output=True,
                     text=True,
@@ -401,8 +656,17 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
                 ).stdout
             )[0]["Config"]
         )
+        if slot is not None:
+            slot_handle = controller.execution_slot(slot.opaque_ref) if controller is not None else slot
+            child_config = json.loads(
+                subprocess.run(
+                    ["docker", "inspect", slot_handle.opaque_ref],
+                    check=True, capture_output=True, text=True, timeout=20,
+                ).stdout
+            )[0]["Config"]
+            assert secret_value not in json.dumps(child_config)
         leftover = subprocess.run(
-            ["docker", "exec", handle.opaque_ref, "python", "-c", f"import os; print(os.getenv({secret_env_name!r}, ''))"],
+            ["docker", "exec", host_handle.opaque_ref, "python", "-c", f"import os; print(os.getenv({secret_env_name!r}, ''))"],
             check=True,
             capture_output=True,
             text=True,
@@ -410,11 +674,23 @@ def test_sandbox_runtime_executor_runs_platform_request_and_discards_run_secret(
         )
         assert leftover.stdout.strip() == ""
     finally:
+        if slot is not None:
+            provider.stop_execution_slot(slot)
+            provider.destroy_execution_slot(slot)
         provider.stop(handle)
         provider.destroy(handle)
+        docker_provider._call(
+            "volume", "rm", "--force", docker_provider._runtime_home_volume_name(spec.runtime_home_volume_id),
+        )
         if egress_thread.is_alive():
             egress_server.shutdown()
         egress_server.server_close()
+        if controller_server is not None:
+            controller_server.should_exit = True
+            if controller_thread is not None:
+                controller_thread.join(timeout=5)
+            if controller_listener is not None:
+                controller_listener.close()
 
 
 def test_docker_sandbox_syncs_only_authorized_workspace_and_rejects_symlinks(tmp_path: Path) -> None:

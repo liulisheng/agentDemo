@@ -6,14 +6,17 @@ import tarfile
 import pytest
 
 from agent_platform.adapters.sandbox.controller_protocol import (
+    ControllerExecutionSlotClaims,
     ControllerHandleClaims,
     ControllerWorkspaceScope,
     SandboxControllerProtocolError,
     decode_controller_frame,
     decode_controller_handle,
+    decode_controller_slot,
     decode_workspace_bundle,
     encode_controller_frame,
     encode_controller_handle,
+    encode_controller_slot,
     encode_workspace_bundle,
     validate_workspace_archive,
 )
@@ -36,6 +39,22 @@ def test_controller_handle_is_opaque_signed_and_fenced() -> None:
         decode_controller_handle(reference[:-1] + ("A" if reference[-1] != "A" else "B"), key)
     with pytest.raises(SandboxControllerProtocolError, match="claims"):
         ControllerHandleClaims("../etc/passwd", "b" * 26, "c" * 24, "d" * 24)
+
+
+def test_controller_execution_slot_ref_signs_run_and_fencing_claims() -> None:
+    key = b"k" * 32
+    claims = ControllerExecutionSlotClaims(
+        "a" * 64, "b" * 26, "c" * 26, "d" * 24, "e" * 24, 7,
+    )
+
+    reference = encode_controller_slot(claims, key)
+
+    assert len(reference) <= 512
+    assert decode_controller_slot(reference, key) == claims
+    with pytest.raises(SandboxControllerProtocolError, match="signature"):
+        decode_controller_slot(reference[:-1] + ("A" if reference[-1] != "A" else "B"), key)
+    with pytest.raises(SandboxControllerProtocolError, match="claims"):
+        ControllerExecutionSlotClaims("a" * 64, "b" * 26, "../escape", "d" * 24, "e" * 24, 7)
 
 
 def test_controller_runtime_frames_are_single_bounded_binary_messages() -> None:

@@ -82,7 +82,9 @@ Fake seed 只创建身份、租户和角色，不创建员工/Skill/Tool 演示�
 
 Docker 本机受限容器 lifecycle smoke 与本机 runc RunRequest→SandboxRuntimeExecutor→Provider→Harness Runtime 集成测试通过：固定 digest 镜像、非 root、只读根文件系统、capabilities 全部丢弃、no-new-privileges、无网络、CPU/内存/PID 限制；运行期间生成的文件只回收到当前授权 Workspace，其他 Conversation 文件不可见。模型请求通过 Provider IPC 回到 Worker 的固定 ModelRoute egress lease，实际测试密钥只送到 Worker 侧假模型端点。当前 Compose Worker/API 镜像没有 Docker CLI 或宿主 Docker socket，Runtime attestation 默认关闭，故服务端 Provider 状态仍为 unavailable。不得只设置 `AGENT_PLATFORM_DOCKER_SANDBOX_ATTESTED=1` 来启用 Run；需要隔离 Controller/Provider 执行权限、外部 MCP Profile 沙箱映射、Workspace/Secret/取消/回收验收通过后，再单独设置 Runtime execution attestation。
 
-已增加独立 `Dockerfile.sandbox` 和 `sandbox-runtime/package-lock.json`，用固定 Node 镜像与 DeepSeek CLI 0.2.2-rc.5 构建独立 Runtime 镜像；该 CLI 不进入控制面/Worker 镜像。镜像在 Docker runc 下完成本机 Mock Harness 调用实测，限制为 UID/GID 65532、只读根文件系统、无网络、drop ALL capabilities、512 MiB、128 PID。`/tmp` 保持 noexec；只给 32 MiB 临时 native cache 挂载 exec，以便 Node 扩展完成 dlopen。Docker/Kubernetes Provider 已为 Runtime home 与该缓存准备独立临时卷。
+已增加独立 `Dockerfile.sandbox` 和 `sandbox-runtime/package-lock.json`，用固定 Node 镜像与 DeepSeek CLI 0.2.2-rc.5 构建独立 Runtime 镜像；该 CLI 不进入控制面/Worker 镜像。镜像在 Docker runc 下完成本机 Mock Harness 调用实测，容器使用 UID/GID 65532、只读根文件系统、无网络和 drop ALL capabilities；容器总 CPU/内存/PID 上限覆盖同一用户的并发槽位。`/tmp` 保持 noexec；每个 Run 使用独立 native cache 临时目录，以便 Node 扩展完成 dlopen。Docker Provider 将每用户持久 Home 卷挂载到 `/runtime-home`，每个 Session 使用独立 HOME 子目录。
+
+用户级并发槽位在同一个 PER_USER Docker 容器内通过 `docker exec` 启动逐 Run Runtime 进程组，不为每个槽位创建容器。每个 Run 有独立的 PID 文件、active 围栏、Session HOME 路径、临时目录、Workspace fencing 授权和模型出站租约；CPU/内存/PID 由宿主容器总预算约束，不能将单个 Run 进程组当作独立 cgroup。取消会先撤销 active 标记，再终止对应进程组；不能确认清理时保留该用户并发额度。MySQL claim 锁定个人偏好行并跨该用户活动 SandboxInstance 汇总槽位，因此有效上限为 1 时第二个 Run 在 Provider 启动槽位前排队。远端 Controller 使用签名槽位引用，引用绑定同一宿主容器、Run 和 fencing token。MySQL、ControlPlane 和 Docker opt-in 测试已覆盖用户总额度、排队、同容器双槽、单槽取消和 Session Home 恢复；真实生产部署逐级 rollout、runsc 和长时间并发负载尚未验收。
 
 本地构建和检查镜像：
 

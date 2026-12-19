@@ -1,18 +1,26 @@
 from __future__ import annotations
 
+import io
 import socket
+import tarfile
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
 from fastapi.testclient import TestClient
 
 from agent_platform.adapters.sandbox.controller_protocol import (
+    ControllerExecutionSlotClaims,
     ControllerHandleClaims,
+    ControllerWorkspaceScope,
     decode_controller_handle,
+    decode_controller_slot,
     encode_controller_frame,
     encode_controller_handle,
+    encode_controller_slot,
+    encode_workspace_bundle,
 )
 from agent_platform.adapters.sandbox.controller_server import (
     _DockerController,
@@ -27,6 +35,7 @@ from agent_platform.adapters.sandbox.runtime_protocol import (
 from agent_platform.domain.execution_isolation import ExecutionIsolationPolicy, SandboxProviderKind
 from agent_platform.ports.runtime import RuntimeRequest
 from agent_platform.ports.sandbox_provider import (
+    SandboxExecutionSlot,
     SandboxHandle,
     SandboxModelEgressRequest,
     SandboxModelEgressResponse,
@@ -40,6 +49,7 @@ class _FakeDockerProvider:
     provider_kind = "DOCKER"
 
     def __init__(self):
+        self._docker = None
         self._capabilities = SandboxProviderCapabilities(
             provider_kind="DOCKER",
             runtime_classes=("runc",),
@@ -51,9 +61,16 @@ class _FakeDockerProvider:
         )
         self.created = []
         self.handles = {}
+        self.slots = {}
+        self.slot_specs = []
+        self.workspace_uploads = []
 
     def _call(self, *args, **_kwargs):
         return "{}"
+
+    def _archive_call(self, command, *, input_bytes=None, timeout=60):
+        self.workspace_uploads.append((command, input_bytes, timeout))
+        return b"workspace archive"
 
     def availability(self, runtime_class="runc"):
         return SandboxProviderAvailability(
@@ -79,6 +96,21 @@ class _FakeDockerProvider:
 
     def destroy(self, _handle):
         return None
+
+    def start_execution_slot(self, handle, spec, *, fencing_token):
+        self.slot_specs.append(spec)
+        slot = SandboxExecutionSlot(handle.sandbox_instance_id, spec.run_id, "e" * 64, fencing_token)
+        self.slots[slot.opaque_ref] = SandboxProviderState.RUNNING
+        return slot
+
+    def inspect_execution_slot(self, slot):
+        return self.slots.get(slot.opaque_ref, SandboxProviderState.STOPPED)
+
+    def stop_execution_slot(self, slot, *, timeout_seconds=10):
+        self.slots[slot.opaque_ref] = SandboxProviderState.STOPPED
+
+    def destroy_execution_slot(self, slot):
+        self.slots[slot.opaque_ref] = SandboxProviderState.STOPPED
 
 
 def _controller() -> tuple[_DockerController, _FakeDockerProvider]:
@@ -126,6 +158,97 @@ def test_controller_requires_authentication_and_only_reports_fixed_capabilities(
     assert allowed.status_code == 200
     assert allowed.json()["capabilities"]["runtime_execution"] is True
     assert client.get("/health").json()["service"] == "sandbox-controller"
+
+
+def test_controller_extends_per_user_workspace_scope_after_validated_transfer():
+    controller, provider = _controller()
+    client = TestClient(create_controller_app(controller))
+    headers = {"Authorization": "Bearer " + controller._token}
+    later_workspace_id = "e" * 26
+    host = client.post("/v1/sandboxes", headers=headers, json=_create_payload()).json()
+    scope = ControllerWorkspaceScope(later_workspace_id, (".md",), 1024, 10, 4096)
+    archive_buffer = io.BytesIO()
+    with tarfile.open(fileobj=archive_buffer, mode="w") as archive:
+        entry = tarfile.TarInfo(later_workspace_id)
+        entry.type = tarfile.DIRTYPE
+        archive.addfile(entry)
+    bundle = encode_workspace_bundle((scope,), archive_buffer.getvalue())
+
+    transferred = client.post(
+        f"/v1/sandboxes/{host['opaque_ref']}/workspace/in",
+        headers={**headers, "Content-Type": "application/vnd.agent-platform.workspace-bundle"},
+        content=bundle,
+    )
+
+    assert transferred.status_code == 200
+    assert transferred.json() == {"file_count": 0}
+    assert controller.workspace_is_authorized(host["opaque_ref"], later_workspace_id)
+    assert provider.workspace_uploads
+    unauthorized = client.post(
+        f"/v1/sandboxes/{host['opaque_ref']}/workspace/out",
+        headers=headers,
+        json={"workspace_id": "f" * 26},
+    )
+    assert unauthorized.status_code == 422
+    authorized = client.post(
+        f"/v1/sandboxes/{host['opaque_ref']}/workspace/out",
+        headers=headers,
+        json={"workspace_id": later_workspace_id},
+    )
+    assert authorized.status_code == 200
+
+
+def test_controller_slot_routes_keep_child_container_reference_signed_and_fenced():
+    controller, provider = _controller()
+    provider._capabilities = replace(
+        provider._capabilities,
+        concurrent_isolated_execution=True,
+        persistent_runtime_session_home=True,
+        concurrent_workspace_access=True,
+        per_run_model_egress=True,
+        max_concurrent_slots=2,
+        concurrent_total_cpu_millis=2000,
+        concurrent_total_memory_mb=1024,
+        concurrent_total_pids=256,
+    )
+    client = TestClient(create_controller_app(controller))
+    headers = {"Authorization": "Bearer " + controller._token}
+    host = client.post("/v1/sandboxes", headers=headers, json=_create_payload()).json()
+    run_id = "f" * 26
+    created = client.post(
+        f"/v1/sandboxes/{host['opaque_ref']}/slots",
+        headers=headers,
+        json={
+            "run_id": run_id,
+            "fencing_token": 9,
+            "policy": ExecutionIsolationPolicy(
+                provider_kind=SandboxProviderKind.DOCKER, runtime_class="runc",
+            ).to_mapping(),
+            "profile": {
+                "profile_id": "slot-test", "network_policy": "default-deny",
+                "cpu_limit": 1, "memory_mb": 512,
+            },
+            "slot_cpu_limit_millis": 1000,
+            "slot_memory_limit_mb": 512,
+            "slot_pids_limit": 128,
+            "workspace_ids": ["d" * 26],
+            "runtime_home_id": "a" * 64,
+        },
+    )
+
+    assert created.status_code == 200
+    assert provider.slot_specs[0].authorized_workspace_ids == ("d" * 26,)
+    assert provider.slot_specs[0].runtime_home_id == "a" * 64
+    slot_reference = created.json()["opaque_ref"]
+    claims = decode_controller_slot(slot_reference, controller._signing_key)
+    assert claims.run_id == run_id and claims.fencing_token == 9
+    assert claims.container_id == "e" * 64
+    assert client.get(f"/v1/execution-slots/{slot_reference}", headers=headers).json() == {"status": "RUNNING"}
+    assert client.post(
+        f"/v1/execution-slots/{slot_reference}/stop", headers=headers, json={"timeout_seconds": 5},
+    ).json() == {"status": "STOPPED"}
+    assert client.get(f"/v1/sandboxes/{host['opaque_ref']}", headers=headers).json() == {"status": "RUNNING"}
+    assert client.delete(f"/v1/execution-slots/{slot_reference}", headers=headers).json() == {"status": "DESTROYED"}
 
 
 def test_controller_rejects_arbitrary_fields_and_unpinned_or_unapproved_images():
@@ -291,6 +414,29 @@ def test_remote_runtime_frame_relay_returns_model_egress_to_worker(tmp_path: Pat
 
         assert result == b"controller-relayed-runtime-result"
         assert forwarded == [egress]
+
+        slot_reference = encode_controller_slot(
+            ControllerExecutionSlotClaims("e" * 64, "b" * 26, "r" * 26, "c" * 24, "d" * 24, 6),
+            b"k" * 40,
+        )
+        provider.slots["e" * 64] = SandboxProviderState.RUNNING
+        controller._slot_workspace_ids[slot_reference] = frozenset()
+        controller._slot_home_ids[slot_reference] = "f" * 64
+        slot = SandboxExecutionSlot("b" * 26, "r" * 26, slot_reference, 6)
+        slot_forwarded = []
+        slot_result = remote.execute_slot(
+            slot,
+            encode_runtime_envelope(envelope),
+            timeout_seconds=10,
+            on_model_egress=lambda request: (
+                slot_forwarded.append(request)
+                or SandboxModelEgressResponse(
+                    request.request_id, 200, {"content-type": "application/json"}, b"mock-upstream-result",
+                )
+            ),
+        )
+        assert slot_result == b"controller-relayed-runtime-result"
+        assert slot_forwarded == [egress]
     finally:
         server.should_exit = True
         thread.join(timeout=5)

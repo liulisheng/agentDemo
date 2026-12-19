@@ -17,6 +17,7 @@ RUN python -m pip install --no-cache-dir '/app/harness-engine[deepseek,mcp]' '/a
 import hashlib
 import platform
 import sys
+import time
 from urllib.request import urlopen
 
 architecture, version = sys.argv[1:]
@@ -30,8 +31,16 @@ if architecture not in checksums:
     raise SystemExit(f"unsupported kubectl architecture: {architecture}")
 base = f"https://dl.k8s.io/release/{version}/bin/linux/{architecture}/kubectl"
 expected = checksums[architecture]
-with urlopen(base, timeout=60) as response:
-    binary = response.read()
+for attempt in range(5):
+    try:
+        with urlopen(base, timeout=60) as response:
+            binary = response.read()
+        break
+    except OSError as error:
+        if attempt == 4:
+            raise SystemExit("kubectl 下载在 5 次重试后仍失败") from error
+        # 外部镜像下载偶发 TLS 中断；短暂退避后重试并继续校验固定 SHA-256。
+        time.sleep(min(2 ** attempt, 16))
 if hashlib.sha256(binary).hexdigest() != expected:
     raise SystemExit("kubectl checksum verification failed")
 with open("/usr/local/bin/kubectl", "wb") as output:
