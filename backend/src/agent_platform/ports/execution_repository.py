@@ -48,6 +48,7 @@ class QueuedRunSummary:
     created_at: datetime
     status: str = "QUEUED"
     requires_sandbox: bool | None = None
+    queued_wait_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -45,6 +45,11 @@ class ConversationWorkspaceRepository(Protocol):
         fencing_token: int,
     ) -> ConversationWorkspace: ...
 
+    def extend_lease(
+        self, identity: IdentityContext, workspace_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, expires_at: datetime,
+    ) -> ConversationWorkspace: ...
+
     def list_files(
         self, identity: IdentityContext, workspace_id: str, *, include_deleted: bool = False
     ) -> tuple[WorkspaceFileEntry, ...]: ...

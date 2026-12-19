@@ -40,6 +40,11 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
 
     def __init__(self, connection_factory) -> None:
         self._connection_factory = connection_factory
+        self._slot_repository = None
+
+    def set_execution_slot_repository(self, repository) -> None:
+        """绑定 slot 仓储，以验证同一 PER_USER SandboxInstance 的 sibling Workspace 访问。"""
+        self._slot_repository = repository
 
     @contextmanager
     def _transaction(self) -> Iterator[tuple[Any, Any]]:
@@ -166,6 +171,43 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
             )
         return self.get_workspace(identity, workspace_id)
 
+    def release_superseded_run_leases(
+        self, identity: IdentityContext, run_id: str, current_worker_id: str,
+    ) -> int:
+        """Run 尚未启动且已被新 Worker 领取时，清除同 Run 旧 Worker 的预启动锁。"""
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "SELECT workspace_id FROM conversation_workspaces WHERE platform_id=%s AND tenant_id=%s "
+                "AND status='LEASED' AND lease_run_id=%s AND lease_worker_id<>%s FOR UPDATE",
+                (*self._scope(identity), run_id, current_worker_id),
+            )
+            rows = cursor.fetchall()
+            for (workspace_id,) in rows:
+                cursor.execute(
+                    "UPDATE conversation_workspaces SET status='READY',lease_run_id=NULL,"
+                    "lease_worker_id=NULL,lease_expires_at=NULL WHERE platform_id=%s AND tenant_id=%s "
+                    "AND workspace_id=%s AND status='LEASED' AND lease_run_id=%s AND lease_worker_id<>%s",
+                    (*self._scope(identity), workspace_id, run_id, current_worker_id),
+                )
+            return len(rows)
+
+    def extend_lease(
+        self, identity: IdentityContext, workspace_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, expires_at: datetime,
+    ) -> ConversationWorkspace:
+        """保留原 Run/fencing 所有者，仅延长共享 Workspace 的租期。"""
+        now = datetime.now(UTC)
+        with self._transaction() as (_, cursor):
+            workspace = self._select_workspace_for_update(cursor, identity, workspace_id)
+            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            cursor.execute(
+                "UPDATE conversation_workspaces SET lease_expires_at=GREATEST(lease_expires_at,%s) "
+                "WHERE platform_id=%s AND tenant_id=%s AND workspace_id=%s AND status='LEASED' "
+                "AND lease_run_id=%s AND lease_worker_id=%s AND lease_fencing_token=%s",
+                (expires_at, *self._scope(identity), workspace_id, run_id, worker_id, fencing_token),
+            )
+        return self.get_workspace(identity, workspace_id)
+
     def list_files(
         self, identity: IdentityContext, workspace_id: str, *, include_deleted: bool = False
     ) -> tuple[WorkspaceFileEntry, ...]:
@@ -186,8 +228,10 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
         now = datetime.now(UTC)
         with self._transaction() as (_, cursor):
             workspace = self._select_workspace_for_update(cursor, identity, workspace_id)
-            self._assert_revision(workspace, expected_revision)
-            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            shared_access = self._assert_workspace_run_access(
+                cursor, identity, workspace, run_id, worker_id, fencing_token, now,
+            )
+            self._assert_revision(workspace, expected_revision, allow_shared_sibling=shared_access)
             cursor.execute(
                 "SELECT file_id,size_bytes FROM conversation_workspace_files WHERE platform_id=%s AND tenant_id=%s "
                 "AND workspace_id=%s AND active_path_sha256=%s FOR UPDATE",
@@ -218,8 +262,10 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
         path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest()
         with self._transaction() as (_, cursor):
             workspace = self._select_workspace_for_update(cursor, identity, workspace_id)
-            self._assert_revision(workspace, expected_revision)
-            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            shared_access = self._assert_workspace_run_access(
+                cursor, identity, workspace, run_id, worker_id, fencing_token, now,
+            )
+            self._assert_revision(workspace, expected_revision, allow_shared_sibling=shared_access)
             cursor.execute(
                 f"SELECT {self._FILE_COLUMNS} FROM conversation_workspace_files WHERE platform_id=%s AND tenant_id=%s "
                 "AND workspace_id=%s AND active_path_sha256=%s AND file_state='ACTIVE' FOR UPDATE",
@@ -246,8 +292,10 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
         path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest()
         with self._transaction() as (_, cursor):
             workspace = self._select_workspace_for_update(cursor, identity, workspace_id)
-            self._assert_revision(workspace, expected_revision)
-            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            shared_access = self._assert_workspace_run_access(
+                cursor, identity, workspace, run_id, worker_id, fencing_token, now,
+            )
+            self._assert_revision(workspace, expected_revision, allow_shared_sibling=shared_access)
             cursor.execute(
                 f"SELECT {self._FILE_COLUMNS} FROM conversation_workspace_files WHERE platform_id=%s AND tenant_id=%s "
                 "AND workspace_id=%s AND relative_path=%s AND file_state='TOMBSTONED' FOR UPDATE",
@@ -308,14 +356,14 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
         return self._workspace_from_row(row)
 
     @staticmethod
-    def _assert_revision(workspace: ConversationWorkspace, expected_revision: int) -> None:
-        if workspace.manifest_revision != expected_revision:
+    def _assert_revision(
+        workspace: ConversationWorkspace, expected_revision: int, *, allow_shared_sibling: bool = False,
+    ) -> None:
+        if workspace.manifest_revision != expected_revision and not allow_shared_sibling:
             raise DomainError("WORKSPACE_REVISION_CONFLICT", "工作区文件清单已变化，请重新读取")
 
     @staticmethod
     def _assert_new_lease(workspace, run_id, worker_id, fencing_token, now) -> None:
-        if fencing_token <= workspace.lease_fencing_token:
-            raise DomainError("WORKSPACE_STALE_FENCE", "工作区租约 fencing token 已过期")
         if (
             workspace.status is ConversationWorkspaceStatus.LEASED
             and workspace.lease_expires_at is not None
@@ -323,9 +371,10 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
             and (workspace.lease_run_id, workspace.lease_worker_id) != (run_id, worker_id)
         ):
             raise DomainError("WORKSPACE_LEASE_HELD", "工作区正由其他 Run 使用")
+        if fencing_token <= workspace.lease_fencing_token:
+            raise DomainError("WORKSPACE_STALE_FENCE", "工作区租约 fencing token 已过期")
 
-    @staticmethod
-    def _assert_lease(workspace, run_id, worker_id, fencing_token, now) -> None:
+    def _assert_lease(self, workspace, run_id, worker_id, fencing_token, now) -> None:
         if (
             workspace.status is not ConversationWorkspaceStatus.LEASED
             or workspace.lease_run_id != run_id
@@ -335,6 +384,34 @@ class MySqlConversationWorkspaceRepository(ConversationWorkspaceRepository):
             or workspace.lease_expires_at <= now
         ):
             raise DomainError("WORKSPACE_STALE_FENCE", "工作区租约或 fencing token 已失效")
+
+    def _assert_workspace_run_access(
+        self, cursor, identity, workspace, run_id, worker_id, fencing_token, now,
+    ) -> bool:
+        """允许同一 PER_USER 宿主的已授权 sibling slot 使用共享 Workspace lease。"""
+        if (workspace.lease_run_id, workspace.lease_worker_id) == (run_id, worker_id):
+            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            return False
+        if (
+            workspace.status is ConversationWorkspaceStatus.LEASED
+            and workspace.lease_run_id is not None
+            and workspace.lease_worker_id is not None
+            and workspace.lease_fencing_token == fencing_token
+            and workspace.lease_expires_at is not None
+            and workspace.lease_expires_at > now
+            and self._slot_repository is not None
+            and self._slot_repository.shared_workspace_lease_allows(
+                identity,
+                workspace_id=workspace.workspace_id,
+                owner_run_id=workspace.lease_run_id,
+                owner_worker_id=workspace.lease_worker_id,
+                sibling_run_id=run_id,
+                sibling_worker_id=worker_id,
+            )
+        ):
+            return True
+        self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+        return False
 
     def _list_files_in_transaction(self, cursor, identity, workspace_id, *, include_deleted):
         query = f"SELECT {self._FILE_COLUMNS} FROM conversation_workspace_files WHERE platform_id=%s AND tenant_id=%s AND workspace_id=%s"

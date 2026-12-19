@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from agent_platform.domain.execution import RuntimeStatus, UsageRecord
 from agent_platform.domain.identity import IdentityContext
 from agent_platform.domain.observability import RunRecord, RunSnapshot
@@ -287,7 +289,9 @@ def test_worker_completion_accepts_cancelling_and_attributes_usage_to_run_submit
 
 
 def test_claim_recovers_expired_starting_or_running_run_to_unknown_without_requeue() -> None:
-    cursor = _Cursor(expired_row=("tenant-1", "run-expired", "session-expired", 12))
+    cursor = _Cursor(expired_row=(
+        "tenant-1", "run-expired", "session-expired", 12, "RUNNING", datetime.now(UTC), None,
+    ))
     connection = _Connection(cursor)
     repository = MySqlExecutionRepository(lambda: connection)
 

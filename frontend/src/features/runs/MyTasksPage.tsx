@@ -1,9 +1,9 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Modal, Spin, Tag, Typography } from 'antd'
-import { useState } from 'react'
+import { Alert, Button, InputNumber, Modal, Spin, Tag, Typography } from 'antd'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
-import { cancelRun, getPersonalRunActivity, getPersonalSandboxUsage, listActiveRuns, stopPersonalIdleSandbox, type ActiveRunSummary, type PersonalSandboxUsage } from '../../api/client'
+import { cancelRun, getPersonalRunActivity, getPersonalSandboxConcurrency, getPersonalSandboxUsage, listActiveRuns, setPersonalSandboxConcurrency, stopPersonalIdleSandbox, type ActiveRunSummary, type PersonalSandboxUsage } from '../../api/client'
 import { useTenantContext } from '../management/TenantContext'
 
 const labels = {
@@ -44,8 +44,28 @@ function PersonalTasks({ fakeUser }: { fakeUser: string }) {
   const [notice, setNotice] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null)
   const [watchId, setWatchId] = useState<string | null>(null)
   const [selectedSandbox, setSelectedSandbox] = useState<PersonalSandboxUsage['idle'][number] | null>(null)
+  const [concurrencyDraft, setConcurrencyDraft] = useState<number>(1)
   const running = useTaskGroup(fakeUser, 'running')
   const queued = useTaskGroup(fakeUser, 'queued')
+  const concurrency = useQuery({
+    queryKey: ['personal-sandbox-concurrency', fakeUser],
+    queryFn: () => getPersonalSandboxConcurrency(fakeUser),
+    refetchInterval: 10_000,
+  })
+  useEffect(() => {
+    if (concurrency.data) setConcurrencyDraft(concurrency.data.max_concurrent_runs_per_user)
+  }, [concurrency.data?.max_concurrent_runs_per_user])
+  const saveConcurrency = useMutation({
+    mutationFn: (value: number) => setPersonalSandboxConcurrency(value, fakeUser),
+    onSuccess: (value) => {
+      setConcurrencyDraft(value.max_concurrent_runs_per_user)
+      void client.setQueryData(['personal-sandbox-concurrency', fakeUser], value)
+      // 偏好更新后槽位摘要必须立即从服务端重读，避免旧 user_slot_limit 留在页面。
+      void client.invalidateQueries({ queryKey: ['personal-sandbox-usage', fakeUser] })
+      setNotice({ type: 'success', text: '个人并发偏好已保存。' })
+    },
+    onError: () => setNotice({ type: 'error', text: '并发偏好保存失败；当前任务不受影响。' }),
+  })
   const queuedIds = [...new Set(queued.data?.pages.flatMap((page) => page.items.map((row) => row.run_id)) ?? [])].sort()
   const usage = useQuery({
     queryKey: ['personal-sandbox-usage', fakeUser, queuedIds],
@@ -62,6 +82,7 @@ function PersonalTasks({ fakeUser }: { fakeUser: string }) {
   function refresh() {
     void running.refetch()
     void queued.refetch()
+    void concurrency.refetch()
     void usage.refetch()
   }
   const watched = useQuery({
@@ -121,6 +142,42 @@ function PersonalTasks({ fakeUser }: { fakeUser: string }) {
         <Button onClick={refresh} loading={running.isFetching || queued.isFetching || usage.isFetching}>刷新</Button>
       </div>
       {notice && <Alert type={notice.type} message={notice.text} showIcon />}
+      <section className="personal-tasks-group" aria-labelledby="personal-concurrency-title">
+        <Typography.Title level={4} id="personal-concurrency-title">我的并发偏好</Typography.Title>
+        {concurrency.isLoading && <Spin tip="正在读取个人并发偏好…" />}
+        {concurrency.isError && <Alert type="warning" showIcon message="个人并发偏好读取失败。"
+          action={<Button onClick={() => void concurrency.refetch()}>重试</Button>} />}
+        {concurrency.data && <>
+          <div className="workbench-queue-item">
+            <div className="workbench-queue-item-main">
+              <strong>期望并发 Run 槽位</strong>
+              <Typography.Text type="secondary">
+                {concurrency.data.provider_concurrency_enabled
+                  ? `当前生效上限 ${concurrency.data.effective_limit}。`
+                  : '当前 Provider 尚未通过并发隔离验收，保持串行执行。'}
+              </Typography.Text>
+            </div>
+            <div className="personal-tasks-actions">
+              <InputNumber aria-label="期望并发 Run 槽位" min={1} max={10}
+                value={concurrencyDraft}
+                onChange={(value) => setConcurrencyDraft(value ?? 1)}
+                disabled={!concurrency.data.provider_concurrency_enabled || concurrency.isFetching}
+                style={{ width: 100 }} />
+              <Button type="primary" onClick={() => saveConcurrency.mutate(concurrencyDraft)}
+                loading={saveConcurrency.isPending}
+                disabled={!concurrency.data.provider_concurrency_enabled || concurrency.isFetching}>
+                保存偏好
+              </Button>
+            </div>
+          </div>
+          {usage.data && <Typography.Text type="secondary">
+            当前 Run 槽位 {usage.data.user_active_slots ?? 0} / {usage.data.user_slot_limit ?? concurrency.data.effective_limit}
+            {usage.data.slot_waiting_run_ids?.length
+              ? ` · ${usage.data.slot_waiting_run_ids.length} 项等待并发槽位`
+              : ''}
+          </Typography.Text>}
+        </>}
+      </section>
       {finished && <Alert showIcon type={status === 'UNKNOWN' ? 'warning' : 'info'}
         message={status === 'CANCELLED' ? '执行已取消。' : status === 'UNKNOWN' ? '无法确认执行结果，请联系管理员对账。' : '任务已结束，请查看对话结果。'} />}
       {watchId && watched.isError && <Alert type="warning" message="暂时无法确认停止结果。" action={<Button onClick={() => void watched.refetch()}>重试</Button>} />}
@@ -167,7 +224,9 @@ function PersonalTasks({ fakeUser }: { fakeUser: string }) {
                   <strong>{row.conversation_title || row.employee_name}</strong>
                   <Tag color={row.status === 'QUEUED' || row.status === 'CANCELLING' ? 'warning' : 'success'}>
                     {row.status === 'QUEUED'
-                      ? usage.data?.waiting.some((entry) => entry.run_id === row.run_id)
+                      ? row.queued_wait_reason === 'SANDBOX_SLOT_LIMIT_REACHED'
+                        ? '等待用户并发槽位'
+                        : usage.data?.waiting.some((entry) => entry.run_id === row.run_id)
                         ? '等待沙箱额度'
                         : row.requires_sandbox === false ? '等待 Worker · 无需沙箱' : '等待调度'
                       : labels[row.status]}
@@ -186,6 +245,8 @@ function PersonalTasks({ fakeUser }: { fakeUser: string }) {
                 )}
                 {group === 'queued' && row.requires_sandbox === false &&
                   <Typography.Text type="secondary">此任务不需要沙箱；正在等待 Worker 领取。</Typography.Text>}
+                {group === 'queued' && row.queued_wait_reason === 'SANDBOX_SLOT_LIMIT_REACHED' &&
+                  <Typography.Text type="warning">本人并发槽位已占满；当前 Run 保持排队，已有执行不会被中断。</Typography.Text>}
               </div>
               <div className="personal-tasks-actions">
                 {row.conversation_id && <Button onClick={() => navigate(conversationPath(row.employee_id, row.conversation_id!))}>查看对话</Button>}

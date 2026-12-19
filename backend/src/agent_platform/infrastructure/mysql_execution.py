@@ -1220,7 +1220,18 @@ class MySqlExecutionRepository:
                 "AND si.tenant_id=r.tenant_id "
                 "AND si.scope_key_hash=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_scope_key_hash')) "
                 "AND si.policy_fingerprint=JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.sandbox_policy_fingerprint')) "
-                "AND si.status IN ('PROVISIONING','RUNNING','STOPPING','UNKNOWN'))) "
+                "AND si.status IN ('PROVISIONING','RUNNING','STOPPING','UNKNOWN') "
+                "AND NOT (si.status='RUNNING' AND si.current_run_id IS NULL "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.reuse_scope'))='PER_USER' "
+                "AND EXISTS (SELECT 1 FROM user_sandbox_concurrency_preferences pref "
+                "WHERE pref.platform_id=r.platform_id AND pref.tenant_id=r.tenant_id "
+                "AND pref.user_id=r.submitted_by_user_id AND pref.max_concurrent_runs>1 "
+                "AND (SELECT COUNT(*) FROM sandbox_execution_slots slot "
+                "WHERE slot.platform_id=si.platform_id AND slot.tenant_id=si.tenant_id "
+                "AND slot.sandbox_instance_id=si.sandbox_instance_id "
+                "AND slot.state IN ('PROVISIONING','RUNNING','STOPPING','UNKNOWN') "
+                "AND (slot.state IN ('STOPPING','UNKNOWN') OR slot.lease_expires_at>CURRENT_TIMESTAMP(6))) "
+                "< pref.max_concurrent_runs)))) "
                 "AND (JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode') IS NULL "
                 "OR JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode'))<>'SANDBOX_REQUIRED' "
                 "OR JSON_EXTRACT(r.snapshot_json,'$.sandbox_owner_user_hash') IS NULL "
@@ -1348,6 +1359,7 @@ class MySqlExecutionRepository:
         allowed_reasons = {
             "SANDBOX_SCOPE_OR_QUOTA_BUSY",
             "SANDBOX_QUOTA_REACHED",
+            "SANDBOX_SLOT_LIMIT_REACHED",
             "WORKSPACE_SCOPE_BUSY",
         }
         if reason not in allowed_reasons:
@@ -1543,7 +1555,7 @@ class MySqlExecutionRepository:
             cursor_db.execute(
                 "SELECT r.run_id,r.session_id," + employee_id + ",COALESCE(e.name,'数字员工'),"
                 "c.conversation_id,c.title,r.created_at,r.state,"
-                "JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode')) "
+                "JSON_UNQUOTE(JSON_EXTRACT(r.snapshot_json,'$.execution_isolation_policy.mode')),r.error_code "
                 + joins + predicates + cursor_predicate
                 + " ORDER BY r.created_at ASC,r.run_id ASC LIMIT %s",
                 (*identity_params, *cursor_params, limit),
@@ -1569,6 +1581,7 @@ class MySqlExecutionRepository:
                     requires_sandbox=(
                         str(row[8]) == "SANDBOX_REQUIRED" if row[8] is not None else None
                     ),
+                    queued_wait_reason=str(row[9]) if str(row[7]) == "QUEUED" and row[9] else None,
                 )
             )
         return tuple(summaries), total

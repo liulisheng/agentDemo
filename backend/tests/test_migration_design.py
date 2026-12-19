@@ -158,3 +158,18 @@ def test_v018_personal_run_queue_index_is_additive_and_reversible() -> None:
     assert "INSERT INTO schema_version (version) VALUES (18)" in text
     assert "DROP INDEX idx_run_submitter_queue" in rollback
     assert "DELETE FROM schema_version WHERE version = 18" in rollback
+
+
+def test_v019_execution_slots_and_preferences_have_chinese_comments_and_rollback() -> None:
+    root = Path(__file__).parents[2]
+    migration = (root / "docs/migrations/V019__sandbox_execution_slots.sql").read_text(encoding="utf-8")
+    rollback = (root / "docs/migrations/V019__sandbox_execution_slots.down.sql").read_text(encoding="utf-8")
+
+    assert "CREATE TABLE sandbox_execution_slots" in migration
+    assert "CREATE TABLE user_sandbox_concurrency_preferences" in migration
+    assert "COMMENT '" in migration
+    assert "UNIQUE KEY uq_sandbox_slot_run" in migration
+    assert "authorized_workspace_ids_json" in migration
+    assert "INSERT INTO schema_version (version) VALUES (19)" in migration
+    assert "DROP TABLE user_sandbox_concurrency_preferences" in rollback
+    assert "DROP TABLE sandbox_execution_slots" in rollback

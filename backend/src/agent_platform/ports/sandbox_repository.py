@@ -19,6 +19,10 @@ class SandboxInstanceRepository(Protocol):
         """返回本人占用数、空闲摘要和可确认的排队额度原因。"""
         ...
 
+    def get_instance(self, identity: IdentityContext, sandbox_instance_id: str) -> SandboxInstance | None:
+        """按认证租户读取宿主状态，供逐 Run 槽位回收时定位 Provider。"""
+        ...
+
     def claim_idle_for_stop(
         self, identity: IdentityContext, sandbox_instance_id: str, owner_user_hash: str
     ) -> SandboxInstance:
@@ -43,7 +47,17 @@ class SandboxInstanceRepository(Protocol):
         max_active_sandboxes_per_user: int,
         max_active_sandboxes_per_tenant: int,
         now: datetime,
+        share_running: bool = False,
     ) -> SandboxInstance | None: ...
+
+    def activate_shared_host(
+        self, identity: IdentityContext, sandbox_instance_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, now: datetime, idle_grace_seconds: int = 30,
+    ) -> SandboxInstance: ...
+
+    def mark_shared_host_active(self, identity: IdentityContext, sandbox_instance_id: str) -> None:
+        """存在有效 slot 后清除启动保护 TTL，避免运行中的宿主被误回收。"""
+        ...
 
     def mark_running(
         self,
@@ -56,6 +70,13 @@ class SandboxInstanceRepository(Protocol):
         provider_ref: str,
         now: datetime,
     ) -> SandboxInstance: ...
+
+    def attach_provider_ref(
+        self, identity: IdentityContext, sandbox_instance_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, provider_ref: str, now: datetime,
+    ) -> SandboxInstance:
+        """持久化已创建的 Provider 句柄，使启动失败的容器可以被过期回收器清理。"""
+        ...
 
     def release(
         self,

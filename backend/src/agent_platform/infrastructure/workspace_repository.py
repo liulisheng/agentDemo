@@ -27,6 +27,11 @@ class InMemoryConversationWorkspaceRepository:
         self._workspaces: dict[tuple[str, str, str], ConversationWorkspace] = {}
         self._conversation_index: dict[tuple[str, str, str], str] = {}
         self._files: dict[tuple[str, str, str, str], WorkspaceFileEntry] = {}
+        self._slot_repository = None
+
+    def set_execution_slot_repository(self, repository) -> None:
+        """绑定可信 slot lease 查询，以验证同一 PER_USER 宿主的 sibling Workspace 操作。"""
+        self._slot_repository = repository
 
     @staticmethod
     def _scope(identity: IdentityContext, workspace_id: str) -> tuple[str, str, str]:
@@ -110,8 +115,6 @@ class InMemoryConversationWorkspaceRepository:
             value = self._workspaces.get(key)
             if value is None or value.status in {ConversationWorkspaceStatus.DELETING, ConversationWorkspaceStatus.DELETED}:
                 raise DomainError("RESOURCE_NOT_FOUND", "工作区不存在", {"resource": "workspace"})
-            if fencing_token <= value.lease_fencing_token:
-                raise DomainError("WORKSPACE_STALE_FENCE", "工作区租约 fencing token 已过期")
             if (
                 value.status is ConversationWorkspaceStatus.LEASED
                 and value.lease_expires_at is not None
@@ -119,6 +122,8 @@ class InMemoryConversationWorkspaceRepository:
                 and (value.lease_run_id, value.lease_worker_id) != (run_id, worker_id)
             ):
                 raise DomainError("WORKSPACE_LEASE_HELD", "工作区正由其他 Run 使用")
+            if fencing_token <= value.lease_fencing_token:
+                raise DomainError("WORKSPACE_STALE_FENCE", "工作区租约 fencing token 已过期")
             leased = replace(
                 value,
                 status=ConversationWorkspaceStatus.LEASED,
@@ -157,6 +162,42 @@ class InMemoryConversationWorkspaceRepository:
             self._workspaces[key] = released
             return released
 
+    def release_superseded_run_leases(
+        self, identity: IdentityContext, run_id: str, current_worker_id: str,
+    ) -> int:
+        """Run 尚未启动且已被新 Worker 领取时，清除同 Run 旧 Worker 的预启动锁。"""
+        released = 0
+        with self._lock:
+            for key, workspace in tuple(self._workspaces.items()):
+                if (
+                    key[0] == identity.platform_id and key[1] == identity.tenant_id
+                    and workspace.status is ConversationWorkspaceStatus.LEASED
+                    and workspace.lease_run_id == run_id
+                    and workspace.lease_worker_id is not None
+                    and workspace.lease_worker_id != current_worker_id
+                ):
+                    self._workspaces[key] = replace(
+                        workspace, status=ConversationWorkspaceStatus.READY,
+                        lease_run_id=None, lease_worker_id=None, lease_expires_at=None,
+                        updated_at=datetime.now(UTC),
+                    )
+                    released += 1
+        return released
+
+    def extend_lease(
+        self, identity: IdentityContext, workspace_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, expires_at: datetime,
+    ) -> ConversationWorkspace:
+        """同一 per-user slot 群组中的 Run 可延长原 lease，但不能替换所有者或 fencing。"""
+        now = datetime.now(UTC)
+        with self._lock:
+            key = self._scope(identity, workspace_id)
+            current = self._workspaces.get(key)
+            self._assert_lease(current, run_id, worker_id, fencing_token, now)
+            updated = replace(current, lease_expires_at=max(current.lease_expires_at, expires_at), updated_at=now)
+            self._workspaces[key] = updated
+            return updated
+
     def list_files(
         self, identity: IdentityContext, workspace_id: str, *, include_deleted: bool = False
     ) -> tuple[WorkspaceFileEntry, ...]:
@@ -188,8 +229,10 @@ class InMemoryConversationWorkspaceRepository:
             workspace = self._workspaces.get(key)
             if workspace is None:
                 raise DomainError("RESOURCE_NOT_FOUND", "工作区不存在", {"resource": "workspace"})
-            self._assert_revision(workspace, expected_revision)
-            self._assert_lease(workspace, run_id, worker_id, fencing_token, datetime.now(UTC))
+            shared_access = self._assert_workspace_run_access(
+                identity, workspace, run_id, worker_id, fencing_token, datetime.now(UTC),
+            )
+            self._assert_revision(workspace, expected_revision, allow_shared_sibling=shared_access)
             file_key = (*key, value.file_id)
             existing = next(
                 (item for (p, t, w, _), item in self._files.items()
@@ -236,8 +279,8 @@ class InMemoryConversationWorkspaceRepository:
             workspace = self._workspaces.get(key)
             if workspace is None:
                 raise DomainError("RESOURCE_NOT_FOUND", "工作区不存在", {"resource": "workspace"})
-            self._assert_revision(workspace, expected_revision)
-            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            shared_access = self._assert_workspace_run_access(identity, workspace, run_id, worker_id, fencing_token, now)
+            self._assert_revision(workspace, expected_revision, allow_shared_sibling=shared_access)
             file_key, entry = self._find_active_file(key, normalized)
             tombstone = replace(
                 entry,
@@ -279,8 +322,8 @@ class InMemoryConversationWorkspaceRepository:
             workspace = self._workspaces.get(key)
             if workspace is None:
                 raise DomainError("RESOURCE_NOT_FOUND", "工作区不存在", {"resource": "workspace"})
-            self._assert_revision(workspace, expected_revision)
-            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            shared_access = self._assert_workspace_run_access(identity, workspace, run_id, worker_id, fencing_token, now)
+            self._assert_revision(workspace, expected_revision, allow_shared_sibling=shared_access)
             tombstone = next(
                 (
                     (file_key, item) for file_key, item in self._files.items()
@@ -342,13 +385,14 @@ class InMemoryConversationWorkspaceRepository:
             return tuple(expired)
 
     @staticmethod
-    def _assert_revision(workspace: ConversationWorkspace, expected_revision: int) -> None:
-        if workspace.manifest_revision != expected_revision:
+    def _assert_revision(
+        workspace: ConversationWorkspace, expected_revision: int, *, allow_shared_sibling: bool = False,
+    ) -> None:
+        if workspace.manifest_revision != expected_revision and not allow_shared_sibling:
             raise DomainError("WORKSPACE_REVISION_CONFLICT", "工作区文件清单已变化，请重新读取")
 
-    @staticmethod
     def _assert_lease(
-        workspace: ConversationWorkspace,
+        self, workspace: ConversationWorkspace,
         run_id: str,
         worker_id: str,
         fencing_token: int,
@@ -363,6 +407,30 @@ class InMemoryConversationWorkspaceRepository:
             or workspace.lease_expires_at <= now
         ):
             raise DomainError("WORKSPACE_STALE_FENCE", "工作区租约或 fencing token 已失效")
+
+    def _assert_workspace_run_access(
+        self, identity, workspace, run_id, worker_id, fencing_token, now,
+    ) -> bool:
+        if (workspace.lease_run_id, workspace.lease_worker_id) == (run_id, worker_id):
+            self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+            return False
+        if (
+            workspace.status is ConversationWorkspaceStatus.LEASED
+            and workspace.lease_run_id is not None
+            and workspace.lease_worker_id is not None
+            and workspace.lease_fencing_token == fencing_token
+            and workspace.lease_expires_at is not None
+            and workspace.lease_expires_at > now
+            and self._slot_repository is not None
+            and self._slot_repository.shared_workspace_lease_allows(
+                identity, workspace_id=workspace.workspace_id,
+                owner_run_id=workspace.lease_run_id, owner_worker_id=workspace.lease_worker_id,
+                sibling_run_id=run_id, sibling_worker_id=worker_id,
+            )
+        ):
+            return True
+        self._assert_lease(workspace, run_id, worker_id, fencing_token, now)
+        return False
 
     def _find_active_file(
         self, key: tuple[str, str, str], relative_path: str

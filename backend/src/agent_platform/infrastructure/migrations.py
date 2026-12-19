@@ -141,6 +141,13 @@ V017_DEPLOYMENT_COLUMNS = frozenset({"execution_isolation_policy_json"})
 V017_DEFAULT_COLUMNS = frozenset({"policy_version", "policy_json", "created_by"})
 V017_SANDBOX_COLUMNS = frozenset({"owner_user_hash", "scope_type", "scope_key_hash", "policy_fingerprint", "policy_version", "provider_kind", "runtime_class", "provider_ref", "status", "current_run_id", "current_worker_id", "fencing_token", "lease_expires_at", "idle_expires_at"})
 V018_RUN_INDEXES = frozenset({"idx_run_submitter_queue"})
+V019_SENTINEL_OBJECTS = frozenset({"sandbox_execution_slots", "user_sandbox_concurrency_preferences"})
+V019_SLOT_COLUMNS = frozenset({
+    "platform_id", "tenant_id", "slot_id", "sandbox_instance_id", "run_id", "session_id", "worker_id",
+    "fencing_token", "state", "lease_expires_at", "provider_slot_ref",
+    "authorized_workspace_ids_json",
+})
+V019_PREFERENCE_COLUMNS = frozenset({"platform_id", "tenant_id", "user_id", "max_concurrent_runs", "created_at", "updated_at"})
 V001_SENTINEL_OBJECTS = frozenset(
     {"schema_version", "platforms", "tenants", "users", "sessions", "runs", "audit_events"}
 )
@@ -480,6 +487,7 @@ class MigrationPreflight:
                     | V015_SENTINEL_OBJECTS
                     | V016_SENTINEL_OBJECTS
                     | V017_SENTINEL_OBJECTS
+                    | V019_SENTINEL_OBJECTS
                 )
                 or baseline.schema_columns.get("skill_versions", frozenset()).intersection(
                     V005_SKILL_COLUMNS
@@ -1041,6 +1049,37 @@ class MigrationPreflight:
                 PreflightAction.BLOCK_PARTIAL_MIGRATION,
                 current,
                 errors=("partial_v017_schema:" + ",".join(missing),),
+            )
+        found_v019_objects = baseline.schema_objects.intersection(V019_SENTINEL_OBJECTS)
+        slot_columns = baseline.schema_columns.get("sandbox_execution_slots", frozenset())
+        preference_columns = baseline.schema_columns.get("user_sandbox_concurrency_preferences", frozenset())
+        complete_v019 = (
+            found_v019_objects == V019_SENTINEL_OBJECTS
+            and V019_SLOT_COLUMNS.issubset(slot_columns)
+            and V019_PREFERENCE_COLUMNS.issubset(preference_columns)
+        )
+        found_any_v019 = bool(
+            found_v019_objects
+            or slot_columns.intersection(V019_SLOT_COLUMNS)
+            or preference_columns.intersection(V019_PREFERENCE_COLUMNS)
+        )
+        if found_any_v019 and not complete_v019:
+            missing = sorted(V019_SENTINEL_OBJECTS.difference(found_v019_objects))
+            missing.extend("sandbox_execution_slots." + column for column in sorted(V019_SLOT_COLUMNS.difference(slot_columns)))
+            missing.extend("user_sandbox_concurrency_preferences." + column for column in sorted(V019_PREFERENCE_COLUMNS.difference(preference_columns)))
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION, current,
+                errors=("partial_v019_schema:" + ",".join(missing),),
+            )
+        if complete_v019 and (current is None or current < 19):
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION, current,
+                errors=("v019_objects_present_without_schema_version",),
+            )
+        if current is not None and current >= 19 and not complete_v019:
+            return MigrationPreflightResult(
+                PreflightAction.BLOCK_PARTIAL_MIGRATION, current,
+                errors=("partial_v019_schema:missing_slot_or_preference_objects",),
             )
         if complete_v014 and (current is None or current < 14):
             return MigrationPreflightResult(

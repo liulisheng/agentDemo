@@ -217,6 +217,7 @@ class RunWorker:
             self._maintain_lease(
                 identity,
                 claim,
+                prepared_sandbox,
                 session,
                 execution_task,
                 stop_heartbeat,
@@ -412,6 +413,7 @@ class RunWorker:
         self,
         identity: IdentityContext,
         claim: RunClaim,
+        prepared_sandbox: object | None,
         session: object,
         execution_task: asyncio.Task[object],
         stop: asyncio.Event,
@@ -441,6 +443,16 @@ class RunWorker:
                 lease_lost.set()
                 await self._lose_lease(identity, claim, session, execution_task)
                 return
+            renew_slot = getattr(self.control_plane, "renew_prepared_sandbox_slot", None)
+            if prepared_sandbox is not None and callable(renew_slot):
+                slot_renewed = renew_slot(
+                    identity, prepared_sandbox, worker_id=claim.worker_id,
+                    lease_seconds=self.lease_seconds,
+                )
+                if not slot_renewed:
+                    lease_lost.set()
+                    await self._lose_lease(identity, claim, session, execution_task)
+                    return
             if current.status is RuntimeStatus.CANCELLING:
                 await self._cancel_run(identity, claim, session, execution_task, lease_lost)
                 return

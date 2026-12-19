@@ -795,6 +795,28 @@ def test_mysql_sandbox_instances_serialize_reuse_and_fence_stale_workers(mysql_c
         provider_ref="container:opaque",
     )
     assert stopped.status == "STOPPED"
+    post_reclaim_claim = execution_repository.claim_next_queued_run(
+        identity.platform_id, "worker-post-reclaim", lease_seconds=300,
+    )
+    assert post_reclaim_claim is not None and post_reclaim_claim.run_id == run_b
+    retried_after_reclaim = repository.reserve(
+        identity,
+        owner_user_hash=owner_hash,
+        scope_type=SandboxReuseScope.PER_CONVERSATION,
+        scope_key_hash=sha256_scope_key(identity.tenant_id, "conversation", "conversation-b"),
+        policy_fingerprint=fingerprint,
+        policy_version=policy.version,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=run_b,
+        worker_id="worker-after-reclaim",
+        lease_expires_at=now + timedelta(minutes=8),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=5,
+        now=now + timedelta(minutes=7),
+    )
+    assert retried_after_reclaim is not None
 
 def test_v017_execution_isolation_schema_has_tenant_keys_and_chinese_comments(mysql_catalog_database) -> None:
     """使用 information_schema 锁定本 change 新增对象的租户边界与中文元数据。"""
@@ -833,3 +855,379 @@ def test_v017_execution_isolation_schema_has_tenant_keys_and_chinese_comments(my
     finally:
         cursor.close()
         connection.close()
+
+
+def test_mysql_execution_slot_claim_is_atomic_and_session_scoped(mysql_catalog_database) -> None:
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime, timedelta
+
+    from agent_platform.adapters.identity.fake import FakeIdentityProvider
+    from agent_platform.domain.common import generate_database_id
+    from agent_platform.domain.execution_isolation import SandboxReuseScope
+    from agent_platform.domain.identity import IdentityContext
+    from agent_platform.domain.sandbox import sha256_scope_key
+    from agent_platform.infrastructure.mysql_execution_slot_repository import (
+        MySqlSandboxExecutionSlotRepository,
+    )
+    from agent_platform.infrastructure.mysql_sandbox_repository import (
+        MySqlSandboxInstanceRepository,
+    )
+
+    database, config = mysql_catalog_database
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    worker_identity = IdentityContext(
+        identity.platform_id, identity.tenant_id, "worker-slot-test", frozenset(), auth_source="worker",
+    )
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    sandbox_repository = MySqlSandboxInstanceRepository(connection_factory)
+    slot_repository = MySqlSandboxExecutionSlotRepository(connection_factory)
+    now = datetime.now(UTC)
+    bootstrap_run_id = generate_database_id()
+    bootstrap_session_id = generate_database_id()
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO user_sandbox_concurrency_preferences "
+            "(platform_id,tenant_id,user_id,max_concurrent_runs) VALUES (%s,%s,%s,2)",
+            (identity.platform_id, identity.tenant_id, identity.user_id),
+        )
+        cursor.execute(
+            "INSERT INTO sessions (platform_id,tenant_id,session_id,user_id,engine_name,engine_session_id,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,'ACTIVE')",
+            (identity.platform_id, identity.tenant_id, bootstrap_session_id, identity.user_id,
+             "fake", "slot-bootstrap-" + bootstrap_session_id),
+        )
+        cursor.execute(
+            "INSERT INTO runs (platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state,submitted_by_user_id) "
+            "VALUES (%s,%s,%s,%s,%s,%s,'STARTING',%s)",
+            (identity.platform_id, identity.tenant_id, bootstrap_run_id, bootstrap_session_id,
+             "slot-bootstrap-" + bootstrap_run_id, "d" * 64, identity.user_id),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    instance = sandbox_repository.reserve(
+        identity,
+        owner_user_hash=sha256_scope_key(identity.tenant_id, identity.user_id),
+        scope_type=SandboxReuseScope.PER_USER,
+        scope_key_hash=sha256_scope_key(identity.tenant_id, "user", identity.user_id),
+        policy_fingerprint=sha256_scope_key("slot-policy"),
+        policy_version=1,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=bootstrap_run_id,
+        worker_id="slot-bootstrap-worker",
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=5,
+        now=now,
+    )
+    assert instance is not None
+    instance = sandbox_repository.mark_running(
+        identity,
+        instance.sandbox_instance_id,
+        run_id=instance.current_run_id or "",
+        worker_id=instance.current_worker_id or "",
+        fencing_token=instance.fencing_token,
+        provider_ref="provider-opaque-slot-test",
+        now=now,
+    )
+    instance = sandbox_repository.activate_shared_host(
+        identity, instance.sandbox_instance_id,
+        run_id=instance.current_run_id or "", worker_id=instance.current_worker_id or "",
+        fencing_token=instance.fencing_token, now=now,
+    )
+    second_reservation = sandbox_repository.reserve(
+        identity,
+        owner_user_hash=sha256_scope_key(identity.tenant_id, identity.user_id),
+        scope_type=SandboxReuseScope.PER_USER,
+        scope_key_hash=sha256_scope_key(identity.tenant_id, "user", identity.user_id),
+        policy_fingerprint=sha256_scope_key("slot-policy"),
+        policy_version=1,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=generate_database_id(),
+        worker_id="second-run-worker",
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=5,
+        now=now,
+        share_running=True,
+    )
+    assert second_reservation is not None
+    assert second_reservation.sandbox_instance_id == instance.sandbox_instance_id
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT COUNT(*) FROM sandbox_instances WHERE platform_id=%s AND tenant_id=%s "
+            "AND owner_user_hash=%s AND status IN ('PROVISIONING','RUNNING','IDLE','STOPPING','UNKNOWN')",
+            (identity.platform_id, identity.tenant_id, sha256_scope_key(identity.tenant_id, identity.user_id)),
+        )
+        assert cursor.fetchone()[0] == 1
+    finally:
+        cursor.close()
+        connection.close()
+    expires = now + timedelta(minutes=1)
+    run_ids = (generate_database_id(), generate_database_id())
+    session_ids = (generate_database_id(), generate_database_id())
+    authorized_workspace_id = generate_database_id()
+    scope_hash = sha256_scope_key(identity.tenant_id, "user", identity.user_id)
+    policy_hash = sha256_scope_key("slot-policy")
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        for index, (run_id, session_id) in enumerate(zip(run_ids, session_ids, strict=True)):
+            cursor.execute(
+                "INSERT INTO sessions (platform_id,tenant_id,session_id,user_id,engine_name,engine_session_id,status) "
+                "VALUES (%s,%s,%s,%s,%s,%s,'ACTIVE')",
+                (identity.platform_id, identity.tenant_id, session_id, identity.user_id,
+                 "fake", f"slot-concurrent-{index}-{session_id}"),
+            )
+            snapshot = {
+                "sandbox_scope_key_hash": scope_hash,
+                "sandbox_policy_fingerprint": policy_hash,
+                "execution_isolation_policy": {"reuse_scope": "PER_USER"},
+            }
+            cursor.execute(
+                "INSERT INTO runs (platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state,"
+                "worker_id,fencing_token,submitted_by_user_id,snapshot_json) "
+                "VALUES (%s,%s,%s,%s,%s,%s,'RUNNING',%s,1,%s,%s)",
+                (identity.platform_id, identity.tenant_id, run_id, session_id, f"slot-idem-{index}",
+                 "e" * 64, f"slot-worker-{index + 1}", identity.user_id, json.dumps(snapshot)),
+            )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+
+    def claim(index: int):
+        zero_index = index - 1
+        return slot_repository.claim(
+            worker_identity,
+            sandbox_instance_id=instance.sandbox_instance_id,
+            run_id=run_ids[zero_index],
+            session_id=session_ids[zero_index],
+            worker_id=f"slot-worker-{index}",
+            max_slots=2,
+            lease_expires_at=expires,
+            owner_user_id=identity.user_id,
+            authorized_workspace_ids=(authorized_workspace_id,),
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        grants = list(pool.map(claim, (1, 2)))
+    assert all(grant is not None for grant in grants)
+    assert len({grant.sandbox_instance_id for grant in grants if grant is not None}) == 1
+    assert grants[0].slot_id != grants[1].slot_id
+    leases = [grant for grant in grants if grant is not None]
+    for lease, worker in zip(leases, ("slot-worker-1", "slot-worker-2"), strict=True):
+        assert slot_repository.bind_provider_slot(
+            identity, lease, worker_id=worker, fencing_token=lease.fencing_token,
+            provider_slot_ref=(worker + "-opaque").encode(),
+        )
+    assert slot_repository.active_workspace_ids(
+        identity, instance.sandbox_instance_id,
+    ) == frozenset({authorized_workspace_id})
+    assert slot_repository.shared_workspace_lease_allows(
+        identity,
+        workspace_id=authorized_workspace_id,
+        owner_run_id=run_ids[0],
+        owner_worker_id="slot-worker-1",
+        sibling_run_id=run_ids[1],
+        sibling_worker_id="slot-worker-2",
+    )
+
+    # 即使异常状态中出现同用户第二个宿主，用户偏好仍是全局额度，不能每个宿主各领两个槽位。
+    extra_run_id, extra_session_id = generate_database_id(), generate_database_id()
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO sessions (platform_id,tenant_id,session_id,user_id,engine_name,engine_session_id,status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,'ACTIVE')",
+            (identity.platform_id, identity.tenant_id, extra_session_id, identity.user_id,
+             "fake", "slot-extra-" + extra_session_id),
+        )
+        cursor.execute(
+            "INSERT INTO runs (platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state,"
+            "worker_id,fencing_token,submitted_by_user_id,snapshot_json) "
+            "VALUES (%s,%s,%s,%s,%s,%s,'RUNNING',%s,1,%s,%s)",
+            (identity.platform_id, identity.tenant_id, extra_run_id, extra_session_id,
+             "slot-extra-" + extra_run_id, "f" * 64, "slot-extra-worker", identity.user_id,
+             json.dumps({"sandbox_scope_key_hash": scope_hash, "sandbox_policy_fingerprint": "x" * 64,
+                         "execution_isolation_policy": {"reuse_scope": "PER_USER"}})),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    extra_host = sandbox_repository.reserve(
+        identity,
+        owner_user_hash=sha256_scope_key(identity.tenant_id, identity.user_id),
+        scope_type=SandboxReuseScope.PER_USER,
+        scope_key_hash=scope_hash,
+        policy_fingerprint=sha256_scope_key("different-policy"),
+        policy_version=1,
+        provider_kind="DOCKER",
+        runtime_class="default",
+        run_id=extra_run_id,
+        worker_id="slot-extra-worker",
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=3,
+        max_active_sandboxes_per_tenant=5,
+        now=now,
+    )
+    assert extra_host is not None and extra_host.sandbox_instance_id != instance.sandbox_instance_id
+    extra_host = sandbox_repository.mark_running(
+        identity, extra_host.sandbox_instance_id, run_id=extra_run_id, worker_id="slot-extra-worker",
+        fencing_token=extra_host.fencing_token, provider_ref="extra-host-ref", now=now,
+    )
+    assert slot_repository.idle_host_if_empty(
+        identity, extra_host.sandbox_instance_id, idle_expires_at=None,
+    ) == ("RUNNING", "extra-host-ref")
+    extra_host = sandbox_repository.activate_shared_host(
+        identity, extra_host.sandbox_instance_id, run_id=extra_run_id, worker_id="slot-extra-worker",
+        fencing_token=extra_host.fencing_token, now=now,
+    )
+    assert slot_repository.claim(
+        worker_identity, sandbox_instance_id=extra_host.sandbox_instance_id, run_id=extra_run_id,
+        session_id=extra_session_id, worker_id="slot-extra-worker", max_slots=2,
+        lease_expires_at=expires, owner_user_id=identity.user_id,
+    ) is None
+    assert not slot_repository.shared_workspace_lease_allows(
+        identity,
+        workspace_id=generate_database_id(),
+        owner_run_id=run_ids[0],
+        owner_worker_id="slot-worker-1",
+        sibling_run_id=run_ids[1],
+        sibling_worker_id="slot-worker-2",
+    )
+    assert slot_repository.mark_unknown(
+        identity, leases[1], worker_id="slot-worker-2", fencing_token=leases[1].fencing_token,
+    )
+    fenced = slot_repository.fence_expired(
+        now=expires + timedelta(seconds=1), worker_id="slot-reclaimer",
+        platform_id=identity.platform_id,
+    )
+    assert len(fenced) == 2
+    assert all(lease.fencing_token == 2 and lease.worker_id == "slot-reclaimer" for lease in fenced)
+    assert not slot_repository.renew(
+        identity, leases[0], worker_id="slot-worker-1", fencing_token=leases[0].fencing_token,
+        lease_expires_at=expires + timedelta(minutes=1),
+    )
+    first_release = slot_repository.release_shared_slot(
+        identity, fenced[0], worker_id="slot-reclaimer", fencing_token=fenced[0].fencing_token,
+        idle_expires_at=None,
+    )
+    assert first_release[0] == "RUNNING"
+    last_release = slot_repository.release_shared_slot(
+        identity, fenced[1], worker_id="slot-reclaimer", fencing_token=fenced[1].fencing_token,
+        idle_expires_at=None,
+    )
+    assert last_release[0] == "STOPPING"
+    sandbox_repository.mark_stopped(
+        identity, instance.sandbox_instance_id, provider_ref="provider-opaque-slot-test",
+    )
+    orphaned_token = leases[0].fencing_token + 2
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "UPDATE sandbox_execution_slots SET state='UNKNOWN',worker_id=%s,fencing_token=%s,"
+            "lease_expires_at=NULL,provider_slot_ref=%s WHERE platform_id=%s AND tenant_id=%s AND slot_id=%s",
+            ("stale-reclaimer", orphaned_token, b"stopped-orphan-ref", identity.platform_id,
+             identity.tenant_id, leases[0].slot_id),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    orphaned = slot_repository.fence_expired(
+        now=expires + timedelta(minutes=2), worker_id="replacement-reclaimer",
+        platform_id=identity.platform_id,
+    )
+    recovered = next(item for item in orphaned if item.slot_id == leases[0].slot_id)
+    assert recovered.state.value == "STOPPING"
+    assert recovered.fencing_token == orphaned_token + 1
+    assert slot_repository.release_shared_slot(
+        identity, recovered, worker_id="replacement-reclaimer",
+        fencing_token=recovered.fencing_token, idle_expires_at=None,
+    ) == ("STOPPED", None)
+
+    # 偏好改为 1 后，即使 Provider/claim 传入 2，第二个 Run 也只能排队，不会得到 Provider 槽位。
+    single_run = generate_database_id()
+    single_session = generate_database_id()
+    waiting_run = generate_database_id()
+    waiting_session = generate_database_id()
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "UPDATE user_sandbox_concurrency_preferences SET max_concurrent_runs=1 "
+            "WHERE platform_id=%s AND tenant_id=%s AND user_id=%s",
+            (identity.platform_id, identity.tenant_id, identity.user_id),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    single_slot = slot_repository.claim(
+        worker_identity, sandbox_instance_id=extra_host.sandbox_instance_id, run_id=single_run,
+        session_id=single_session, worker_id="single-slot-worker", max_slots=2,
+        lease_expires_at=expires, owner_user_id=identity.user_id,
+    )
+    assert single_slot is not None
+    assert slot_repository.claim(
+        worker_identity, sandbox_instance_id=extra_host.sandbox_instance_id, run_id=waiting_run,
+        session_id=waiting_session, worker_id="waiting-slot-worker", max_slots=2,
+        lease_expires_at=expires, owner_user_id=identity.user_id,
+    ) is None
+
+    legacy_token = recovered.fencing_token + 2
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "UPDATE sandbox_instances SET status='RUNNING',provider_ref=%s,current_run_id=%s,"
+            "current_worker_id=%s,fencing_token=fencing_token+1,lease_expires_at=%s,idle_expires_at=NULL "
+            "WHERE platform_id=%s AND tenant_id=%s AND sandbox_instance_id=%s",
+            ("provider-opaque-slot-test", run_ids[0], "legacy-worker", expires,
+             identity.platform_id, identity.tenant_id, instance.sandbox_instance_id),
+        )
+        cursor.execute(
+            "UPDATE runs SET state='UNKNOWN',worker_id=NULL,lease_expires_at=NULL "
+            "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s",
+            (identity.platform_id, identity.tenant_id, run_ids[0]),
+        )
+        cursor.execute(
+            "UPDATE sandbox_execution_slots SET state='UNKNOWN',worker_id=%s,fencing_token=%s,"
+            "provider_slot_ref=%s,lease_expires_at=NULL WHERE platform_id=%s AND tenant_id=%s AND slot_id=%s",
+            ("legacy-reclaimer", legacy_token, b"legacy-stopped-child", identity.platform_id,
+             identity.tenant_id, leases[0].slot_id),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    legacy_fence = slot_repository.fence_expired(
+        now=expires + timedelta(minutes=3), worker_id="replacement-reclaimer",
+        platform_id=identity.platform_id,
+    )
+    legacy_slot = next(item for item in legacy_fence if item.slot_id == leases[0].slot_id)
+    assert slot_repository.release_shared_slot(
+        identity, legacy_slot, worker_id="replacement-reclaimer",
+        fencing_token=legacy_slot.fencing_token, idle_expires_at=None,
+    ) == ("STOPPING", "provider-opaque-slot-test")
+    stopped_host = sandbox_repository.get_instance(identity, instance.sandbox_instance_id)
+    assert stopped_host.status.value == "STOPPING"
+    assert stopped_host.current_run_id is None and stopped_host.current_worker_id is None
+    sandbox_repository.mark_stopped(
+        identity, instance.sandbox_instance_id, provider_ref="provider-opaque-slot-test",
+    )

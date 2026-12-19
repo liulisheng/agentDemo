@@ -14,7 +14,9 @@ const { api, identity } = vi.hoisted(() => ({
     listConversations: vi.fn(),
     listActiveRuns: vi.fn(),
     getPersonalRunActivity: vi.fn(),
+    getPersonalSandboxConcurrency: vi.fn(),
     getPersonalSandboxUsage: vi.fn(),
+    setPersonalSandboxConcurrency: vi.fn(),
     cancelRun: vi.fn(),
     createSession: vi.fn(),
     createConversation: vi.fn(),
@@ -72,7 +74,13 @@ beforeEach(() => {
   api.listConversationArtifacts.mockResolvedValue({ items: [], next_cursor: null })
   api.listActiveRuns.mockResolvedValue({ items: [], next_cursor: null, total: 0 })
   api.getPersonalRunActivity.mockResolvedValue({ id: 'run-queued-1', status: 'CANCELLED' })
+  api.getPersonalSandboxConcurrency.mockResolvedValue({
+    max_concurrent_runs_per_user: 1, effective_limit: 1, provider_concurrency_enabled: false,
+  })
   api.getPersonalSandboxUsage.mockResolvedValue({ used: 0, idle: [], waiting: [] })
+  api.setPersonalSandboxConcurrency.mockResolvedValue({
+    max_concurrent_runs_per_user: 1, effective_limit: 1, provider_concurrency_enabled: false,
+  })
   api.cancelRun.mockResolvedValue({ id: 'run-queued-1', session_id: 'session-queued-1', status: 'cancelled', result: '', snapshot: { employee_version: 1, skill_ids: [], tool_ids: [] } })
   api.previewArtifact.mockResolvedValue({ artifact_id: 'artifact-1', filename: 'report.md', content: '预览内容' })
   api.downloadArtifact.mockResolvedValue(new Blob(['file']))
@@ -247,8 +255,105 @@ test('shows a retryable queue error instead of an empty state', async () => {
   expect(await screen.findByText('任务列表读取失败，已有数据可能尚未更新。')).toBeInTheDocument()
   expect(screen.queryByText('当前没有排队任务')).not.toBeInTheDocument()
 
-  await user.click(screen.getAllByRole('button', { name: '重试' })[0])
+  await user.click(screen.getAllByRole('button', { name: /重\s*试/ })[0])
   expect(await screen.findByText('当前没有排队任务')).toBeInTheDocument()
+})
+
+test('shows slot usage and distinguishes slot waiting from Worker waiting', async () => {
+  baseApiState()
+  api.getPersonalSandboxConcurrency.mockResolvedValue({
+    max_concurrent_runs_per_user: 2, effective_limit: 2, provider_concurrency_enabled: true,
+  })
+  api.listActiveRuns.mockImplementation(async ({ group }: { group: string }) => ({
+    items: group === 'running' ? [{
+      run_id: 'run-slot-active', status: 'RUNNING', session_id: 'session-slot-active',
+      employee_id: 'employee-1', employee_name: '海豚调度数仓开发', conversation_id: 'conversation-slot-active',
+      conversation_title: '活动槽位对话', created_at: new Date().toISOString(), requires_sandbox: true,
+    }] : [{
+      run_id: 'run-slot-waiting', status: 'QUEUED', session_id: 'session-slot-waiting',
+      employee_id: 'employee-1', employee_name: '海豚调度数仓开发', conversation_id: 'conversation-slot-waiting',
+      conversation_title: '等待槽位对话', created_at: new Date().toISOString(), requires_sandbox: true,
+      queued_wait_reason: 'SANDBOX_SLOT_LIMIT_REACHED',
+    }],
+    next_cursor: null,
+    total: 1,
+  }))
+  api.getPersonalSandboxUsage.mockResolvedValue({
+    used: 1, idle: [], waiting: [], user_active_slots: 1, user_slot_limit: 2,
+    slot_waiting_run_ids: ['run-slot-waiting'],
+  })
+
+  renderPage(<MyTasksPage />)
+
+  expect(await screen.findByText('当前生效上限 2。')).toBeInTheDocument()
+  expect(await screen.findByText(/当前 Run 槽位 1 \/ 2/)).toBeInTheDocument()
+  expect(await screen.findByText('等待用户并发槽位')).toBeInTheDocument()
+  expect(screen.getByText('本人并发槽位已占满；当前 Run 保持排队，已有执行不会被中断。')).toBeInTheDocument()
+})
+
+test('keeps concurrency preference disabled until provider isolation is accepted', async () => {
+  baseApiState()
+  const user = userEvent.setup()
+  renderPage(<MyTasksPage />)
+
+  const input = await screen.findByRole('spinbutton', { name: '期望并发 Run 槽位' })
+  expect(input).toBeDisabled()
+  expect(screen.getByRole('button', { name: '保存偏好' })).toBeDisabled()
+  expect(api.setPersonalSandboxConcurrency).not.toHaveBeenCalled()
+  await user.keyboard('{Tab}')
+})
+
+test('allows keyboard editing and saves a preference after provider isolation is accepted', async () => {
+  baseApiState()
+  api.getPersonalSandboxConcurrency.mockResolvedValue({
+    max_concurrent_runs_per_user: 1, effective_limit: 2, provider_concurrency_enabled: true,
+  })
+  api.setPersonalSandboxConcurrency.mockResolvedValue({
+    max_concurrent_runs_per_user: 2, effective_limit: 2, provider_concurrency_enabled: true,
+  })
+  const user = userEvent.setup()
+  renderPage(<MyTasksPage />)
+
+  const input = await screen.findByRole('spinbutton', { name: '期望并发 Run 槽位' })
+  expect(input).toBeEnabled()
+  input.focus()
+  await user.keyboard('{ArrowUp}')
+  await user.click(screen.getByRole('button', { name: '保存偏好' }))
+
+  await waitFor(() => expect(api.setPersonalSandboxConcurrency).toHaveBeenCalledWith(2, 'admin-local'))
+  expect(await screen.findByText('个人并发偏好已保存。')).toBeInTheDocument()
+})
+
+test('refreshes the effective slot summary immediately after saving a higher preference', async () => {
+  baseApiState()
+  api.getPersonalSandboxConcurrency.mockResolvedValue({
+    max_concurrent_runs_per_user: 1, effective_limit: 1, provider_concurrency_enabled: true,
+  })
+  api.setPersonalSandboxConcurrency.mockResolvedValue({
+    max_concurrent_runs_per_user: 5, effective_limit: 2, provider_concurrency_enabled: true,
+  })
+  let usageReads = 0
+  api.getPersonalSandboxUsage.mockImplementation(async () => {
+    usageReads += 1
+    return { used: 1, idle: [], waiting: [], user_active_slots: 0, user_slot_limit: usageReads === 1 ? 1 : 2 }
+  })
+  const user = userEvent.setup()
+  renderPage(<MyTasksPage />)
+
+  const input = await screen.findByRole('spinbutton', { name: '期望并发 Run 槽位' })
+  await waitFor(() => expect(screen.getByText('当前 Run 槽位 0 / 1')).toBeInTheDocument())
+  await user.clear(input)
+  await user.type(input, '5')
+  await user.click(screen.getByRole('button', { name: '保存偏好' }))
+
+  await waitFor(() => expect(api.setPersonalSandboxConcurrency).toHaveBeenCalledWith(5, 'admin-local'))
+  await waitFor(() => expect(screen.getByText('当前 Run 槽位 0 / 2')).toBeInTheDocument())
+  expect(screen.getByText('当前生效上限 2。')).toBeInTheDocument()
+  expect(usageReads).toBeGreaterThanOrEqual(2)
+
+  const preferenceReads = api.getPersonalSandboxConcurrency.mock.calls.length
+  await user.click(screen.getByRole('button', { name: /刷\s*新/ }))
+  await waitFor(() => expect(api.getPersonalSandboxConcurrency).toHaveBeenCalledTimes(preferenceReads + 1))
 })
 
 test('loads a later queue page and explains the Worker claim cancellation race', async () => {

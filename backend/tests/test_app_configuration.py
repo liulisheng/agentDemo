@@ -136,6 +136,7 @@ def test_deepseek_runtime_factory_uses_a_session_home_and_run_scoped_context(
     monkeypatch, tmp_path
 ) -> None:
     from types import SimpleNamespace
+    from typing import ClassVar
 
     from agent_platform.api.app import _build_runtime_adapter
     from agent_platform.ports.runtime import (
@@ -155,8 +156,11 @@ def test_deepseek_runtime_factory_uses_a_session_home_and_run_scoped_context(
             )
 
     class FakeHarness:
+        instances: ClassVar[list[object]] = []
+
         def __init__(self, **kwargs):
             self.kwargs = kwargs
+            self.instances.append(self)
 
         def start_session(self, session_id):
             return FakeSession(self, session_id)
@@ -168,6 +172,8 @@ def test_deepseek_runtime_factory_uses_a_session_home_and_run_scoped_context(
             return None
 
     monkeypatch.setitem(__import__("sys").modules, "deepseek_harness", SimpleNamespace(DeepSeekHarness=FakeHarness))
+    native_cache = "/run/agent-platform-slots/" + "b" * 26 + "-7/native-cache"
+    monkeypatch.setenv("NARB_NATIVE_CACHE_DIR", native_cache)
     runtime = _build_runtime_adapter("deepseek", tmp_path)
     session_ref = runtime.create_session()
     context = RuntimeEmployeeContext(
@@ -201,6 +207,7 @@ def test_deepseek_runtime_factory_uses_a_session_home_and_run_scoped_context(
     assert result.text == "fake-deepseek: 列出项目"
     assert result.runtime_session_ref.startswith("deepseek-")
     assert (tmp_path / "harness-sessions" / ("c" * 64)).is_dir()
+    assert FakeHarness.instances[-1].kwargs["env"]["NARB_NATIVE_CACHE_DIR"] == native_cache
 
 
 def test_deepseek_runtime_factory_loads_explicit_local_provider_config(monkeypatch, tmp_path) -> None:

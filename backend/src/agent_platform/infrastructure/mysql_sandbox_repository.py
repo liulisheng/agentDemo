@@ -32,6 +32,30 @@ class MySqlSandboxInstanceRepository:
     def __init__(self, connection_factory) -> None:
         self._connection_factory = connection_factory
 
+    def get_concurrency_preference(self, identity: IdentityContext) -> int:
+        """只按认证上下文读取个人偏好，缺省值为串行上限 1。"""
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                "SELECT max_concurrent_runs FROM user_sandbox_concurrency_preferences "
+                "WHERE platform_id=%s AND tenant_id=%s AND user_id=%s",
+                (identity.platform_id, identity.tenant_id, identity.user_id),
+            )
+            row = cursor.fetchone()
+        return int(row[0]) if row else 1
+
+    def set_concurrency_preference(self, identity: IdentityContext, value: int) -> int:
+        """事务式 upsert，用户标识始终取自认证上下文而非请求体。"""
+        if not 1 <= value <= 10:
+            raise DomainError("INVALID_ARGUMENT", "个人并发上限必须在 1 至 10 之间")
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "INSERT INTO user_sandbox_concurrency_preferences "
+                "(platform_id,tenant_id,user_id,max_concurrent_runs) VALUES (%s,%s,%s,%s) "
+                "ON DUPLICATE KEY UPDATE max_concurrent_runs=VALUES(max_concurrent_runs)",
+                (identity.platform_id, identity.tenant_id, identity.user_id, value),
+            )
+        return value
+
     @contextmanager
     def _transaction(self) -> Iterator[tuple[Any, Any]]:
         connection = self._connection_factory()
@@ -56,6 +80,17 @@ class MySqlSandboxInstanceRepository:
         finally:
             cursor.close()
             connection.close()
+
+    def get_instance(self, identity: IdentityContext, sandbox_instance_id: str) -> SandboxInstance | None:
+        """在认证平台/租户范围内读取一个宿主的 opaque Provider 元数据。"""
+        with self._reader() as (_, cursor):
+            cursor.execute(
+                f"SELECT {self._COLUMNS} FROM sandbox_instances WHERE platform_id=%s "
+                "AND tenant_id=%s AND sandbox_instance_id=%s",
+                (*self._scope(identity), sandbox_instance_id),
+            )
+            row = cursor.fetchone()
+        return self._from_row(row) if row is not None else None
 
     @staticmethod
     def _scope(identity: IdentityContext) -> tuple[str, str]:
@@ -164,6 +199,7 @@ class MySqlSandboxInstanceRepository:
         max_active_sandboxes_per_user: int,
         max_active_sandboxes_per_tenant: int,
         now: datetime,
+        share_running: bool = False,
     ) -> SandboxInstance | None:
         scope = (*self._scope(identity), scope_type.value, scope_key_hash, policy_fingerprint)
         with self._transaction() as (_, cursor):
@@ -183,6 +219,15 @@ class MySqlSandboxInstanceRepository:
             row = cursor.fetchone()
             if row is not None:
                 instance = self._from_row(row)
+                if (
+                    share_running
+                    and scope_type is SandboxReuseScope.PER_USER
+                    and instance.status is SandboxInstanceStatus.RUNNING
+                    and instance.provider_ref is not None
+                    and instance.current_run_id is None
+                    and instance.current_worker_id is None
+                ):
+                    return instance
                 if instance.status is SandboxInstanceStatus.IDLE:
                     if instance.idle_expires_at is None or instance.idle_expires_at <= now:
                         return None
@@ -315,6 +360,72 @@ class MySqlSandboxInstanceRepository:
                 status=SandboxInstanceStatus.RUNNING, provider_ref=provider_ref,
             )
 
+    def attach_provider_ref(
+        self, identity: IdentityContext, sandbox_instance_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, provider_ref: str, now: datetime,
+    ) -> SandboxInstance:
+        """启动前保存容器句柄，避免回收器无法识别已创建但未启动的容器。"""
+        if not provider_ref.strip():
+            raise ValueError("provider_ref must not be blank")
+        with self._transaction() as (_, cursor):
+            current = self._select_for_update(cursor, identity, sandbox_instance_id)
+            self._assert_lease(current, run_id, worker_id, fencing_token, now)
+            if current.status is not SandboxInstanceStatus.PROVISIONING:
+                raise DomainError("SANDBOX_STATE_INVALID", "只有 PROVISIONING 宿主可绑定 Provider 引用")
+            cursor.execute(
+                "UPDATE sandbox_instances SET provider_ref=%s WHERE platform_id=%s AND tenant_id=%s "
+                "AND sandbox_instance_id=%s AND status='PROVISIONING' AND current_run_id=%s "
+                "AND current_worker_id=%s AND fencing_token=%s AND lease_expires_at>%s",
+                (provider_ref, *self._scope(identity), sandbox_instance_id, run_id, worker_id, fencing_token, now),
+            )
+            if cursor.rowcount not in {0, 1}:
+                raise DomainError("SANDBOX_STALE_FENCE", "容器引用绑定租约已失效")
+            return self._replace_lease(
+                current, run_id, worker_id, fencing_token, current.lease_expires_at,
+                status=SandboxInstanceStatus.PROVISIONING, provider_ref=provider_ref,
+            )
+
+    def activate_shared_host(
+        self, identity: IdentityContext, sandbox_instance_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, now: datetime, idle_grace_seconds: int = 30,
+    ) -> SandboxInstance:
+        """转为由逐 Run slot 管理的 RUNNING 宿主，避免单 Run 租约过期误停共享实例。"""
+        with self._transaction() as (_, cursor):
+            current = self._select_for_update(cursor, identity, sandbox_instance_id)
+            self._assert_lease(current, run_id, worker_id, fencing_token, now)
+            if current.status is not SandboxInstanceStatus.RUNNING or current.provider_ref is None:
+                raise DomainError("SANDBOX_STATE_INVALID", "只有健康 RUNNING 实例可以共享")
+            cursor.execute(
+                "UPDATE sandbox_instances SET current_run_id=NULL,current_worker_id=NULL,lease_expires_at=NULL,"
+                "idle_expires_at=%s "
+                "WHERE platform_id=%s AND tenant_id=%s AND sandbox_instance_id=%s AND status='RUNNING' "
+                "AND current_run_id=%s AND current_worker_id=%s AND fencing_token=%s AND lease_expires_at>%s",
+                (now + timedelta(seconds=max(1, idle_grace_seconds)), *self._scope(identity),
+                 sandbox_instance_id, run_id, worker_id, fencing_token, now),
+            )
+            if cursor.rowcount != 1:
+                raise DomainError("SANDBOX_STALE_FENCE", "共享宿主激活租约已失效")
+            return self._replace_lease(
+                current, None, None, fencing_token, None,
+                status=SandboxInstanceStatus.RUNNING, provider_ref=current.provider_ref,
+                idle_expires_at=now + timedelta(seconds=max(1, idle_grace_seconds)),
+            )
+
+    def mark_shared_host_active(self, identity, sandbox_instance_id) -> None:
+        """slot claim 成功后清除启动保护 TTL，当前宿主由 slot lease 续期。"""
+        with self._transaction() as (_, cursor):
+            cursor.execute(
+                "UPDATE sandbox_instances SET idle_expires_at=NULL WHERE platform_id=%s AND tenant_id=%s "
+                "AND sandbox_instance_id=%s AND status='RUNNING' AND current_run_id IS NULL",
+                (*self._scope(identity), sandbox_instance_id),
+            )
+            if cursor.rowcount != 1:
+                raise DomainError("SANDBOX_STATE_INVALID", "共享宿主不处于 RUNNING 状态")
+
+    def reconcile_shared_host(self, identity, sandbox_instance_id, *, idle_expires_at):
+        """无剩余 slot 时由 slot 仓储事务调用并转为空闲或待回收。"""
+        raise RuntimeError("MySQL shared host reconciliation must be performed in the slot transaction")
+
     def release(
         self,
         identity: IdentityContext,
@@ -380,9 +491,11 @@ class MySqlSandboxInstanceRepository:
         with self._transaction() as (_, cursor):
             cursor.execute(
                 "SELECT platform_id,tenant_id,sandbox_instance_id FROM sandbox_instances "
-                "WHERE status IN ('PROVISIONING','RUNNING') AND lease_expires_at<=%s "
-                "ORDER BY lease_expires_at,sandbox_instance_id LIMIT %s FOR UPDATE SKIP LOCKED",
-                (now, limit),
+                "WHERE (status IN ('PROVISIONING','RUNNING') AND lease_expires_at<=%s) "
+                "OR (status='RUNNING' AND current_run_id IS NULL AND lease_expires_at IS NULL "
+                "AND idle_expires_at<=%s) "
+                "ORDER BY COALESCE(lease_expires_at,idle_expires_at),sandbox_instance_id LIMIT %s FOR UPDATE SKIP LOCKED",
+                (now, now, limit),
             )
             rows = cursor.fetchall()
             for platform_id, tenant_id, sandbox_instance_id in rows:
@@ -395,9 +508,10 @@ class MySqlSandboxInstanceRepository:
                     "UPDATE sandbox_instances SET status='STOPPING',current_run_id=NULL,"
                     "current_worker_id=NULL,fencing_token=fencing_token+1,lease_expires_at=NULL,"
                     "idle_expires_at=NULL WHERE platform_id=%s AND tenant_id=%s "
-                    "AND sandbox_instance_id=%s AND status IN ('PROVISIONING','RUNNING') "
-                    "AND lease_expires_at<=%s",
-                    (*self._scope(identity), sandbox_instance_id, now),
+                    "AND sandbox_instance_id=%s AND ((status IN ('PROVISIONING','RUNNING') "
+                    "AND lease_expires_at<=%s) OR (status='RUNNING' AND current_run_id IS NULL "
+                    "AND lease_expires_at IS NULL AND idle_expires_at<=%s))",
+                    (*self._scope(identity), sandbox_instance_id, now, now),
                 )
                 if cursor.rowcount == 1:
                     reclaimed.append(

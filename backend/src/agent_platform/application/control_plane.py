@@ -69,7 +69,7 @@ from agent_platform.domain.reasoning_debug import (
     ReasoningSegment,
     ReasoningView,
 )
-from agent_platform.domain.sandbox import sha256_scope_key
+from agent_platform.domain.sandbox import SandboxInstance, sha256_scope_key
 from agent_platform.ports.conversation_repository import ConversationRepository
 from agent_platform.ports.execution_repository import (
     AssistantMessageRef,
@@ -88,6 +88,7 @@ from agent_platform.ports.runtime import (
     RuntimeWorkspaceAccess,
 )
 from agent_platform.ports.sandbox_provider import (
+    SandboxExecutionSlot,
     SandboxHandle,
     SandboxLaunchSpec,
     SandboxProviderState,
@@ -173,6 +174,20 @@ class ControlPlaneService:
     def _scope(identity: IdentityContext, resource_id: str) -> tuple[str, str, str]:
         return identity.platform_id, identity.tenant_id, resource_id
 
+    @staticmethod
+    def _harness_home_id(identity: IdentityContext, session_id: str) -> str:
+        """从租户身份和 Session ID 生成不含用户路径的稳定 Harness Home 摘要。"""
+        return hashlib.sha256(
+            f"{identity.platform_id}\0{identity.tenant_id}\0{session_id}".encode()
+        ).hexdigest()
+
+    @staticmethod
+    def _harness_home_volume_id(identity: IdentityContext) -> str:
+        """按用户固定持久卷，Session 状态分别保存在卷内摘要子目录。"""
+        return hashlib.sha256(
+            f"{identity.platform_id}\0{identity.tenant_id}\0user\0{identity.user_id}".encode()
+        ).hexdigest()
+
     def _reasoning_policy(self, identity: IdentityContext) -> ReasoningPolicy:
         """新 Run 创建时读取一次策略，后续只使用快照，避免管理员更新影响运行中的 Run。"""
 
@@ -236,6 +251,27 @@ class ControlPlaneService:
                 {"provider_kind": provider_kind, "capability": "persistent_workspace_mount"},
             )
 
+        concurrency_owner = IdentityContext(
+            identity.platform_id,
+            identity.tenant_id,
+            run.submitted_by_user_id or "",
+            frozenset(),
+            auth_source="worker-owner",
+        )
+        preferred_slots = int(
+            self.sandbox_lease_service.repository.get_concurrency_preference(concurrency_owner)
+        )
+        provider_slot_limit = availability.capabilities.safe_slot_limit(policy)
+        concurrent_slots_enabled = bool(
+            policy.reuse_scope is SandboxReuseScope.PER_USER
+            and availability.capabilities.concurrent_isolated_execution
+            and availability.capabilities.persistent_runtime_session_home
+            and availability.capabilities.concurrent_workspace_access
+            and availability.capabilities.per_run_model_egress
+            and provider_slot_limit > 0
+        )
+        slot_limit = min(preferred_slots, provider_slot_limit)
+
         workspace_lease = None
         workspace_leases: list[object] = []
         workspace_mounts: list[SandboxWorkspaceMount] = []
@@ -247,12 +283,17 @@ class ControlPlaneService:
             if self.workspace_service is None:
                 return
             for leased in reversed(workspace_leases):
+                # sibling Run 只延长了宿主已有的 Workspace fence；不能用当前 Run 身份释放 owner 的租约。
+                lease_run_id = leased.lease_run_id or run.run_id
+                lease_worker_id = leased.lease_worker_id or worker_id
+                if lease_run_id != run.run_id or lease_worker_id != worker_id:
+                    continue
                 try:
                     self.workspace_service.release_worker_lease(
                         identity,
                         leased.workspace_id,
-                        run_id=run.run_id,
-                        worker_id=worker_id,
+                        run_id=lease_run_id,
+                        worker_id=lease_worker_id,
                         fencing_token=leased.lease_fencing_token,
                     )
                 except Exception as release_error:  # noqa: BLE001 - fencing expires and reclaimer repairs failures
@@ -262,6 +303,20 @@ class ControlPlaneService:
                         type(release_error).__name__,
                     )
             workspace_leases.clear()
+
+        if (
+            self.workspace_service is not None
+            and run.status is RuntimeStatus.STARTING
+            and run.started_at is None
+            and callable(getattr(self.persistence, "is_run_lease_current", None))
+            and self.persistence.is_run_lease_current(
+                identity, run.run_id, worker_id, run.fencing_token,
+            )
+        ):
+            # 只在新 Worker 已持有最新 Run fence 且尚未启动 Runtime 时接管同 Run 旧 Worker 锁。
+            self.workspace_service.release_superseded_run_leases(
+                identity, run.run_id, worker_id,
+            )
 
         if run.snapshot.workspace_id is not None:
             if self.workspace_service is None or run.snapshot.conversation_id is None:
@@ -323,14 +378,56 @@ class ControlPlaneService:
                         if is_current and run.snapshot.workspace_max_total_bytes is not None
                         else access.profile.max_total_bytes
                     )
-                    leased = self.workspace_service.acquire_worker_lease(
-                        identity,
-                        workspace.workspace_id,
-                        conversation_id=workspace.conversation_id,
-                        run_id=run.run_id,
-                        worker_id=worker_id,
-                        ttl_seconds=min(max(timeout, 1), 3600),
-                    )
+                    leased = None
+                    if (
+                        concurrent_slots_enabled
+                        and self.persistence is not None
+                        and self.sandbox_lease_service.slot_repository is not None
+                    ):
+                        try:
+                            current_workspace_lease = self.workspace_service.get_workspace(
+                                identity, workspace.workspace_id,
+                            )
+                            owner_run_id = current_workspace_lease.lease_run_id
+                            owner_worker_id = current_workspace_lease.lease_worker_id
+                            if (
+                                current_workspace_lease.status.value == "LEASED"
+                                and owner_run_id is not None
+                                and owner_worker_id is not None
+                                and self.sandbox_lease_service.slot_repository.has_active_run(
+                                    identity, owner_run_id,
+                                )
+                            ):
+                                owner_run = self.persistence.get_run(identity, owner_run_id)
+                                if (
+                                    owner_run.submitted_by_user_id == run.submitted_by_user_id
+                                    and owner_run.status in {
+                                        RuntimeStatus.STARTING, RuntimeStatus.RUNNING, RuntimeStatus.CANCELLING,
+                                    }
+                                    and owner_run.snapshot.execution_isolation_policy.reuse_scope is SandboxReuseScope.PER_USER
+                                    and owner_run.snapshot.sandbox_scope_key_hash == run.snapshot.sandbox_scope_key_hash
+                                    and owner_run.snapshot.sandbox_policy_fingerprint == run.snapshot.sandbox_policy_fingerprint
+                                ):
+                                    leased = self.workspace_service.extend_shared_worker_lease(
+                                        identity,
+                                        workspace.workspace_id,
+                                        owner_run_id=owner_run_id,
+                                        owner_worker_id=owner_worker_id,
+                                        fencing_token=current_workspace_lease.lease_fencing_token,
+                                        ttl_seconds=min(max(timeout, 1), 3600),
+                                    )
+                        except DomainError as error:
+                            if error.code not in {"RESOURCE_NOT_FOUND", "AUTHORIZATION_DENIED"}:
+                                raise
+                    if leased is None:
+                        leased = self.workspace_service.acquire_worker_lease(
+                            identity,
+                            workspace.workspace_id,
+                            conversation_id=workspace.conversation_id,
+                            run_id=run.run_id,
+                            worker_id=worker_id,
+                            ttl_seconds=min(max(timeout, 1), 3600),
+                        )
                     workspace_leases.append(leased)
                     workspace_lease = leased if is_current else workspace_lease
                     lease_expiry = leased.lease_expires_at
@@ -390,15 +487,21 @@ class ControlPlaneService:
                 release_workspace_reservations()
                 raise
 
-        grant = self.sandbox_lease_service.acquire(
-            identity,
-            policy,
-            submitted_by_user_id=run.submitted_by_user_id or "",
-            conversation_id=run.snapshot.conversation_id,
-            run_id=run.run_id,
-            worker_id=worker_id,
-            provider_kind=provider_kind,
-        )
+        try:
+            grant = self.sandbox_lease_service.acquire(
+                identity,
+                policy,
+                submitted_by_user_id=run.submitted_by_user_id or "",
+                conversation_id=run.snapshot.conversation_id,
+                run_id=run.run_id,
+                worker_id=worker_id,
+                provider_kind=provider_kind,
+                share_running=concurrent_slots_enabled,
+            )
+        except Exception:
+            # acquire 可因存储异常失败；此前获取的 Workspace 部分租约仍属于本 Run，需按 fence 释放。
+            release_workspace_reservations()
+            raise
         if grant.instance is None:
             release_workspace_reservations()
             self._record_sandbox_audit(
@@ -416,6 +519,123 @@ class ControlPlaneService:
                 queue_reason=grant.queue_reason or "SANDBOX_QUOTA_REACHED",
             )
         instance = grant.instance
+
+        def build_launch_spec(host: SandboxInstance) -> SandboxLaunchSpec:
+            """为该 Run 生成受策略约束的执行上下文，即使宿主已复用也不复用旧 Run 参数。"""
+            current_mount = next(
+                (mount for mount in workspace_mounts if mount.workspace_id == run.snapshot.workspace_id),
+                None,
+            )
+            image_ref = os.environ.get("AGENT_PLATFORM_SANDBOX_IMAGE", "")
+            if provider_kind == "FAKE":
+                image_ref = "fake/runtime@sha256:" + ("0" * 64)
+            return SandboxLaunchSpec(
+                platform_id=identity.platform_id,
+                tenant_id=identity.tenant_id,
+                sandbox_instance_id=host.sandbox_instance_id,
+                run_id=run.run_id,
+                policy=policy,
+                profile=SandboxProfile(
+                    profile_id=f"run-{run.run_id}",
+                    network_policy=policy.network_policy,
+                    cpu_limit=max(1, (
+                        min(
+                            policy.cpu_limit_millis * slot_limit,
+                            availability.capabilities.concurrent_total_cpu_millis,
+                        ) if concurrent_slots_enabled else policy.cpu_limit_millis
+                    ) // 1000),
+                    memory_mb=(
+                        min(
+                            policy.memory_limit_mb * slot_limit,
+                            availability.capabilities.concurrent_total_memory_mb,
+                        ) if concurrent_slots_enabled else policy.memory_limit_mb
+                    ),
+                ),
+                image_ref=image_ref,
+                runtime_home_id=self._harness_home_id(identity, run.session_id),
+                runtime_home_volume_id=self._harness_home_volume_id(identity),
+                host_pids_limit=(
+                    min(
+                        availability.capabilities.concurrent_total_pids,
+                        availability.capabilities.concurrent_pids_per_slot * slot_limit,
+                    ) if concurrent_slots_enabled else None
+                ),
+                workspace_root=current_mount.workspace_root if current_mount is not None else None,
+                workspace_id=run.snapshot.workspace_id,
+                workspace_allowed_extensions=run.snapshot.workspace_allowed_extensions,
+                workspace_max_file_bytes=run.snapshot.workspace_max_file_bytes or 10 * 1024 * 1024,
+                workspace_max_files=run.snapshot.workspace_max_files or 100,
+                workspace_max_total_bytes=run.snapshot.workspace_max_total_bytes or 100 * 1024 * 1024,
+                authorized_workspaces=tuple(workspace_mounts),
+                authorized_workspace_ids=tuple(mount.workspace_id for mount in workspace_mounts),
+                slot_cpu_limit_millis=(
+                    min(
+                        policy.cpu_limit_millis,
+                        availability.capabilities.concurrent_total_cpu_millis // slot_limit,
+                    ) if concurrent_slots_enabled else None
+                ),
+                slot_memory_limit_mb=(
+                    min(
+                        policy.memory_limit_mb,
+                        availability.capabilities.concurrent_total_memory_mb // slot_limit,
+                    ) if concurrent_slots_enabled else None
+                ),
+                slot_pids_limit=(
+                    min(
+                        availability.capabilities.concurrent_pids_per_slot,
+                        availability.capabilities.concurrent_total_pids // slot_limit,
+                    ) if concurrent_slots_enabled else None
+                ),
+            )
+
+        def start_concurrent_slot(
+            host: SandboxInstance, handle: SandboxHandle, launch_spec: SandboxLaunchSpec
+        ) -> tuple[object, SandboxExecutionSlot] | None:
+            """claim→启动→绑定逐 Run 槽位，任何不确定清理都保留租约。"""
+            slot_lease = self.sandbox_lease_service.claim_execution_slot(
+                identity, host, run_id=run.run_id, session_id=run.session_id,
+                worker_id=worker_id, owner_user_id=run.submitted_by_user_id or "",
+                max_slots=slot_limit,
+                lease_seconds=policy.max_execution_seconds + 30,
+                authorized_workspace_ids=launch_spec.authorized_workspace_ids,
+            )
+            if slot_lease is None:
+                state, _ = self.sandbox_lease_service.idle_shared_host_if_empty(
+                    identity, host.sandbox_instance_id, idle_ttl_seconds=policy.idle_ttl_seconds,
+                )
+                if state == "STOPPING":
+                    provider.stop(handle)
+                    provider.destroy(handle)
+                    self.sandbox_lease_service.mark_stopped(identity, host)
+                return None
+            try:
+                execution_slot = provider.start_execution_slot(
+                    handle, launch_spec, fencing_token=slot_lease.fencing_token,
+                )
+                if not self.sandbox_lease_service.bind_execution_slot(
+                    identity, slot_lease, worker_id=worker_id,
+                    provider_slot_ref=execution_slot.opaque_ref,
+                ):
+                    provider.stop_execution_slot(execution_slot)
+                    if provider.inspect_execution_slot(execution_slot) is SandboxProviderState.STOPPED:
+                        self.sandbox_lease_service.release_execution_slot(
+                            identity, slot_lease, worker_id=worker_id,
+                            idle_ttl_seconds=policy.idle_ttl_seconds,
+                        )
+                    else:
+                        self.sandbox_lease_service.abandon_execution_slot(
+                            identity, slot_lease, worker_id=worker_id,
+                        )
+                    raise RuntimeError("SANDBOX_SLOT_FENCE_REJECTED")
+                return slot_lease, execution_slot
+            except Exception as error:
+                self.sandbox_lease_service.abandon_execution_slot(
+                    identity, slot_lease, worker_id=worker_id,
+                )
+                raise DomainError(
+                    "SANDBOX_SLOT_PROVISIONING_FAILED",
+                    "Run 执行槽位创建失败或结果未知",
+                ) from error
         if grant.reused:
             handle = SandboxHandle(provider_kind, instance.provider_ref or "", instance.sandbox_instance_id)
             if provider.inspect(handle) is not SandboxProviderState.RUNNING:
@@ -424,41 +644,56 @@ class ControlPlaneService:
                 )
                 release_workspace_reservations()
                 raise DomainError("SANDBOX_STATE_UNKNOWN", "复用沙箱健康状态无法确认")
-            launch_spec = None
-            if (
-                workspace_mounts
-                and availability.capabilities.persistent_workspace_mount
-            ):
-                image_ref = os.environ.get("AGENT_PLATFORM_SANDBOX_IMAGE", "")
-                if provider_kind == "FAKE":
-                    image_ref = "fake/runtime@sha256:" + ("0" * 64)
-                current_mount = next(
-                    (mount for mount in workspace_mounts if mount.workspace_id == run.snapshot.workspace_id),
-                    None,
+            launch_spec = build_launch_spec(instance)
+            if concurrent_slots_enabled and instance.current_run_id is not None:
+                # 从 IDLE 复用时 reserve 会暂时写入当前 Run lease；领取 slot 前必须切到共享宿主模式。
+                if instance.current_run_id != run.run_id or instance.current_worker_id != worker_id:
+                    release_workspace_reservations()
+                    raise DomainError("SANDBOX_LEASE_CONFLICT", "空闲沙箱租约不属于当前 Run")
+                instance = self.sandbox_lease_service.activate_shared_host(
+                    identity, instance, run_id=run.run_id, worker_id=worker_id,
+                    idle_grace_seconds=max(policy.idle_ttl_seconds, policy.max_execution_seconds + 30),
                 )
-                launch_spec = SandboxLaunchSpec(
-                        platform_id=identity.platform_id,
-                        tenant_id=identity.tenant_id,
-                        sandbox_instance_id=instance.sandbox_instance_id,
-                        run_id=run.run_id,
-                        policy=policy,
-                        profile=SandboxProfile(
-                            profile_id=f"run-{run.run_id}",
-                            network_policy=policy.network_policy,
-                            cpu_limit=max(1, (policy.cpu_limit_millis + 999) // 1000),
-                            memory_mb=policy.memory_limit_mb,
-                        ),
-                        image_ref=image_ref,
-                        workspace_root=current_mount.workspace_root if current_mount is not None else None,
-                        workspace_id=run.snapshot.workspace_id,
-                        workspace_allowed_extensions=run.snapshot.workspace_allowed_extensions,
-                        workspace_max_file_bytes=run.snapshot.workspace_max_file_bytes or 10 * 1024 * 1024,
-                        workspace_max_files=run.snapshot.workspace_max_files or 100,
-                        workspace_max_total_bytes=run.snapshot.workspace_max_total_bytes or 100 * 1024 * 1024,
-                        authorized_workspaces=tuple(workspace_mounts),
+            if workspace_mounts:
+                try:
+                    active_workspace_ids = (
+                        self.sandbox_lease_service.active_workspace_ids(
+                            identity, instance.sandbox_instance_id,
+                        ) if concurrent_slots_enabled else frozenset()
                     )
-                if workspace_mounts:
-                    provider.sync_workspace_in(handle, launch_spec)
+                    new_mounts = tuple(
+                        mount for mount in workspace_mounts
+                        if mount.workspace_id not in active_workspace_ids
+                    )
+                    if new_mounts:
+                        provider.sync_workspace_in(
+                            handle,
+                            replace(
+                                launch_spec,
+                                authorized_workspaces=new_mounts,
+                                authorized_workspace_ids=tuple(mount.workspace_id for mount in new_mounts),
+                            ),
+                        )
+                except Exception as error:
+                    release_workspace_reservations()
+                    raise DomainError(
+                        "SANDBOX_PROVISIONING_FAILED",
+                        "复用沙箱 Workspace 同步失败，Run 未进入 Runtime",
+                    ) from error
+            slot_lease = None
+            execution_slot = None
+            if concurrent_slots_enabled:
+                try:
+                    slot = start_concurrent_slot(instance, handle, launch_spec)
+                except Exception:
+                    release_workspace_reservations()
+                    raise
+                if slot is None:
+                    release_workspace_reservations()
+                    return SandboxPreparation(
+                        sandbox_required=True, queue_reason="SANDBOX_SLOT_LIMIT_REACHED",
+                    )
+                slot_lease, execution_slot = slot
             self._record_sandbox_audit(
                 identity,
                 run,
@@ -481,41 +716,18 @@ class ControlPlaneService:
                     launch_spec=launch_spec,
                     workspace_leases=tuple(workspace_leases),
                     authorized_workspaces=tuple(runtime_workspace_accesses),
+                    slot_lease=slot_lease,
+                    execution_slot=execution_slot,
                 ),
             )
 
-        sandbox_profile = SandboxProfile(
-            profile_id=f"run-{run.run_id}",
-            network_policy=policy.network_policy,
-            cpu_limit=max(1, (policy.cpu_limit_millis + 999) // 1000),
-            memory_mb=policy.memory_limit_mb,
-        )
-        current_mount = next(
-            (mount for mount in workspace_mounts if mount.workspace_id == run.snapshot.workspace_id),
-            None,
-        )
-        workspace_root = current_mount.workspace_root if current_mount is not None else None
-        image_ref = os.environ.get("AGENT_PLATFORM_SANDBOX_IMAGE", "")
-        if provider_kind == "FAKE":
-            image_ref = "fake/runtime@sha256:" + ("0" * 64)
         try:
-            launch_spec = SandboxLaunchSpec(
-                    platform_id=identity.platform_id,
-                    tenant_id=identity.tenant_id,
-                    sandbox_instance_id=instance.sandbox_instance_id,
-                    run_id=run.run_id,
-                    policy=policy,
-                    profile=sandbox_profile,
-                    image_ref=image_ref,
-                    workspace_root=workspace_root,
-                    workspace_id=run.snapshot.workspace_id,
-                    workspace_allowed_extensions=run.snapshot.workspace_allowed_extensions,
-                    workspace_max_file_bytes=run.snapshot.workspace_max_file_bytes or 10 * 1024 * 1024,
-                    workspace_max_files=run.snapshot.workspace_max_files or 100,
-                    workspace_max_total_bytes=run.snapshot.workspace_max_total_bytes or 100 * 1024 * 1024,
-                    authorized_workspaces=tuple(workspace_mounts),
-                )
+            launch_spec = build_launch_spec(instance)
             handle = provider.create(launch_spec)
+            self.sandbox_lease_service.attach_provider_ref(
+                identity, instance, run_id=run.run_id, worker_id=worker_id,
+                provider_ref=handle.opaque_ref,
+            )
             provider.start(handle)
             if workspace_mounts:
                 provider.sync_workspace_in(handle, launch_spec)
@@ -526,6 +738,20 @@ class ControlPlaneService:
                 worker_id=worker_id,
                 provider_ref=handle.opaque_ref,
             )
+            slot_lease = None
+            execution_slot = None
+            if concurrent_slots_enabled:
+                ready = self.sandbox_lease_service.activate_shared_host(
+                    identity, ready, run_id=run.run_id, worker_id=worker_id,
+                    idle_grace_seconds=max(policy.idle_ttl_seconds, policy.max_execution_seconds + 30),
+                )
+                slot = start_concurrent_slot(ready, handle, launch_spec)
+                if slot is None:
+                    release_workspace_reservations()
+                    return SandboxPreparation(
+                        sandbox_required=True, queue_reason="SANDBOX_SLOT_LIMIT_REACHED",
+                    )
+                slot_lease, execution_slot = slot
         except Exception as error:
             self._record_sandbox_audit(
                 identity,
@@ -564,6 +790,8 @@ class ControlPlaneService:
                 launch_spec=launch_spec,
                 workspace_leases=tuple(workspace_leases),
                 authorized_workspaces=tuple(runtime_workspace_accesses),
+                slot_lease=slot_lease,
+                execution_slot=execution_slot,
             ),
         )
 
@@ -580,14 +808,59 @@ class ControlPlaneService:
         workspace_leases = prepared.workspace_leases or (
             (prepared.workspace_lease,) if prepared.workspace_lease is not None else ()
         )
-        if self.workspace_service is not None:
-            for lease in reversed(workspace_leases):
+
+        def release_workspace_leases(*, reconcile_per_user: bool = False) -> None:
+            """仅在同一 per-user SandboxInstance 最后一个 slot 结束后释放共享 Workspace locks。"""
+            if self.workspace_service is None:
+                return
+            leases_by_id = {lease.workspace_id: lease for lease in workspace_leases}
+            owner_id = run.submitted_by_user_id
+            if (
+                reconcile_per_user
+                and owner_id is not None
+                and self.persistence is not None
+            ):
+                owner_identity = IdentityContext(
+                    identity.platform_id, identity.tenant_id, owner_id,
+                    frozenset(), auth_source="worker-owner",
+                )
+                try:
+                    accesses = self.workspace_service.list_authorized_participant_workspaces(owner_identity)
+                except DomainError as error:
+                    if error.code not in {"RESOURCE_NOT_FOUND", "AUTHORIZATION_DENIED"}:
+                        raise
+                    accesses = ()
+                for access in accesses:
+                    try:
+                        lease = self.workspace_service.get_workspace(
+                            owner_identity, access.workspace.workspace_id,
+                        )
+                        if (
+                            lease.status.value != "LEASED"
+                            or lease.lease_run_id is None
+                            or lease.lease_worker_id is None
+                        ):
+                            continue
+                        holder = self.persistence.get_run(owner_identity, lease.lease_run_id)
+                        if (
+                            holder.submitted_by_user_id == owner_id
+                            and holder.snapshot.execution_isolation_policy.reuse_scope is SandboxReuseScope.PER_USER
+                            and holder.snapshot.sandbox_scope_key_hash == prepared.instance.scope_key_hash
+                            and holder.snapshot.sandbox_policy_fingerprint == prepared.instance.policy_fingerprint
+                        ):
+                            leases_by_id[lease.workspace_id] = lease
+                    except DomainError as error:
+                        if error.code not in {"RESOURCE_NOT_FOUND", "AUTHORIZATION_DENIED"}:
+                            raise
+            for lease in reversed(tuple(leases_by_id.values())):
+                lease_owner_run = lease.lease_run_id or run.run_id
+                lease_owner_worker = lease.lease_worker_id or worker_id
                 try:
                     released_workspace = self.workspace_service.release_worker_lease_if_owned(
                         identity,
                         lease.workspace_id,
-                        run_id=run.run_id,
-                        worker_id=worker_id,
+                        run_id=lease_owner_run,
+                        worker_id=lease_owner_worker,
                         fencing_token=lease.lease_fencing_token,
                     )
                     if released_workspace is not None:
@@ -601,16 +874,73 @@ class ControlPlaneService:
                                 "workspace_id": released_workspace.workspace_id,
                                 "fencing_token": released_workspace.lease_fencing_token,
                                 "manifest_revision": released_workspace.manifest_revision,
-                                "shared_per_user": len(workspace_leases) > 1,
+                                "shared_per_user": len(leases_by_id) > 1,
                             },
                         )
-                except Exception as error:  # noqa: BLE001 - lease expiry recovery remains fenced
+                except Exception as error:  # noqa: BLE001 — lease expiry recovery remains fenced
                     _logger.warning("释放 Workspace lease 失败: %s", type(error).__name__)
         policy = (
             replace(run.snapshot.execution_isolation_policy, idle_ttl_seconds=0)
             if force_destroy
             else run.snapshot.execution_isolation_policy
         )
+        if prepared.slot_lease is not None and prepared.execution_slot is not None:
+            slot = prepared.execution_slot
+            try:
+                if prepared.provider.inspect_execution_slot(slot) is not SandboxProviderState.STOPPED:
+                    prepared.provider.stop_execution_slot(slot)
+                if prepared.provider.inspect_execution_slot(slot) is not SandboxProviderState.STOPPED:
+                    self.sandbox_lease_service.abandon_execution_slot(
+                        identity, prepared.slot_lease, worker_id=worker_id,
+                    )
+                    raise DomainError("SANDBOX_SLOT_CLEANUP_UNKNOWN", "Run 槽位停止状态无法确认")
+                prepared.provider.destroy_execution_slot(slot)
+                host_state, provider_ref = self.sandbox_lease_service.release_execution_slot(
+                    identity,
+                    prepared.slot_lease,
+                    worker_id=worker_id,
+                    idle_ttl_seconds=policy.idle_ttl_seconds,
+                )
+                if provider_ref != prepared.handle.opaque_ref:
+                    raise DomainError("SANDBOX_STATE_UNKNOWN", "共享宿主 Provider 引用与租约不匹配")
+            except Exception as error:
+                self.sandbox_lease_service.abandon_execution_slot(
+                    identity, prepared.slot_lease, worker_id=worker_id,
+                )
+                if isinstance(error, DomainError):
+                    raise
+                raise DomainError(
+                    "SANDBOX_SLOT_CLEANUP_UNKNOWN", "Run 槽位回收失败，额度继续保留",
+                ) from error
+            self._record_sandbox_audit(
+                identity,
+                run,
+                "SANDBOX_EXECUTION_SLOT_RELEASED",
+                resource_type="sandbox_execution_slot",
+                resource_id=prepared.slot_lease.slot_id,
+                worker_id=worker_id,
+                fencing_token=prepared.slot_lease.fencing_token,
+                host_status=host_state,
+            )
+            if host_state == "STOPPING":
+                prepared.provider.stop(prepared.handle)
+                prepared.provider.destroy(prepared.handle)
+                stopped = self.sandbox_lease_service.mark_stopped(identity, prepared.instance)
+                self._record_sandbox_audit(
+                    identity,
+                    run,
+                    "SANDBOX_INSTANCE_RECLAIMED",
+                    resource_type="sandbox_instance",
+                    resource_id=stopped.sandbox_instance_id,
+                    worker_id=worker_id,
+                    provider_kind=stopped.provider_kind,
+                    policy_fingerprint=stopped.policy_fingerprint,
+                    sandbox_status=stopped.status.value,
+                )
+            if host_state != "RUNNING":
+                release_workspace_leases(reconcile_per_user=True)
+            return
+        release_workspace_leases()
         released = self.sandbox_lease_service.release_after_run(
             identity,
             policy,
@@ -658,6 +988,17 @@ class ControlPlaneService:
             queue_reason=reason,
         )
 
+    def renew_prepared_sandbox_slot(
+        self, identity: IdentityContext, prepared: PreparedSandboxExecution, *,
+        worker_id: str, lease_seconds: int,
+    ) -> bool:
+        """续租已准备的逐 Run 槽位；旧 fencing token 不得延长过期 Run。"""
+        if prepared.slot_lease is None or self.sandbox_lease_service is None:
+            return True
+        return self.sandbox_lease_service.renew_execution_slot(
+            identity, prepared.slot_lease, worker_id=worker_id, lease_seconds=lease_seconds,
+        )
+
     def _record_sandbox_audit(
         self,
         identity: IdentityContext,
@@ -697,9 +1038,61 @@ class ControlPlaneService:
         self.catalog.record_audit_event(identity, event)
 
     def reclaim_expired_sandboxes(self, *, limit: int = 100) -> int:
-        """Worker 周期回收到期实例和失联租约；不确认销毁前不释放额度。"""
+        """Worker 回收失租 Run 槽位与到期宿主；不确认销毁前不释放额度。"""
         if self.sandbox_lease_service is None or self.sandbox_provider_registry is None:
             return 0
+        reclaimed = 0
+        for slot in self.sandbox_lease_service.fence_expired_execution_slots(
+            worker_id="sandbox-reclaimer",
+            limit=limit,
+        ):
+            identity = IdentityContext(
+                slot.platform_id, slot.tenant_id, "sandbox-reclaimer", frozenset(), auth_source="worker",
+            )
+            host = self.sandbox_lease_service.repository.get_instance(
+                identity, slot.sandbox_instance_id,
+            )
+            provider = self.sandbox_provider_registry.get(host.provider_kind) if host is not None else None
+            if host is None or provider is None or slot.provider_slot_ref is None:
+                self.sandbox_lease_service.abandon_execution_slot(
+                    identity, slot, worker_id="sandbox-reclaimer",
+                )
+                continue
+            handle = (
+                SandboxHandle(host.provider_kind, host.provider_ref, host.sandbox_instance_id)
+                if host.provider_ref is not None else None
+            )
+            try:
+                execution_slot = SandboxExecutionSlot(
+                    slot.sandbox_instance_id, slot.run_id,
+                    slot.provider_slot_ref.decode("utf-8"), slot.fencing_token,
+                )
+                if provider.inspect_execution_slot(execution_slot) is not SandboxProviderState.STOPPED:
+                    provider.stop_execution_slot(execution_slot)
+                if provider.inspect_execution_slot(execution_slot) is not SandboxProviderState.STOPPED:
+                    self.sandbox_lease_service.abandon_execution_slot(
+                        identity, slot, worker_id="sandbox-reclaimer",
+                    )
+                    continue
+                provider.destroy_execution_slot(execution_slot)
+                host_state, provider_ref = self.sandbox_lease_service.release_execution_slot(
+                    identity, slot, worker_id="sandbox-reclaimer", idle_ttl_seconds=0,
+                )
+                if provider_ref is not None and (handle is None or provider_ref != handle.opaque_ref):
+                    continue
+                reclaimed += 1
+                if host_state == "STOPPING":
+                    if handle is None:
+                        raise RuntimeError("stopping sandbox host has no Provider reference")
+                    provider.stop(handle)
+                    provider.destroy(handle)
+                    self.sandbox_lease_service.mark_stopped(identity, host)
+            except Exception as error:  # noqa: BLE001 — 未确认的槽位保持 UNKNOWN 并占用配额
+                self.sandbox_lease_service.abandon_execution_slot(
+                    identity, slot, worker_id="sandbox-reclaimer",
+                )
+                _logger.warning("Sandbox slot 回收失败 error_type=%s", type(error).__name__)
+
         candidates = {
             item.sandbox_instance_id: item
             for item in (
@@ -707,7 +1100,6 @@ class ControlPlaneService:
                 *self.sandbox_lease_service.expired_idle(limit=limit),
             )
         }
-        reclaimed = 0
         for instance in candidates.values():
             provider = self.sandbox_provider_registry.get(instance.provider_kind)
             if provider is None or instance.provider_ref is None:
@@ -1494,9 +1886,7 @@ class ControlPlaneService:
             engine_name=engine_name,
             harness_home_ref=(
                 "harness-session:"
-                + hashlib.sha256(
-                    f"{identity.platform_id}\0{identity.tenant_id}\0{session_id}".encode()
-                ).hexdigest()
+                + self._harness_home_id(identity, session_id)
             ),
         )
         session_span = self._append_span(
@@ -2665,6 +3055,14 @@ class ControlPlaneService:
                 sandbox_ref=prepared_sandbox.handle.opaque_ref,
                 sandbox_provider_kind=prepared_sandbox.handle.provider_kind,
                 sandbox_instance_id=prepared_sandbox.handle.sandbox_instance_id,
+                sandbox_execution_slot_ref=(
+                    prepared_sandbox.execution_slot.opaque_ref
+                    if prepared_sandbox.execution_slot is not None else None
+                ),
+                sandbox_execution_slot_fencing_token=(
+                    prepared_sandbox.execution_slot.fencing_token
+                    if prepared_sandbox.execution_slot is not None else None
+                ),
                 authorized_workspaces=prepared_sandbox.authorized_workspaces,
                 metadata={
                     **runtime_request.metadata,
@@ -3351,11 +3749,87 @@ class ControlPlaneService:
             })
         expiries = [item["expires_at"] for item in instances if item.get("expires_at") is not None]
         next_expiry = min(expiries).isoformat() if expiries else None
+        slot_repository = self.sandbox_lease_service.slot_repository
+        active_slots = (
+            slot_repository.personal_active_count(
+                identity, owner_user_hash=sha256_scope_key(identity.tenant_id, identity.user_id),
+            )
+            if slot_repository is not None else 0
+        )
+        concurrency = self.get_personal_sandbox_concurrency(identity)
+        slot_waiting_run_ids: list[str] = []
+        get_run = getattr(self.persistence, "get_run", None)
+        if callable(get_run):
+            for run_id in run_ids:
+                try:
+                    candidate = get_run(identity, run_id)
+                except DomainError as error:
+                    if error.code in {"RESOURCE_NOT_FOUND", "AUTHORIZATION_DENIED"}:
+                        continue
+                    raise
+                if (
+                    candidate.status is RuntimeStatus.QUEUED
+                    and candidate.submitted_by_user_id == identity.user_id
+                    and candidate.error_category == "SANDBOX_SLOT_LIMIT_REACHED"
+                ):
+                    slot_waiting_run_ids.append(candidate.run_id)
         return {
             "used": used,
             "idle": items,
             "waiting": [{**item, "next_idle_expires_at": next_expiry} for item in blocked],
+            "user_active_slots": active_slots,
+            "user_slot_limit": concurrency["effective_limit"],
+            "slot_waiting_run_ids": slot_waiting_run_ids,
         }
+
+    def get_personal_sandbox_concurrency(self, identity: IdentityContext) -> dict[str, object]:
+        """返回认证用户的并发偏好及 Provider 当前可安全开放的上限。"""
+        if self.sandbox_lease_service is None:
+            raise DomainError("SANDBOX_PROVIDER_UNAVAILABLE", "沙箱租约服务未配置")
+        repository = self.sandbox_lease_service.repository
+        preferred = int(repository.get_concurrency_preference(identity))
+        supported = False
+        provider_limit: int | None = None
+        if self.sandbox_provider_registry is not None:
+            for option in self.sandbox_provider_registry.options():
+                capabilities = option.availability.capabilities
+                if (
+                    option.availability.state.value == "available"
+                    and capabilities.concurrent_isolated_execution
+                    and capabilities.persistent_runtime_session_home
+                    and capabilities.concurrent_workspace_access
+                    and capabilities.per_run_model_egress
+                    and capabilities.max_concurrent_slots > 1
+                ):
+                    supported = True
+                    provider_limit = min(
+                        provider_limit or capabilities.max_concurrent_slots,
+                        capabilities.max_concurrent_slots,
+                    )
+        effective = min(preferred, provider_limit or 1) if supported else 1
+        return {
+            "max_concurrent_runs_per_user": preferred,
+            "effective_limit": effective,
+            "provider_concurrency_enabled": supported,
+        }
+
+    def set_personal_sandbox_concurrency(
+        self, identity: IdentityContext, requested: int
+    ) -> dict[str, object]:
+        """未验收 Provider 时拒绝大于 1，避免保存看似生效的危险偏好。"""
+        if not 1 <= requested <= 10:
+            raise DomainError("INVALID_ARGUMENT", "个人并发上限必须在 1 至 10 之间")
+        current = self.get_personal_sandbox_concurrency(identity)
+        if requested > 1 and not current["provider_concurrency_enabled"]:
+            raise DomainError(
+                "SANDBOX_CONCURRENCY_UNAVAILABLE",
+                "当前 Sandbox Provider 尚未通过逐 Run 并发隔离验收",
+            )
+        if self.sandbox_lease_service is None:
+            raise DomainError("SANDBOX_PROVIDER_UNAVAILABLE", "沙箱租约服务未配置")
+        repository = self.sandbox_lease_service.repository
+        repository.set_concurrency_preference(identity, requested)
+        return self.get_personal_sandbox_concurrency(identity)
 
     def stop_personal_idle_sandbox(self, identity: IdentityContext, sandbox_instance_id: str) -> dict[str, str]:
         """原子占有本人空闲实例，确认 Provider 销毁后才释放额度。"""
@@ -3380,7 +3854,7 @@ class ControlPlaneService:
             stopped = self.sandbox_lease_service.mark_stopped(identity, instance)
         except DomainError:
             raise
-        except Exception as error:  # noqa: BLE001 — 未确认销毁前保持 STOPPING 并占额度
+        except Exception as error:  # 未确认销毁前保持 STOPPING 并占额度
             raise DomainError("SANDBOX_RECLAIM_FAILED", "沙箱回收未确认，后台将重试") from error
         self._record_sandbox_audit(
             identity, None, "SANDBOX_INSTANCE_RECLAIMED",
@@ -3428,7 +3902,7 @@ class ControlPlaneService:
             raise DomainError("INVALID_ARGUMENT", "limit 必须在 1 到 100 之间")
         scope_hash = self._queued_runs_scope_hash(identity)
         if active:
-            scope_hash = hashlib.sha256(f"{scope_hash}:active:{group}".encode("utf-8")).hexdigest()
+            scope_hash = hashlib.sha256(f"{scope_hash}:active:{group}".encode()).hexdigest()
         decoded_cursor = self._decode_queued_runs_cursor(cursor, scope_hash) if cursor else None
         repository_query = getattr(self.persistence, "list_queued_runs", None)
         if callable(repository_query):
@@ -3534,6 +4008,7 @@ class ControlPlaneService:
                     requires_sandbox=(
                         run.snapshot.execution_isolation_policy.mode is ExecutionIsolationMode.SANDBOX_REQUIRED
                     ),
+                    queued_wait_reason=(run.error_category if run.status.value == "QUEUED" else None),
                 )
             )
         summaries.sort(key=lambda item: (item.created_at, item.run_id))

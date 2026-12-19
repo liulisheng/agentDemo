@@ -11,6 +11,7 @@ from agent_platform.api.schemas import (
     DeploymentRollbackRequest,
     DeploymentRuntimeConfigRequest,
     DeploymentWorkspaceProfileRequest,
+    PersonalSandboxConcurrencyRequest,
     RunCreateRequest,
     SessionCreateRequest,
 )
@@ -33,6 +34,20 @@ from .serializers import (
 )
 
 router = APIRouter()
+
+
+@router.get("/runs/sandbox-concurrency")
+def get_personal_sandbox_concurrency(identity: Identity, service: ControlPlane) -> dict[str, object]:
+    """读取当前认证用户的并发偏好与 Provider 安全上限。"""
+    return service.get_personal_sandbox_concurrency(identity)
+
+
+@router.put("/runs/sandbox-concurrency")
+def set_personal_sandbox_concurrency(
+    request: PersonalSandboxConcurrencyRequest, identity: Identity, service: ControlPlane
+) -> dict[str, object]:
+    """更新本人并发偏好；用户、租户身份不可由请求体指定。"""
+    return service.set_personal_sandbox_concurrency(identity, request.max_concurrent_runs_per_user)
 
 
 @router.post("/deployments/{deployment_id}/workspace-profile", status_code=201)
@@ -188,6 +203,7 @@ def list_audit_events(
                 "resource_id": item.resource_id,
                 "payload": dict(item.payload),
                 "created_at": item.created_at.isoformat(),
+                "queued_wait_reason": item.queued_wait_reason,
             }
             for item in page.items
         ],

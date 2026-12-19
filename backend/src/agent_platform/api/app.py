@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -59,6 +60,9 @@ from agent_platform.application.worker_pools import WorkerPoolRegistry
 from agent_platform.application.workspace_artifacts import WorkspaceArtifactCollector
 from agent_platform.domain.common import DomainError
 from agent_platform.infrastructure.artifact_repository import InMemoryArtifactRepository
+from agent_platform.infrastructure.execution_slot_repository import (
+    InMemorySandboxExecutionSlotRepository,
+)
 from agent_platform.infrastructure.migrations import (
     MigrationPreflight,
     MySqlMigrationStateReader,
@@ -70,6 +74,9 @@ from agent_platform.infrastructure.mysql_catalog import MySqlCatalogRepository
 from agent_platform.infrastructure.mysql_conversations import MySqlConversationRepository
 from agent_platform.infrastructure.mysql_database import MySqlConfig, MySqlConnectionPool
 from agent_platform.infrastructure.mysql_execution import MySqlExecutionRepository
+from agent_platform.infrastructure.mysql_execution_slot_repository import (
+    MySqlSandboxExecutionSlotRepository,
+)
 from agent_platform.infrastructure.mysql_mcp import MySqlMcpRepository
 from agent_platform.infrastructure.mysql_orchestration import MySqlOrchestrationRepository
 from agent_platform.infrastructure.mysql_reasoning_debug import MySqlReasoningDebugRepository
@@ -187,6 +194,13 @@ def create_app(
             raise ValueError("MySQL 模式必须提供 Sandbox Instance 仓储 connection factory")
         resolved_sandbox_repository = MySqlSandboxInstanceRepository(connection_factory)
     resolved_sandbox_repository = resolved_sandbox_repository or InMemorySandboxInstanceRepository()
+    slot_connection_factory = getattr(execution_repository, "_connection_factory", None)
+    if resolved_mode == "mysql":
+        if not callable(slot_connection_factory):
+            raise ValueError("MySQL 模式必须提供 Sandbox Execution Slot 仓储 connection factory")
+        resolved_slot_repository = MySqlSandboxExecutionSlotRepository(slot_connection_factory)
+    else:
+        resolved_slot_repository = InMemorySandboxExecutionSlotRepository(resolved_sandbox_repository)
     if sandbox_provider_registry is None:
         if resolved_mode == "fake":
             providers = [FakeSandboxProvider()]
@@ -205,6 +219,34 @@ def create_app(
                     runtime_execution_attested=(
                         os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_RUNTIME_EXECUTION_ATTESTED") == "1"
                     ),
+                    concurrent_execution_attested=(
+                        os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_SLOTS_ATTESTED") == "1"
+                        and os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_WORKSPACE_ATTESTED") == "1"
+                        and os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_ATTESTED") == "1"
+                        and os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_RUNTIME_EXECUTION_ATTESTED") == "1"
+                        and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_MAX_SLOTS", "1")) > 1
+                        and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_CPU_MILLIS", "0")) > 0
+                        and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_MEMORY_MB", "0")) > 0
+                        and int(os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_PIDS", "0")) > 0
+                    ),
+                    concurrent_workspace_access_attested=(
+                        os.environ.get("AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_WORKSPACE_ATTESTED") == "1"
+                    ),
+                    concurrent_max_slots=int(os.environ.get(
+                        "AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_MAX_SLOTS", "1",
+                    )),
+                    concurrent_total_cpu_millis=int(os.environ.get(
+                        "AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_CPU_MILLIS", "0",
+                    )),
+                    concurrent_total_memory_mb=int(os.environ.get(
+                        "AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_MEMORY_MB", "0",
+                    )),
+                    concurrent_total_pids=int(os.environ.get(
+                        "AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_TOTAL_PIDS", "0",
+                    )),
+                    concurrent_pids_per_slot=int(os.environ.get(
+                        "AGENT_PLATFORM_DOCKER_SANDBOX_CONCURRENT_PIDS_PER_SLOT", "128",
+                    )),
                 )
             ]
         if (
@@ -228,6 +270,7 @@ def create_app(
             ))
         sandbox_provider_registry = SandboxProviderRegistry(providers)
     app.state.sandbox_instance_repository = resolved_sandbox_repository
+    app.state.sandbox_execution_slot_repository = resolved_slot_repository
     app.state.sandbox_provider_registry = sandbox_provider_registry
     configured_adapters: set[int] = set()
     for engine_name in resolved_engine_providers.available_names():
@@ -236,7 +279,9 @@ def create_app(
         if callable(configure) and id(adapter) not in configured_adapters:
             configure(sandbox_provider_registry)
             configured_adapters.add(id(adapter))
-    app.state.sandbox_lease_service = SandboxLeaseService(resolved_sandbox_repository)
+    app.state.sandbox_lease_service = SandboxLeaseService(
+        resolved_sandbox_repository, slot_repository=resolved_slot_repository
+    )
     app.state.conversation_service = ConversationService(conversation_repository, object_store)
     resolved_workspace_repository = workspace_repository
     if resolved_workspace_repository is None and resolved_mode == "mysql":
@@ -251,6 +296,7 @@ def create_app(
         app.state.conversation_service,
         catalog.repository.get_workspace_profile,
         storage_provider=workspace_provider,
+        execution_slot_repository=resolved_slot_repository,
     )
     app.state.team_service = TeamService(team_repository)
     app.state.team_conversation_service = TeamConversationService(
@@ -646,9 +692,13 @@ def _build_runtime_adapter(
     def create_engine(engine_request: EngineRequest, runtime_request: RuntimeRequest) -> object:
         mcp_servers = runtime_request.mcp_servers
         model_environment: dict[str, str] = {}
-        # 仅沙箱镜像挂载了该受限临时卷；需要把固定路径传给 node native loader。
-        if os.environ.get("NARB_NATIVE_CACHE_DIR") == "/run/native-cache":
-            model_environment["NARB_NATIVE_CACHE_DIR"] = "/run/native-cache"
+        # 固定 host cache 或由 Controller 按 Run fencing token 创建的 exec tmpfs 子目录可供 Node loader 使用。
+        native_cache_dir = os.environ.get("NARB_NATIVE_CACHE_DIR", "")
+        if native_cache_dir == "/run/native-cache" or re.fullmatch(
+            r"/run/native-cache/agent-platform-runs/[a-z2-7]{26}-[1-9][0-9]*",
+            native_cache_dir,
+        ):
+            model_environment["NARB_NATIVE_CACHE_DIR"] = native_cache_dir
         if runtime_request.metadata.get("sandbox_model_proxy") == "1":
             # SDK 需要 API Key 字段才加载自定义 Provider；该占位值只指向容器 loopback relay。
             model_environment["AGENT_PLATFORM_MODEL_API_KEY"] = "sandbox-loopback-proxy"

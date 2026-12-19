@@ -81,6 +81,80 @@ def test_single_agent_workspace_lease_and_fencing_protect_file_manifest() -> Non
     assert released.status.value == "READY"
 
 
+def test_shared_per_user_slot_extends_original_workspace_fence_without_transferring_owner() -> None:
+    now = datetime.now(UTC)
+    identity, _, service, _repository, _conversation, workspace, _ = _service(clock=lambda: now)
+    original = service.acquire_worker_lease(
+        identity, workspace.workspace_id, conversation_id=workspace.conversation_id,
+        run_id="run-owner", worker_id="worker-owner", ttl_seconds=30,
+    )
+
+    extended = service.extend_shared_worker_lease(
+        identity, workspace.workspace_id, owner_run_id="run-owner", owner_worker_id="worker-owner",
+        fencing_token=original.lease_fencing_token, ttl_seconds=120,
+    )
+
+    assert extended.lease_run_id == "run-owner"
+    assert extended.lease_worker_id == "worker-owner"
+    assert extended.lease_fencing_token == original.lease_fencing_token
+    assert extended.lease_expires_at == now + timedelta(seconds=120)
+    with pytest.raises(DomainError, match="其他 Run"):
+        service.acquire_worker_lease(
+            identity, workspace.workspace_id, conversation_id=workspace.conversation_id,
+            run_id="run-unrelated", worker_id="worker-unrelated", ttl_seconds=60,
+        )
+
+
+def test_worker_lease_retries_when_a_concurrent_release_advances_the_fence(monkeypatch) -> None:
+    identity, _, service, repository, conversation, workspace, _ = _service()
+    acquire = repository.acquire_lease
+    attempts = 0
+
+    def race_once(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise DomainError("WORKSPACE_STALE_FENCE", "simulated concurrent fence advance")
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(repository, "acquire_lease", race_once)
+
+    lease = service.acquire_worker_lease(
+        identity, workspace.workspace_id, conversation_id=conversation.conversation_id,
+        run_id="run-after-race", worker_id="worker-after-race", ttl_seconds=60,
+    )
+
+    assert attempts == 2
+    assert lease.lease_run_id == "run-after-race"
+
+
+def test_reclaimed_prestart_run_releases_only_its_superseded_worker_lease() -> None:
+    identity, conversations, service, repository, conversation, workspace, _ = _service()
+    service.acquire_worker_lease(
+        identity, workspace.workspace_id, conversation_id=conversation.conversation_id,
+        run_id="run-recovered", worker_id="worker-old", ttl_seconds=60,
+    )
+    other_conversation = conversations.create_conversation(identity, "另一个工作区", is_group=False)
+    other = service.ensure_workspace(
+        identity, other_conversation.conversation_id, workspace_profile_id=workspace.workspace_profile_id,
+        workspace_profile_version=workspace.workspace_profile_version, storage_ref="workspace:other",
+    )
+    other_lease = service.acquire_worker_lease(
+        identity, other.workspace_id, conversation_id=other.conversation_id,
+        run_id="run-other", worker_id="worker-other", ttl_seconds=60,
+    )
+
+    released = service.release_superseded_run_leases(identity, "run-recovered", "worker-new")
+
+    assert released == 1
+    recovered = repository.get_workspace(identity, workspace.workspace_id)
+    retained = repository.get_workspace(identity, other.workspace_id)
+    assert recovered.lease_run_id is None and recovered.lease_worker_id is None
+    assert (retained.lease_run_id, retained.lease_worker_id, retained.lease_fencing_token) == (
+        "run-other", "worker-other", other_lease.lease_fencing_token,
+    )
+
+
 def test_workspace_delete_requires_policy_and_confirmation_then_restores_without_overwrite() -> None:
     now = datetime.now(UTC)
     identity, _, service, _, conversation, workspace, _ = _service(clock=lambda: now)

@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="用户级沙箱并发槽位管理静态原型">
+  <title>用户级沙箱并发槽位 · Agent Platform</title>
+  <style>
+
+    :root { color-scheme:light; --ink:#25363c; --muted:#77858a; --line:#d7e0e2; --canvas:#f3f6f6; --paper:#fff; --pine:#21645f; --pine-soft:#e8f2f0; --blue:#1673d1; --good:#348345; --amber:#af7417; --bad:#a23d36; font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    * { box-sizing:border-box; }
+    body { margin:0; color:var(--ink); background:var(--canvas); }
+    button,select,input,textarea { font:inherit; color:inherit; }
+    button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible { outline:3px solid #78b4a4; outline-offset:2px; }
+    .app { display:grid; min-height:100vh; grid-template-columns:230px minmax(0,1fr); }
+    .sidebar { display:flex; flex-direction:column; gap:22px; padding:16px 9px; border-right:1px solid var(--line); background:#fff; }
+    .brand { display:flex; align-items:center; gap:10px; padding:5px 7px; font-size:14px; font-weight:800; }
+    .brand-mark { display:grid; width:30px; height:30px; place-items:center; border-radius:8px; color:white; background:var(--pine); font-weight:800; }
+    .nav-label { padding:0 8px; color:#76858a; font-size:10px; font-weight:750; }
+    .side-nav { display:grid; gap:4px; }
+    .side-nav button { min-height:37px; padding:8px 11px; border:0; border-radius:7px; color:#46575d; background:transparent; text-align:left; cursor:pointer; font-size:11px; font-weight:650; }
+    .side-nav button:hover { background:#f4f7f6; }
+    .side-nav button[aria-current="page"] { color:var(--pine); background:#e7f1ef; }
+    .main-column { min-width:0; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; min-height:68px; padding:10px 26px; border-bottom:1px solid var(--line); background:white; }
+    .tenant-context { display:grid; gap:3px; }
+    .tenant-context span,.identity label { color:var(--muted); font-size:10px; }
+    .tenant-context strong { font-size:13px; }
+    .identity { display:flex; align-items:center; gap:8px; }
+    .identity select { min-height:32px; padding:5px 9px; border:1px solid var(--line); border-radius:7px; background:white; font-size:10px; }
+    main { padding:12px 26px 32px; }
+    .tenant-kicker { margin:0 0 19px; color:#53676a; font-size:11px; font-weight:650; }
+    .page-head { display:flex; align-items:center; justify-content:space-between; gap:18px; margin-bottom:25px; }
+    .page-head h1 { margin:0 0 5px; font-size:25px; font-weight:700; letter-spacing:-.025em; }
+    .page-head p { margin:0; color:#5f6f74; font-size:12px; }
+    .page-head .kicker { display:block; margin-bottom:8px; color:var(--pine); font-size:10px; font-weight:700; }
+    .primary { min-height:38px; padding:8px 14px; border:1px solid var(--pine); border-radius:7px; color:white; background:var(--pine); cursor:pointer; font-size:11px; font-weight:750; }
+    .primary:hover { background:#194f4a; }
+    .primary:disabled { cursor:not-allowed; opacity:.5; }
+    .secondary { min-height:33px; padding:6px 11px; border:1px solid var(--line); border-radius:7px; color:#3b4d51; background:#fff; cursor:pointer; font-size:10px; font-weight:700; }
+    .link-button { border:0; color:var(--blue); background:transparent; cursor:pointer; font-size:11px; font-weight:700; }
+    .tabs { display:flex; gap:26px; margin-bottom:16px; border-bottom:1px solid var(--line); }
+    .tab { min-height:39px; padding:8px 2px 9px; border:0; border-bottom:2px solid transparent; color:#68797d; background:transparent; cursor:pointer; font-size:11px; }
+    .tab[aria-selected="true"] { border-bottom-color:var(--pine); color:var(--pine); font-weight:750; }
+    .card { min-width:0; border:1px solid #d5dfe1; border-radius:10px; background:white; }
+    .card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:52px; padding:11px 17px; border-bottom:1px solid #e0e7e8; }
+    .card-head h2 { margin:0; font-size:13px; font-weight:750; }
+    .card-head .secondary-text { color:#a0aaad; font-size:10px; }
+    .connections-grid { display:grid; grid-template-columns:minmax(280px,350px) minmax(0,1fr); gap:14px; align-items:start; }
+    .connection-list { grid-row:1 / span 2; }
+    .connection-list-body { padding:10px; }
+    .connection-item { display:grid; gap:5px; width:100%; padding:11px; border:1px solid #c5ddd7; border-left:3px solid var(--pine); border-radius:8px; color:var(--ink); background:var(--pine-soft); text-align:left; cursor:pointer; }
+    .connection-name { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11px; font-weight:750; }
+    .connection-url { color:#687a7a; font:9px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+    .badge { display:inline-flex; width:max-content; align-items:center; padding:3px 7px; border:1px solid #b8e3bd; border-radius:5px; color:var(--good); background:#f3fff3; font-size:9px; font-weight:650; }
+    .connection-detail { padding-bottom:13px; }
+    .connection-meta { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px 18px; padding:17px 19px 10px; color:#65757a; font-size:10px; }
+    .connection-meta strong { color:#34484d; font-weight:650; }
+    .connection-note { margin:0 19px; padding-bottom:11px; border-bottom:1px solid #e4eaeb; color:#5c7072; font-size:10px; line-height:1.6; }
+    .connection-actions { display:flex; gap:8px; padding:11px 19px 0; }
+    .catalog { grid-column:2; }
+    .catalog-body { padding:12px 18px 14px; }
+    .table-wrap { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; font-size:10px; text-align:left; }
+    th { padding:9px 8px; color:#596d74; background:#f5f8f8; font-weight:750; white-space:nowrap; }
+    td { padding:9px 8px; border-bottom:1px solid #e5ebec; color:#50646a; }
+    td strong { display:block; color:#263b40; font-size:10px; }
+    td code { display:block; margin-top:3px; color:#6c7c80; font-size:9px; }
+    .pill { display:inline-block; padding:3px 7px; border:1px solid #b8dfbd; border-radius:5px; color:var(--good); background:#f5fff5; font-size:9px; white-space:nowrap; }
+    .pill.blue { border-color:#b9d9fa; color:#1674d2; background:#f3f9ff; }
+    .routes-card { overflow:hidden; }
+    .route-table { padding:14px 18px 18px; }
+    .route-subtitle { color:#9aa6a9; font-size:10px; }
+    .actions { display:flex; align-items:center; gap:10px; white-space:nowrap; }
+    .routes-table-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px; min-width:180px; }
+    .route-revoked { border-color:#ecc4c0; color:var(--bad); background:#fff7f6; }
+    .route-form-error { min-height:18px; color:var(--bad); }
+    #route-dialog { width:min(440px,calc(100vw - 26px)); }
+    #route-dialog .dialog-body { gap:11px; }
+    .demo-footer { margin-top:12px; color:#84918c; font-size:9px; line-height:1.5; }
+    .empty-note,.loading-note,.error-note { margin:12px 18px; padding:12px 14px; border-radius:7px; font-size:10px; line-height:1.5; }
+    .empty-note { color:#65746c; background:#f5f8f6; }
+    .loading-note { color:#77682e; background:#fffbed; }
+    .error-note { color:#903f35; background:#fff5f3; }
+    .defaults-layout { display:grid; grid-template-columns:minmax(340px,1.05fr) minmax(300px,.95fr); gap:14px; align-items:start; }
+    .defaults-form,.profile-catalog { padding:16px 18px; }
+    .defaults-form h2,.profile-catalog h2 { margin:0; font-size:13px; }
+    .defaults-intro { margin:6px 0 14px; color:var(--muted); font-size:10px; line-height:1.5; }
+    .field { display:grid; gap:4px; }
+    .field label { color:#4f6368; font-size:10px; font-weight:700; }
+    .field select { width:100%; min-height:36px; padding:6px 9px; border:1px solid var(--line); border-radius:7px; background:#fff; font-size:10px; }
+    .default-fields { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .priority-note { margin-top:12px; padding:9px 10px; border-left:3px solid #d7a14a; border-radius:4px; color:#6f5928; background:#fff8e9; font-size:9px; line-height:1.5; }
+    .tenant-isolation { display:grid; gap:10px; margin-top:13px; padding-top:12px; border-top:1px solid var(--line); }
+    .tenant-isolation[hidden] { display:none; }
+    .tenant-isolation h3 { margin:0; font-size:11px; }
+    .tenant-isolation .field-row { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+    .tenant-isolation .field-row .field { min-width:0; }
+    .tenant-isolation .field-row select,.tenant-isolation .field-row input { width:100%; min-height:34px; padding:6px 8px; border:1px solid var(--line); border-radius:7px; background:white; font-size:10px; }
+    .tenant-isolation .capability-list { display:grid; gap:5px; color:#4f6368; font-size:10px; }
+    .tenant-isolation-warning { padding:8px 9px; border-left:3px solid #d7a14a; border-radius:4px; color:#6f5928; background:#fff8e9; font-size:9px; line-height:1.5; }
+    .tenant-isolation-status { min-height:15px; color:var(--pine); font-size:10px; }
+    .defaults-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:13px; }
+    .profile-list { display:grid; gap:7px; margin-top:12px; }
+    .profile-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 8px; padding:9px 10px; border:1px solid #e0e8e4; border-radius:7px; background:#fbfdfc; }
+    .profile-item strong { font-size:10px; }
+    .profile-item span { color:var(--muted); font-size:9px; }
+    .profile-item.unavailable { color:#86918b; background:#f5f7f5; }
+    .profile-item .copy-profile { grid-column:2; grid-row:1 / span 2; }
+    .profile-builder { margin-top:13px; padding-top:10px; border-top:1px solid var(--line); }
+    .profile-builder summary { color:var(--pine); cursor:pointer; font-size:10px; font-weight:750; }
+    .builder-fields { display:grid; grid-template-columns:1fr 1fr; gap:9px; padding-top:10px; }
+    .builder-actions { display:flex; justify-content:flex-end; margin-top:10px; }
+    .model-status { min-height:16px; margin-top:10px; color:var(--good); font-size:10px; }
+    .model-status.error { color:var(--bad); }
+    .prototype-states { margin-top:10px; padding-top:8px; border-top:1px solid #e4eaeb; }
+    .prototype-states summary { color:#77858a; cursor:pointer; font-size:9px; }
+    .workbench-heading { display:flex; align-items:end; justify-content:space-between; gap:16px; margin-bottom:14px; }
+    .workbench-heading h1 { margin:3px 0; font-size:24px; }
+    .workbench-heading p { margin:0; color:var(--muted); font-size:11px; }
+    .employee-row { display:flex; align-items:end; gap:8px; }
+    .employee-row .field { min-width:210px; }
+    .workbench-grid { display:grid; min-height:570px; grid-template-columns:minmax(220px,260px) minmax(360px,1fr) minmax(255px,295px); gap:11px; }
+    .workbench-panel { min-width:0; border:1px solid var(--line); border-radius:9px; background:white; }
+    .workbench-left { padding:13px 11px; }
+    .workbench-left h2,.workbench-right h2 { margin:0; font-size:12px; }
+    .conversation-demo { display:grid; gap:6px; margin-top:12px; }
+    .conversation-demo button { padding:9px; border:1px solid transparent; border-radius:7px; background:transparent; text-align:left; font-size:10px; }
+    .conversation-demo button.active { border-color:#c5ddd7; background:var(--pine-soft); }
+    .timeline-demo { display:grid; align-content:start; gap:9px; padding:13px; }
+    .run-demo { padding:10px; border-radius:7px; background:#f5f8f7; font-size:10px; line-height:1.5; }
+    .run-demo .run-meta { display:block; margin-bottom:3px; color:#77858a; font-size:9px; }
+    .workbench-right { padding:13px; }
+    .compact-config { display:grid; gap:5px; margin:12px 0; padding:9px; border:1px solid #e1eae5; border-radius:7px; background:#fbfdfb; font-size:9px; }
+    .compact-config span { color:var(--muted); }
+    .global-shortcut { margin-top:9px; color:var(--blue); font-size:10px; }
+    .feedback { display:none; margin-top:10px; padding:9px 10px; border-radius:6px; font-size:10px; line-height:1.4; }
+    .feedback.visible { display:block; color:#276342; background:#f1faf3; }
+    .feedback.error { color:var(--bad); background:#fff4f2; }
+    dialog { width:min(470px,calc(100vw - 26px)); max-height:86vh; padding:0; border:1px solid var(--line); border-radius:11px; color:var(--ink); box-shadow:0 20px 70px rgb(20 42 32 / 24%); }
+    dialog::backdrop { background:rgb(19 35 30 / 38%); }
+    .dialog-head { padding:15px 17px; border-bottom:1px solid var(--line); }
+    .dialog-head h2 { margin:0 0 4px; font-size:14px; }
+    .dialog-head p { margin:0; color:var(--muted); font-size:10px; line-height:1.5; }
+    .dialog-body { display:grid; gap:10px; overflow:auto; padding:14px 17px 16px; }
+    .dialog-context { display:flex; flex-wrap:wrap; gap:6px; color:#53666a; font-size:9px; }
+    .dialog-context span { padding:4px 6px; border-radius:4px; background:#f1f6f3; }
+    .mode-switch { display:flex; gap:5px; padding:3px; border:1px solid var(--line); border-radius:7px; background:#f6f8f7; }
+    .mode-switch button { flex:1; min-height:30px; border:0; border-radius:5px; color:var(--muted); background:transparent; cursor:pointer; font-size:10px; }
+    .mode-switch button[aria-pressed="true"] { color:var(--pine); background:#fff; box-shadow:0 0 0 1px #c8ddd3; }
+    .inherit-summary { display:grid; gap:4px; padding:9px 10px; border-left:3px solid var(--pine); color:#36594c; background:#f1f7f3; font-size:10px; }
+    .inherit-summary span,.inherit-summary p { margin:0; color:var(--muted); font-size:9px; }
+    .override-fields { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+    .callout { padding:8px 9px; border-left:3px solid #d7a14a; border-radius:4px; color:#6f5928; background:#fff8e9; font-size:9px; line-height:1.5; }
+    .strategy-card { display:grid; gap:9px; padding:10px; border:1px solid #cfe2dc; border-radius:7px; background:#f7fbf9; }
+    .strategy-card h3 { margin:0; font-size:11px; }
+    .strategy-card .strategy-note { margin:0; color:#62767a; font-size:9px; line-height:1.5; }
+    .strategy-badge { width:max-content; padding:3px 6px; border:1px solid #e4c681; border-radius:4px; color:#7e5a1e; background:#fff7e5; font-size:8px; font-weight:700; }
+    .phase-demo { border-left:3px solid #b17a1b; color:#71551e; background:#fff8e6; }
+    .dialog-footer { display:flex; justify-content:flex-end; gap:7px; }
+    .status-controls { margin-top:8px; }
+    .status-controls summary { color:#77858a; cursor:pointer; font-size:9px; }
+    .status-buttons { display:flex; gap:5px; padding-top:7px; }
+    .status-buttons button { padding:4px 6px; border:1px solid var(--line); border-radius:5px; background:white; cursor:pointer; font-size:9px; }
+    @media(max-width:1100px) { .connections-grid{grid-template-columns:minmax(230px,300px) minmax(0,1fr)} .connection-list{grid-row:1/span 2}.catalog{grid-column:2}.defaults-layout{grid-template-columns:1fr} }
+    @media(max-width:760px) { .app{grid-template-columns:1fr}.sidebar{gap:8px;padding:8px;border-right:0;border-bottom:1px solid var(--line)}.brand{padding:3px}.side-nav{display:flex;overflow:auto}.side-nav button{white-space:nowrap}.topbar{padding:9px 13px}.main{min-width:0}main{padding:12px}.page-head{align-items:flex-start;flex-direction:column}.connections-grid{grid-template-columns:1fr}.connection-list{grid-row:auto}.catalog{grid-column:auto}.connection-meta{grid-template-columns:1fr 1fr}.defaults-layout{grid-template-columns:1fr}.default-fields,.builder-fields{grid-template-columns:1fr}.workbench-grid{grid-template-columns:1fr}.workbench-heading{align-items:flex-start;flex-direction:column}.employee-row{width:100%}.employee-row .field{flex:1}.override-fields{grid-template-columns:1fr} }
+    @media(prefers-reduced-motion:no-preference) { button{transition:background-color .12s ease,border-color .12s ease} }
+
+    /* 独立策略面板沿用员工 Deployment 原型的颜色、圆角、按钮和弹框层级。 */
+    #config-dialog { width:min(760px,calc(100vw - 26px)); }
+    #config-dialog .dialog-body { gap:14px; }
+    .strategy-layout { display:grid; grid-template-columns:minmax(0,1.08fr) minmax(230px,.92fr); gap:14px; align-items:start; }
+    .strategy-editor { display:grid; gap:10px; min-width:0; }
+    .strategy-editor .strategy-card { margin-top:1px; }
+    .strategy-preview { display:grid; gap:10px; min-width:0; padding:10px; border:1px solid #d8e5df; border-radius:7px; background:#fbfdfb; }
+    .strategy-preview h3 { margin:0; color:#36594c; font-size:11px; }
+    .strategy-preview .compact-config { display:grid; gap:5px; margin:0; padding:9px; border-color:#e1eae5; background:#fff; }
+    .strategy-preview .compact-config strong { color:#314944; font-size:10px; }
+    .strategy-preview .compact-config span { color:#77858a; font-size:9px; }
+    .strategy-preview-block { display:grid; gap:7px; padding-top:9px; border-top:1px solid #e1eae5; }
+    .strategy-preview-block:first-child { padding-top:0; border-top:0; }
+    .strategy-preview-row { display:flex; justify-content:space-between; gap:10px; color:#74858a; font-size:9px; }
+    .strategy-preview-row strong { color:#2e4745; font-size:9px; text-align:right; }
+    .strategy-diff { display:grid; gap:5px; padding:8px 9px; border-left:3px solid var(--pine); border-radius:4px; background:#f1f7f3; color:#36594c; font-size:9px; line-height:1.5; }
+    .strategy-diff span { color:#6c7d7f; }
+    .strategy-real-note { padding:8px 9px; border:1px solid #e4c681; border-radius:4px; color:#6f5928; background:#fff8e9; font-size:9px; line-height:1.5; }
+    .strategy-real-note strong { color:#59451d; }
+    .strategy-panel-success { display:none; padding:8px 9px; border-radius:5px; color:#276342; background:#f1faf3; font-size:9px; line-height:1.5; }
+    .strategy-panel-success.visible { display:block; }
+    .strategy-state-message { display:none; padding:8px 9px; border-radius:5px; font-size:9px; line-height:1.5; }
+    .strategy-state-message.visible { display:block; }
+    .strategy-state-message.loading { color:#77682e; background:#fffbed; }
+    .strategy-state-message.error { color:#903f35; background:#fff5f3; }
+    @media(max-width:760px) { #config-dialog { width:min(560px,calc(100vw - 26px)); } .strategy-layout { grid-template-columns:1fr; } }
+
+    .slot-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+    .slot-card{padding:16px 18px}
+    .slot-card h2{margin:0 0 8px;font-size:13px}
+    .slot-card p{color:var(--muted);font-size:10px;line-height:1.6}
+    .slot-setting{display:grid;gap:8px;margin:14px 0}
+    .slot-setting label{font-size:10px;font-weight:700}
+    .slot-setting input,.slot-setting select{width:100%;min-height:36px;padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:white}
+    .existing-fields{display:grid;grid-template-columns:1fr 1fr;gap:9px 12px}
+    .existing-field{display:grid;gap:4px}
+    .existing-field label{color:#4f6368;font-size:10px;font-weight:650}
+    .mode-row,.reuse-row{display:flex;gap:12px;flex-wrap:wrap;padding:8px 0;font-size:10px}
+    .provider-state{padding:9px 10px;border-left:3px solid var(--amber);border-radius:4px;color:#6f5928;background:var(--amber-soft);font-size:9px;line-height:1.5}
+    .slot-usage{display:flex;align-items:center;gap:8px;margin:12px 0}
+    .slot-usage-bar{display:flex;gap:4px}
+    .slot-usage-bar i{width:34px;height:8px;border-radius:4px;background:#dce7e3}
+    .slot-usage-bar i.on{background:var(--pine)}
+    .slot-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+    .slot-row:last-child{border-bottom:0}
+    .slot-row strong{font-size:10px}
+    .slot-row span{display:block;color:var(--muted);font-size:9px}
+    .slot-wait{color:#6f5928;background:var(--amber-soft);padding:3px 7px;border-radius:5px;font-size:9px}
+    .slot-live{color:#315e50;background:var(--pine-soft);padding:3px 7px;border-radius:5px;font-size:9px}
+    .slot-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+    .slot-demo-controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:12px}
+    .slot-demo-controls .field{min-width:190px}
+    .slot-message{margin-top:9px;padding:9px 10px;border-radius:5px;font-size:10px;line-height:1.5}
+    .slot-message.success{color:#276342;background:#f1faf3}
+    .slot-message.error{color:#903f35;background:#fff5f3}
+    .slot-message.loading{color:#77682e;background:#fffbed}
+    .slot-state-row{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+    .slot-permission{color:var(--muted);font-size:9px;line-height:1.5}
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">A</span>Agent Platform</div>
+    <div class="nav-label">运行</div><nav class="side-nav"><button>运行工作台</button><button>数字员工对话</button><button aria-current="page">我的任务</button></nav>
+    <div class="nav-label">平台配置</div><nav class="side-nav"><button>运行环境</button></nav>
+  </aside>
+  <div class="main-column">
+    <header class="topbar"><div class="tenant-context"><span>当前租户</span><strong>租户 A · 数仓空间</strong></div><div class="identity"><label>身份</label><strong>租户管理员</strong></div></header>
+    <main>
+      <p class="tenant-kicker">运行 / 个人任务</p>
+      <header class="page-head"><div><span class="kicker">运行工作台</span><h1>我的任务</h1><p>查看本人提交的单员工任务。团队任务请前往 <span>团队协作</span>。</p></div><button class="secondary" id="refresh-all">刷新</button></header>
+      <div class="slot-demo-controls">
+        <div class="field"><label for="provider-demo">Provider 验收状态</label><select id="provider-demo"><option value="unverified">未通过并发隔离验收</option><option value="ready">并发隔离已验收 · 演示</option></select></div>
+        <div class="field"><label for="preference-state">个人并发偏好状态</label><select id="preference-state"><option value="loaded">已加载</option><option value="loading">加载中</option><option value="error">读取失败</option></select></div>
+        <div class="field"><label for="task-state">任务列表状态</label><select id="task-state"><option value="loaded">已加载 · 运行中和排队中</option><option value="loading">加载中</option><option value="empty">空结果</option><option value="error">读取失败</option><option value="unknown">执行结果待对账</option></select></div>
+      </div>
+      <div class="slot-layout">
+        <section class="card slot-card">
+          <h2>我的并发偏好</h2>
+          <p>设置本人希望同时运行的对话数；不会修改租户沙箱策略，也不会增加可访问的数据范围。</p>
+          <div id="preference-loading" class="slot-message loading" hidden>正在读取个人并发偏好…</div>
+          <div id="preference-error" class="slot-message error" hidden>个人并发偏好读取失败。 <button class="secondary" id="retry-preference">重试</button></div>
+          <div id="preference-content">
+            <div class="slot-setting"><label for="limit">期望并发 Run 槽位</label><input id="limit" type="number" min="1" max="10" value="1" disabled aria-describedby="limit-note"><span id="limit-note" class="secondary-text">当前 Provider 尚未通过并发隔离验收，保持串行执行。</span></div>
+            <div class="slot-actions"><button class="primary" id="save" disabled>保存偏好</button></div>
+            <div id="notice" class="slot-message success" role="status" hidden></div>
+          </div>
+          <div class="slot-state-row"><span class="slot-permission">本人偏好；只影响本人 Run 的槽位上限</span><span class="slot-permission">他人和其他租户的槽位不可见</span></div>
+        </section>
+        <section class="card slot-card" aria-labelledby="idle-sandboxes-title">
+          <h2 id="idle-sandboxes-title">空闲沙箱</h2>
+          <div class="slot-row"><div><strong>当前没有空闲沙箱</strong><span>空闲沙箱仍按个人额度统计。</span></div></div>
+        </section>
+        <section id="task-content" class="card slot-card" aria-labelledby="active-tasks-title">
+          <h2 id="active-tasks-title">运行中</h2>
+          <p id="usage-text" class="secondary-text">当前 Run 槽位 0 / 1</p>
+          <div id="task-loading" class="slot-message loading" hidden>正在读取任务…</div>
+          <div id="running-error" class="slot-message error" hidden>任务列表读取失败，已有数据可能尚未更新。 <button class="secondary" id="retry-running">重试</button></div>
+          <div id="runtime-unknown" class="slot-message error" hidden>执行结果尚未确认。系统不会自动重试；请先核对可能的外部副作用。</div>
+          <div id="running-empty" class="slot-message" hidden>当前没有运行中的任务</div>
+          <div id="running-row" class="slot-row"><div><strong>工作流异常排查</strong><span>数字员工：海豚调度数仓开发</span></div><b class="slot-live">运行中</b></div>
+          <p class="priority-note">PER_USER 工作区沿用同一用户共享语义；进程、工具上下文、模型出站授权和取消目标按 Run 隔离。槽位满或预启动 lease 冲突时任务保持排队，并释放本次 Run 获取的工作区锁；其他 Run 不受影响。</p>
+        </section>
+        <section class="card slot-card" aria-labelledby="queued-tasks-title">
+          <h2 id="queued-tasks-title">排队中</h2>
+          <div id="queued-loading" class="slot-message loading" hidden>正在读取任务…</div>
+          <div id="queued-error" class="slot-message error" hidden>任务列表读取失败，已有数据可能尚未更新。 <button class="secondary" id="retry-queued">重试</button></div>
+          <div id="queued-empty" class="slot-message" hidden>当前没有排队任务</div>
+          <div id="queued-row" class="slot-row"><div><strong>月报复核</strong><span>数字员工：海豚调度数仓开发</span><span id="queued-reason">本人并发槽位已占满；当前 Run 保持排队，已有执行不会被中断。</span></div><b class="slot-wait">等待用户并发槽位</b></div>
+        </section>
+      </div>
+      <p class="demo-footer">静态演示数据 · 映射现有 MyTasksPage · 不新增菜单或 Tab · 不连接服务<br>交互自检通过：偏好保存、Provider 只读、加载、空结果、读取失败和结果待对账状态均可演示；预启动排队会释放本次 Run 的工作区锁。</p>
+    </main>
+  </div>
+</div>
+<script>
+const input=document.getElementById('limit');
+const provider=document.getElementById('provider-demo');
+const preferenceState=document.getElementById('preference-state');
+const taskState=document.getElementById('task-state');
+const save=document.getElementById('save');
+const notice=document.getElementById('notice');
+function renderProvider(){
+  const accepted=provider.value==='ready';
+  input.disabled=!accepted;
+  save.disabled=!accepted;
+  const effective=accepted?Math.min(Number(input.value)||1,2):1;
+  document.getElementById('limit-note').textContent=accepted?'当前生效上限 '+effective+'（Provider 上限 2）。':'当前 Provider 尚未通过并发隔离验收，保持串行执行。';
+}
+function renderData(){
+  const state=taskState.value;
+  const loaded=state==='loaded';
+  const loading=state==='loading';
+  const empty=state==='empty';
+  const unknown=state==='unknown';
+  document.getElementById('task-loading').hidden=!loading;
+  document.getElementById('running-error').hidden=state!=='error';
+  document.getElementById('runtime-unknown').hidden=!unknown;
+  document.getElementById('queued-error').hidden=state!=='error';
+  document.getElementById('running-empty').hidden=!empty;
+  document.getElementById('queued-empty').hidden=!empty;
+  document.getElementById('running-row').hidden=!loaded;
+  document.getElementById('queued-row').hidden=!loaded;
+  document.getElementById('queued-loading').hidden=!loading;
+  const effective=provider.value==='ready'?Math.min(Number(input.value)||1,2):1;
+  document.getElementById('usage-text').textContent=loaded?'当前 Run 槽位 1 / '+effective:empty?'当前 Run 槽位 0 / '+effective:unknown?'执行结果未知，待管理员对账':'槽位状态暂不可用';
+}
+provider.onchange=()=>{renderProvider();renderData()};
+taskState.onchange=renderData;
+preferenceState.onchange=()=>{
+  const loading=preferenceState.value==='loading';
+  const error=preferenceState.value==='error';
+  document.getElementById('preference-loading').hidden=!loading;
+  document.getElementById('preference-error').hidden=!error;
+  document.getElementById('preference-content').hidden=loading||error;
+};
+document.getElementById('retry-preference').onclick=()=>{preferenceState.value='loaded';preferenceState.onchange()};
+document.getElementById('retry-running').onclick=()=>{taskState.value='loaded';taskState.onchange()};
+document.getElementById('retry-queued').onclick=()=>{taskState.value='loaded';taskState.onchange()};
+document.getElementById('save').onclick=()=>{notice.textContent='个人并发偏好已保存。';notice.hidden=false};
+document.getElementById('refresh-all').onclick=()=>{renderProvider();renderData();notice.textContent='个人偏好与槽位用量已刷新。';notice.hidden=false};
+input.oninput=()=>{notice.hidden=true;renderProvider();renderData()};
+renderProvider();
+renderData();
+</script>
+</body>
+</html>

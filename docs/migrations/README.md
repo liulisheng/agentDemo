@@ -26,6 +26,8 @@ V015 新增租户级 `debug_reasoning_policies` 与 `run_debug_reasoning_payload
 
 V017 增加 Deployment 运行配置的执行隔离策略覆盖、租户默认策略和按用户/Conversation/Run 复用的沙箱实例租约。sandbox_instances 仅保存 Provider opaque ref、策略摘要、租赁和回收状态，不存宿主路径或凭据；scope_key_hash 避免存放原始用户/Conversation 标识。RunSnapshot 固定完整策略修订，租户默认变更只影响新 Run。V017 必须通过 information_schema.TABLES/COLUMNS 验证中文 COMMENT、租户复合外键、复用唯一键和回收索引。down 仅用于 disposable 数据库；生产回滚保留策略/实例历史并先停止 Provider 领取。
 
+V019 新增 `sandbox_execution_slots` 和 `user_sandbox_concurrency_preferences`，由宿主实例行锁保护并发 claim，租户内 Run 唯一键防止重复领取；槽位记录当前 Run 授权的 Workspace opaque ID 清单，不保存主机路径。偏好由认证用户身份键控，缺省上限为 1。V019 需通过 information_schema.TABLES/COLUMNS 验证中文表/列注释，并验证唯一 Run 键、宿主/Session 扫描索引、CHECK 上限约束和 EXPLAIN。回滚前必须关闭新 claim、确认逐 Run 进程树全部停止并且活动槽位归零；生产回滚保留增量 schema。
+
 ## 显式预检和迁移
 
 先配置 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER` 和 `MYSQL_PASSWORD`。API/Worker 启动只做只读 schema 预检，不会执行 DDL。迁移需要人工显式运行：

@@ -1769,6 +1769,7 @@ export interface QueuedRunPage {
 export interface ActiveRunSummary extends Omit<QueuedRunSummary, 'status'> {
   status: 'QUEUED' | 'STARTING' | 'RUNNING' | 'CANCELLING'
   requires_sandbox: boolean | null
+  queued_wait_reason?: string | null
 }
 
 export interface ActiveRunPage {
@@ -2124,6 +2125,9 @@ export async function getPersonalRunActivity(runId: string, fakeUser = DEFAULT_F
 
 export interface PersonalSandboxUsage {
   used: number
+  user_active_slots?: number
+  user_slot_limit?: number
+  slot_waiting_run_ids?: string[]
   idle: Array<{
     id: string
     scope_type: 'PER_USER' | 'PER_CONVERSATION' | 'PER_RUN'
@@ -2131,6 +2135,28 @@ export interface PersonalSandboxUsage {
     conversation: { id: string; title: string; employee_id: string } | null
   }>
   waiting: Array<{ run_id: string; used: number; limit: number; next_idle_expires_at: string | null }>
+}
+
+export interface PersonalSandboxConcurrency {
+  max_concurrent_runs_per_user: number
+  effective_limit: number
+  provider_concurrency_enabled: boolean
+}
+
+/** 读取当前用户的个人并发偏好和 Provider 实际允许上限。 */
+export async function getPersonalSandboxConcurrency(fakeUser = DEFAULT_FAKE_USER): Promise<PersonalSandboxConcurrency> {
+  return request('/api/v1/runs/sandbox-concurrency', fakeUser)
+}
+
+/** 保存当前用户的并发偏好；服务端在 Provider 未验收时拒绝大于 1。 */
+export async function setPersonalSandboxConcurrency(
+  maxConcurrentRunsPerUser: number,
+  fakeUser = DEFAULT_FAKE_USER,
+): Promise<PersonalSandboxConcurrency> {
+  return request('/api/v1/runs/sandbox-concurrency', fakeUser, {
+    method: 'PUT',
+    body: jsonBody({ max_concurrent_runs_per_user: maxConcurrentRunsPerUser }),
+  })
 }
 
 /** 查询本人空闲沙箱及指定排队任务的个人额度原因。 */

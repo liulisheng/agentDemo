@@ -210,6 +210,46 @@ def test_mysql_workspace_lease_manifest_delete_restore_and_snapshot_restart(
         repository.get_workspace(IdentityContext("platform-a", "tenant-b", "user-a", frozenset()), workspace.workspace_id)
 
 
+def test_mysql_reclaimed_prestart_run_releases_only_old_worker_workspace_lease(
+    tmp_path: Path, workspace_mysql_database,
+) -> None:
+    from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
+    from agent_platform.domain.identity import IdentityContext
+    from agent_platform.infrastructure.mysql_workspaces import MySqlConversationWorkspaceRepository
+
+    database, config = workspace_mysql_database
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    _migrate_and_seed(connection_factory)
+    identity = IdentityContext("platform-a", "tenant-a", "user-a", frozenset({"admin"}))
+    repository = MySqlConversationWorkspaceRepository(connection_factory)
+    provider = LocalWorkspaceProvider(tmp_path / "recovered-workspaces")
+    workspace = _new_workspace(identity, provider)
+    repository.create_workspace(identity, workspace)
+    old_lease = repository.acquire_lease(
+        identity, workspace.workspace_id, run_id="run-a", worker_id="worker-old",
+        fencing_token=1, expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+
+    released = repository.release_superseded_run_leases(
+        identity, "run-a", "worker-new",
+    )
+    recovered = repository.get_workspace(identity, workspace.workspace_id)
+    new_lease = repository.acquire_lease(
+        identity, workspace.workspace_id, run_id="run-a", worker_id="worker-new",
+        fencing_token=old_lease.lease_fencing_token + 1,
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+
+    assert released == 1
+    assert recovered.lease_run_id is None and recovered.lease_worker_id is None
+    assert new_lease.lease_worker_id == "worker-new"
+    with pytest.raises(DomainError, match="fencing token"):
+        repository.release_lease(
+            identity, workspace.workspace_id, run_id="run-a", worker_id="worker-old",
+            fencing_token=old_lease.lease_fencing_token,
+        )
+
+
 def test_mysql_workspace_collector_persists_artifact_versions_and_is_idempotent(
     tmp_path: Path, workspace_mysql_database
 ) -> None:
@@ -251,6 +291,14 @@ def test_mysql_workspace_collector_persists_artifact_versions_and_is_idempotent(
         worker, workspace.workspace_id, conversation_id="conversation-a", run_id="run-a",
         worker_id="worker-a", ttl_seconds=60,
     )
+    extended_shared_lease = service.extend_shared_worker_lease(
+        worker, workspace.workspace_id, owner_run_id="run-a", owner_worker_id="worker-a",
+        fencing_token=first_lease.lease_fencing_token, ttl_seconds=120,
+    )
+    assert extended_shared_lease.lease_run_id == "run-a"
+    assert extended_shared_lease.lease_worker_id == "worker-a"
+    assert extended_shared_lease.lease_fencing_token == first_lease.lease_fencing_token
+    assert extended_shared_lease.lease_expires_at >= first_lease.lease_expires_at
     first = collector.collect(
         worker, workspace_id=workspace.workspace_id, conversation_id="conversation-a",
         workspace_profile_id="profile-a", workspace_profile_version=1, run_id="run-a",
@@ -299,3 +347,151 @@ def test_mysql_workspace_collector_persists_artifact_versions_and_is_idempotent(
     finally:
         cursor.close()
         connection.close()
+
+
+def test_mysql_workspace_manifest_accepts_authorized_sibling_slot_lease(
+    tmp_path: Path, workspace_mysql_database,
+) -> None:
+    from agent_platform.adapters.workspace.local import LocalWorkspaceProvider
+    from agent_platform.domain.execution_isolation import SandboxReuseScope
+    from agent_platform.domain.identity import IdentityContext
+    from agent_platform.domain.sandbox import sha256_scope_key
+    from agent_platform.domain.workspaces import WorkspaceFileEntry
+    from agent_platform.infrastructure.mysql_execution_slot_repository import (
+        MySqlSandboxExecutionSlotRepository,
+    )
+    from agent_platform.infrastructure.mysql_sandbox_repository import (
+        MySqlSandboxInstanceRepository,
+    )
+    from agent_platform.infrastructure.mysql_workspaces import MySqlConversationWorkspaceRepository
+
+    database, config = workspace_mysql_database
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    _migrate_and_seed(connection_factory)
+    identity = IdentityContext("platform-a", "tenant-a", "worker-a", frozenset(), auth_source="worker")
+    owner_identity = IdentityContext("platform-a", "tenant-a", "user-a", frozenset(), auth_source="worker-owner")
+    workspace_repository = MySqlConversationWorkspaceRepository(connection_factory)
+    slot_repository = MySqlSandboxExecutionSlotRepository(connection_factory)
+    workspace_repository.set_execution_slot_repository(slot_repository)
+    provider = LocalWorkspaceProvider(tmp_path / "workspaces")
+    workspace = _new_workspace(identity, provider)
+    workspace_repository.create_workspace(identity, workspace)
+    existing_lease = workspace_repository.acquire_lease(
+        identity, workspace.workspace_id, run_id="run-a", worker_id="worker-a",
+        fencing_token=1, expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+
+    scope_hash = sha256_scope_key(identity.tenant_id, "user", "user-a")
+    policy_hash = sha256_scope_key("per-user-policy")
+    sibling_session = "session-c"
+    sibling_run = "run-c"
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO user_sandbox_concurrency_preferences "
+            "(platform_id,tenant_id,user_id,max_concurrent_runs) VALUES ('platform-a','tenant-a','user-a',2)",
+        )
+        cursor.execute(
+            "INSERT INTO sessions (platform_id,tenant_id,session_id,user_id,engine_name,engine_session_id,status) "
+            "VALUES ('platform-a','tenant-a',%s,'user-a','deepseek_harness','engine-session-c','ACTIVE')",
+            (sibling_session,),
+        )
+        snapshot = json.dumps({
+            "sandbox_scope_key_hash": scope_hash,
+            "sandbox_policy_fingerprint": policy_hash,
+            "execution_isolation_policy": {"reuse_scope": "PER_USER"},
+        })
+        for run_id, session_id, worker_id, idem in (
+            ("run-a", "session-a", "worker-a", "idem-a"),
+            (sibling_run, sibling_session, "worker-c", "idem-c"),
+        ):
+            cursor.execute(
+                "UPDATE runs SET state='RUNNING',worker_id=%s,fencing_token=1,submitted_by_user_id='user-a',"
+                "snapshot_json=%s WHERE platform_id='platform-a' AND tenant_id='tenant-a' AND run_id=%s",
+                (worker_id, snapshot, run_id),
+            )
+            if cursor.rowcount == 0 and run_id == sibling_run:
+                cursor.execute(
+                    "INSERT INTO runs (platform_id,tenant_id,run_id,session_id,idempotency_key,request_digest,state,"
+                    "worker_id,fencing_token,submitted_by_user_id,snapshot_json) "
+                    "VALUES ('platform-a','tenant-a',%s,%s,%s,REPEAT('c',64),'RUNNING',%s,1,'user-a',%s)",
+                    (run_id, session_id, idem, worker_id, snapshot),
+                )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+
+    sandbox_repository = MySqlSandboxInstanceRepository(connection_factory)
+    now = datetime.now(UTC)
+    host = sandbox_repository.reserve(
+        identity,
+        owner_user_hash=sha256_scope_key(identity.tenant_id, "user-a"),
+        scope_type=SandboxReuseScope.PER_USER,
+        scope_key_hash=scope_hash,
+        policy_fingerprint=policy_hash,
+        policy_version=1,
+        provider_kind="DOCKER",
+        runtime_class="runc",
+        run_id="run-a",
+        worker_id="worker-a",
+        lease_expires_at=now + timedelta(minutes=5),
+        idle_ttl_seconds=60,
+        max_active_sandboxes_per_user=1,
+        max_active_sandboxes_per_tenant=5,
+        now=now,
+    )
+    assert host is not None
+    host = sandbox_repository.mark_running(
+        identity, host.sandbox_instance_id, run_id="run-a", worker_id="worker-a",
+        fencing_token=host.fencing_token, provider_ref="parent-container-opaque", now=now,
+    )
+    host = sandbox_repository.activate_shared_host(
+        identity, host.sandbox_instance_id, run_id="run-a", worker_id="worker-a",
+        fencing_token=host.fencing_token, now=now,
+    )
+    expiry = now + timedelta(minutes=2)
+    owner_slot = slot_repository.claim(
+        owner_identity, sandbox_instance_id=host.sandbox_instance_id, run_id="run-a", session_id="session-a",
+        worker_id="worker-a", max_slots=2, lease_expires_at=expiry,
+        authorized_workspace_ids=(workspace.workspace_id,),
+    )
+    sibling_slot = slot_repository.claim(
+        owner_identity, sandbox_instance_id=host.sandbox_instance_id, run_id=sibling_run, session_id=sibling_session,
+        worker_id="worker-c", max_slots=2, lease_expires_at=expiry,
+        authorized_workspace_ids=(workspace.workspace_id,),
+    )
+    assert owner_slot is not None and sibling_slot is not None
+    assert slot_repository.bind_provider_slot(
+        identity, owner_slot, worker_id="worker-a", fencing_token=owner_slot.fencing_token,
+        provider_slot_ref=b"owner-slot",
+    )
+    assert slot_repository.bind_provider_slot(
+        identity, sibling_slot, worker_id="worker-c", fencing_token=sibling_slot.fencing_token,
+        provider_slot_ref=b"sibling-slot",
+    )
+    assert slot_repository.shared_workspace_lease_allows(
+        identity, workspace_id=workspace.workspace_id, owner_run_id="run-a", owner_worker_id="worker-a",
+        sibling_run_id=sibling_run, sibling_worker_id="worker-c",
+    )
+
+    owner_file = WorkspaceFileEntry.new(
+        workspace.workspace_id, "owner.txt", "text/plain", 5, "a" * 64, source_run_id="run-a",
+    )
+    owner_update = workspace_repository.upsert_file(
+        identity, workspace.workspace_id, owner_file,
+        expected_revision=existing_lease.manifest_revision,
+        run_id="run-a", worker_id="worker-a", fencing_token=existing_lease.lease_fencing_token,
+    )
+    file = WorkspaceFileEntry.new(
+        workspace.workspace_id, "sibling.txt", "text/plain", 7, "f" * 64, source_run_id=sibling_run,
+    )
+    updated = workspace_repository.upsert_file(
+        identity, workspace.workspace_id, file,
+        expected_revision=existing_lease.manifest_revision,
+        run_id=sibling_run, worker_id="worker-c", fencing_token=existing_lease.lease_fencing_token,
+    )
+    assert updated.manifest_revision == existing_lease.manifest_revision + 2
+    assert owner_update.manifest_revision == existing_lease.manifest_revision + 1
+    assert updated.used_bytes == 12

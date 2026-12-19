@@ -43,12 +43,24 @@ class ConversationWorkspaceService:
         *,
         clock: Callable[[], datetime] | None = None,
         storage_provider=None,
+        execution_slot_repository=None,
     ) -> None:
         self._repository = repository
         self._conversations = conversations
         self._profile_lookup = profile_lookup
         self._clock = clock or (lambda: datetime.now(UTC))
         self._storage_provider = storage_provider
+        self._slot_repository = execution_slot_repository
+        configure_slots = getattr(repository, "set_execution_slot_repository", None)
+        if callable(configure_slots) and execution_slot_repository is not None:
+            configure_slots(execution_slot_repository)
+
+    def configure_execution_slot_repository(self, repository) -> None:
+        """绑定逐 Run slot fence，用于校验 PER_USER sibling Workspace 文件访问。"""
+        self._slot_repository = repository
+        configure_slots = getattr(self._repository, "set_execution_slot_repository", None)
+        if callable(configure_slots):
+            configure_slots(repository)
 
     def list_authorized_participant_workspaces(
         self, identity: IdentityContext
@@ -203,6 +215,15 @@ class ConversationWorkspaceService:
             fencing_token=fencing_token,
         )
 
+    def release_superseded_run_leases(
+        self, identity: IdentityContext, run_id: str, current_worker_id: str,
+    ) -> int:
+        """仅供已重新领取且尚未启动 Runtime 的 Run 清理旧 Worker 预留。"""
+        release_stale = getattr(self._repository, "release_superseded_run_leases", None)
+        if not callable(release_stale):
+            return 0
+        return int(release_stale(identity, run_id, current_worker_id))
+
     def acquire_worker_lease(
         self,
         identity: IdentityContext,
@@ -216,18 +237,29 @@ class ConversationWorkspaceService:
         """为 ControlPlane 已授权的 Run 分配单调递增 Workspace fencing token。"""
         if ttl_seconds < 1 or ttl_seconds > 3600:
             raise DomainError("WORKSPACE_LEASE_INVALID", "工作区租约时长无效")
-        workspace = self._repository.get_workspace(identity, workspace_id)
-        if workspace.conversation_id != conversation_id:
-            raise DomainError("RESOURCE_NOT_FOUND", "工作区不存在", {"resource": "workspace"})
-        token = workspace.lease_fencing_token + 1
-        leased = self._repository.acquire_lease(
-            identity,
-            workspace_id,
-            run_id=run_id,
-            worker_id=worker_id,
-            fencing_token=token,
-            expires_at=self._clock() + timedelta(seconds=ttl_seconds),
-        )
+        leased = None
+        for attempt in range(3):
+            workspace = self._repository.get_workspace(identity, workspace_id)
+            if workspace.conversation_id != conversation_id:
+                raise DomainError("RESOURCE_NOT_FOUND", "工作区不存在", {"resource": "workspace"})
+            token = workspace.lease_fencing_token + 1
+            try:
+                leased = self._repository.acquire_lease(
+                    identity,
+                    workspace_id,
+                    run_id=run_id,
+                    worker_id=worker_id,
+                    fencing_token=token,
+                    expires_at=self._clock() + timedelta(seconds=ttl_seconds),
+                )
+                break
+            except DomainError as error:
+                # 多 Worker 同时读取 token 后，胜者可能先获取再释放租约；重读一次最新 token，
+                # 避免把已释放 Workspace 的合法新 Run 永久报为 stale fence。
+                if error.code != "WORKSPACE_STALE_FENCE" or attempt == 2:
+                    raise
+        if leased is None:
+            raise DomainError("WORKSPACE_STALE_FENCE", "工作区租约 fencing token 已过期")
         if self._storage_provider is not None:
             try:
                 self._storage_provider.write_lease_state(leased)
@@ -238,6 +270,25 @@ class ConversationWorkspaceService:
                 )
                 raise DomainError("WORKSPACE_UNAVAILABLE", "工作区租约未能同步到执行环境") from error
         return leased
+
+    def get_workspace(self, identity: IdentityContext, workspace_id: str) -> ConversationWorkspace:
+        """按当前平台/租户身份读取已有工作区租约状态。"""
+        return self._repository.get_workspace(identity, workspace_id)
+
+    def extend_shared_worker_lease(
+        self, identity: IdentityContext, workspace_id: str, *, owner_run_id: str,
+        owner_worker_id: str, fencing_token: int, ttl_seconds: int,
+    ) -> ConversationWorkspace:
+        """PER_USER 同一 slot 宿主中的 sibling Run 续长原工作区 lease。"""
+        if ttl_seconds < 1 or ttl_seconds > 3600:
+            raise DomainError("WORKSPACE_LEASE_INVALID", "工作区租约时长无效")
+        extended = self._repository.extend_lease(
+            identity, workspace_id, run_id=owner_run_id, worker_id=owner_worker_id,
+            fencing_token=fencing_token, expires_at=self._clock() + timedelta(seconds=ttl_seconds),
+        )
+        if self._storage_provider is not None:
+            self._storage_provider.write_lease_state(extended)
+        return extended
 
     def release_worker_lease(
         self,

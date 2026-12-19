@@ -15,6 +15,12 @@ class TenantAwareRequest(BaseModel):
     tenant_id: str | None = None
 
 
+class PersonalSandboxConcurrencyRequest(BaseModel):
+    """个人沙箱偏好请求；不允许请求体指定用户或租户身份。"""
+
+    max_concurrent_runs_per_user: int = Field(ge=1, le=10)
+
+
 class ToolCreateRequest(TenantAwareRequest):
     name: str = Field(min_length=1, max_length=128)
     description: str = ""

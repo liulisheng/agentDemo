@@ -28,7 +28,24 @@ class InMemorySandboxInstanceRepository:
     def __init__(self) -> None:
         self._instances: dict[tuple[str, str, str], SandboxInstance] = {}
         self._by_scope: dict[tuple[str, str, str, str, str], str] = {}
+        self._concurrency_preferences: dict[tuple[str, str, str], int] = {}
         self._lock = RLock()
+
+    def get_concurrency_preference(self, identity: IdentityContext) -> int:
+        """读取认证用户自己的偏好；Fake 仓储同样按平台和租户隔离。"""
+        with self._lock:
+            return self._concurrency_preferences.get(
+                (identity.platform_id, identity.tenant_id, identity.user_id), 1
+            )
+
+    def set_concurrency_preference(self, identity: IdentityContext, value: int) -> int:
+        """保存用户 1–10 的期望上限；Provider 能力由调用服务另行裁剪。"""
+        if not 1 <= value <= 10:
+            raise DomainError("INVALID_ARGUMENT", "个人并发上限必须在 1 至 10 之间")
+        with self._lock:
+            key = (identity.platform_id, identity.tenant_id, identity.user_id)
+            self._concurrency_preferences[key] = value
+            return value
 
     @staticmethod
     def _scope(identity: IdentityContext, sandbox_instance_id: str) -> tuple[str, str, str]:
@@ -85,6 +102,7 @@ class InMemorySandboxInstanceRepository:
         max_active_sandboxes_per_user: int,
         max_active_sandboxes_per_tenant: int,
         now: datetime,
+        share_running: bool = False,
     ) -> SandboxInstance | None:
         key = (
             identity.platform_id,
@@ -101,6 +119,15 @@ class InMemorySandboxInstanceRepository:
                 else None
             )
             if existing is not None:
+                if (
+                    share_running
+                    and scope_type is SandboxReuseScope.PER_USER
+                    and existing.status is SandboxInstanceStatus.RUNNING
+                    and existing.provider_ref is not None
+                    and existing.current_run_id is None
+                    and existing.current_worker_id is None
+                ):
+                    return existing
                 if existing.status is SandboxInstanceStatus.IDLE:
                     if existing.idle_expires_at is None or existing.idle_expires_at <= now:
                         return None
@@ -196,6 +223,73 @@ class InMemorySandboxInstanceRepository:
             self._instances[key] = updated
             return updated
 
+    def attach_provider_ref(
+        self, identity: IdentityContext, sandbox_instance_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, provider_ref: str, now: datetime,
+    ) -> SandboxInstance:
+        """启动前保存容器句柄，避免 worker 崩溃后失去回收引用。"""
+        with self._lock:
+            key = self._scope(identity, sandbox_instance_id)
+            current = self._instances.get(key)
+            self._assert_lease(current, run_id, worker_id, fencing_token, now)
+            if current.status is not SandboxInstanceStatus.PROVISIONING or not provider_ref.strip():
+                raise DomainError("SANDBOX_STATE_INVALID", "只有 PROVISIONING 宿主可绑定 Provider 引用")
+            updated = replace(current, provider_ref=provider_ref)
+            self._instances[key] = updated
+            return updated
+
+    def activate_shared_host(
+        self, identity: IdentityContext, sandbox_instance_id: str, *, run_id: str,
+        worker_id: str, fencing_token: int, now: datetime, idle_grace_seconds: int = 30,
+    ) -> SandboxInstance:
+        """清除一次性启动租约，使共享宿主后续由逐 Run slot 生命周期管理。"""
+        with self._lock:
+            key = self._scope(identity, sandbox_instance_id)
+            current = self._instances.get(key)
+            self._assert_lease(current, run_id, worker_id, fencing_token, now)
+            if current.status is not SandboxInstanceStatus.RUNNING or current.provider_ref is None:
+                raise DomainError("SANDBOX_STATE_INVALID", "只有健康 RUNNING 实例可以共享")
+            updated = replace(
+                current, current_run_id=None, current_worker_id=None,
+                lease_expires_at=None,
+                idle_expires_at=now + timedelta(seconds=max(1, idle_grace_seconds)),
+            )
+            self._instances[key] = updated
+            return updated
+
+    def mark_shared_host_active(self, identity, sandbox_instance_id) -> None:
+        """slot claim 成功后取消无 Run 保护期限。"""
+        with self._lock:
+            key = self._scope(identity, sandbox_instance_id)
+            current = self._instances.get(key)
+            if current is None or current.status is not SandboxInstanceStatus.RUNNING:
+                raise DomainError("SANDBOX_STATE_INVALID", "共享宿主不处于 RUNNING 状态")
+            self._instances[key] = replace(current, idle_expires_at=None)
+
+    def reconcile_shared_host(self, identity, sandbox_instance_id, *, idle_expires_at):
+        """在调用方持有槽位仓储锁时，将无活动 Run 的共享宿主转为空闲或待回收。"""
+        with self._lock:
+            key = self._scope(identity, sandbox_instance_id)
+            current = self._instances.get(key)
+            if current is None or current.status is not SandboxInstanceStatus.RUNNING:
+                raise DomainError("SANDBOX_STATE_INVALID", "共享沙箱宿主状态已变化")
+            keep_idle = idle_expires_at is not None and idle_expires_at > datetime.now(UTC)
+            updated = replace(
+                current,
+                status=SandboxInstanceStatus.IDLE if keep_idle else SandboxInstanceStatus.STOPPING,
+                current_run_id=None,
+                current_worker_id=None,
+                lease_expires_at=None,
+                idle_expires_at=idle_expires_at if keep_idle else None,
+            )
+            self._instances[key] = updated
+            return updated.status.value, updated.provider_ref
+
+    def get_instance(self, identity: IdentityContext, sandbox_instance_id: str):
+        """按平台/租户读取宿主状态，仅供同一仓储内的受信调度器校验。"""
+        with self._lock:
+            return self._instances.get(self._scope(identity, sandbox_instance_id))
+
     def release(
         self,
         identity: IdentityContext,
@@ -263,10 +357,18 @@ class InMemorySandboxInstanceRepository:
                     SandboxInstanceStatus.PROVISIONING,
                     SandboxInstanceStatus.RUNNING,
                 }
-                and value.lease_expires_at is not None
-                and value.lease_expires_at <= now
+                and (
+                    (value.lease_expires_at is not None and value.lease_expires_at <= now)
+                    or (
+                        value.status is SandboxInstanceStatus.RUNNING
+                        and value.current_run_id is None
+                        and value.lease_expires_at is None
+                        and value.idle_expires_at is not None
+                        and value.idle_expires_at <= now
+                    )
+                )
             ]
-            candidates.sort(key=lambda item: (item.lease_expires_at, item.sandbox_instance_id))
+            candidates.sort(key=lambda item: (item.lease_expires_at or item.idle_expires_at or now, item.sandbox_instance_id))
             updated: list[SandboxInstance] = []
             for current in candidates[:limit]:
                 value = replace(

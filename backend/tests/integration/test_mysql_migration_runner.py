@@ -72,7 +72,7 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
 
     assert first.action is PreflightAction.APPLY_MIGRATIONS
     assert first.applied_migrations == (
-        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016", "V017", "V018"
+        "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008", "V009", "V010", "V011", "V012", "V013", "V014", "V015", "V016", "V017", "V018", "V019"
     )
     assert second.action is PreflightAction.UP_TO_DATE
     assert second.applied_migrations == ()
@@ -80,9 +80,9 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
         cursor.execute("SELECT version FROM schema_migration_history ORDER BY version")
-        assert [row[0] for row in cursor.fetchall()] == list(range(1, 19))
+        assert [row[0] for row in cursor.fetchall()] == list(range(1, 20))
         cursor.execute(
             "SELECT seq_in_index,column_name,index_comment FROM information_schema.statistics "
             "WHERE table_schema=DATABASE() AND table_name='runs' "
@@ -118,6 +118,48 @@ def test_runner_applies_chain_records_checksums_and_is_idempotent(disposable_mys
         )
         plan = dict(zip((column[0] for column in cursor.description), cursor.fetchone()))
         assert plan["key"] == "idx_run_submitter_queue"
+        for table, required_columns in (
+            ("sandbox_execution_slots", {
+                "platform_id", "tenant_id", "slot_id", "sandbox_instance_id", "run_id",
+                "session_id", "worker_id", "fencing_token", "state", "lease_expires_at",
+                "provider_slot_ref", "authorized_workspace_ids_json", "created_at", "updated_at",
+            }),
+            ("user_sandbox_concurrency_preferences", {
+                "platform_id", "tenant_id", "user_id", "max_concurrent_runs", "created_at", "updated_at",
+            }),
+        ):
+            cursor.execute(
+                "SELECT table_comment FROM information_schema.tables "
+                "WHERE table_schema=DATABASE() AND table_name=%s", (table,),
+            )
+            assert _has_chinese(cursor.fetchone()[0])
+            cursor.execute(
+                "SELECT column_name,column_comment FROM information_schema.columns "
+                "WHERE table_schema=DATABASE() AND table_name=%s", (table,),
+            )
+            column_comments = dict(cursor.fetchall())
+            assert required_columns <= column_comments.keys()
+            assert all(_has_chinese(column_comments[name]) for name in required_columns)
+
+        cursor.execute(
+            "SELECT index_name,index_comment FROM information_schema.statistics "
+            "WHERE table_schema=DATABASE() AND table_name='sandbox_execution_slots' "
+            "AND index_name IN ('uq_sandbox_slot_run','idx_sandbox_slot_instance_state_lease',"
+            "'idx_sandbox_slot_session_state') GROUP BY index_name,index_comment"
+        )
+        slot_indexes = dict(cursor.fetchall())
+        assert set(slot_indexes) == {
+            "uq_sandbox_slot_run", "idx_sandbox_slot_instance_state_lease", "idx_sandbox_slot_session_state",
+        }
+        assert all(_has_chinese(comment) for comment in slot_indexes.values())
+        cursor.execute(
+            "EXPLAIN SELECT slot_id FROM sandbox_execution_slots FORCE INDEX (idx_sandbox_slot_instance_state_lease) "
+            "WHERE platform_id=%s AND tenant_id=%s AND sandbox_instance_id=%s "
+            "AND state='RUNNING' AND lease_expires_at>CURRENT_TIMESTAMP(6)",
+            ("p" * 26, "t" * 26, "s" * 26),
+        )
+        slot_plan = dict(zip((column[0] for column in cursor.description), cursor.fetchone()))
+        assert slot_plan["key"] == "idx_sandbox_slot_instance_state_lease"
     finally:
         cursor.close()
         connection.close()
@@ -518,7 +560,7 @@ def test_runner_blocks_checksum_mismatch_before_any_write(disposable_mysql_datab
     cursor = connection.cursor()
     try:
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
     finally:
         cursor.close()
         connection.close()
@@ -902,7 +944,7 @@ def test_v007_schema_has_tenant_keys_and_chinese_comments(disposable_mysql_datab
             ("fk_session_runtime_lease_run", "session_runtime_leases", "run_id", "runs"),
         } <= references
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
     finally:
         cursor.close()
         connection.close()
@@ -1097,7 +1139,7 @@ def test_v008_model_management_schema_has_tenant_keys_and_chinese_comments(
         assert ("model_test_records", "connection_id", "model_connections", "connection_id") in foreign_keys
 
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
     finally:
         cursor.close()
         connection.close()
@@ -1175,7 +1217,7 @@ def test_v008_backfills_multiple_legacy_routes_to_one_tenant_connection(
         )
         assert [row[0] for row in cursor.fetchall()] == ["chat-model", "reasoning-model"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
     finally:
         cursor.close()
         connection.close()
@@ -1286,7 +1328,7 @@ def test_v009_runtime_configuration_schema_has_tenant_keys_and_chinese_comments(
         assert "INHERIT" in checks["ck_runtime_config_mode"]
         assert "OVERRIDE" in checks["ck_runtime_config_mode"]
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
     finally:
         cursor.close()
         connection.close()
@@ -1327,7 +1369,7 @@ def test_v016_conversation_workspace_schema_has_chinese_comments_and_tenant_keys
             assert all(_has_chinese(comment) for comment in columns.values())
 
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
         cursor.execute(
             "SELECT index_name,non_unique FROM information_schema.statistics "
             "WHERE table_schema=DATABASE() AND table_name='conversation_workspace_files' "
@@ -1408,7 +1450,7 @@ def test_v017_execution_isolation_schema_has_chinese_comments_and_tenant_keys(
         indexes = cursor.fetchall()
         assert len(indexes) == 5 and all(row[1] == 0 for row in indexes)
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
     finally:
         cursor.close()
         connection.close()
@@ -1600,7 +1642,7 @@ def test_v009_backfills_independent_route_defaults_and_active_deployments(
         )
         assert cursor.fetchone()[0] == "legacy-gpt-local"
         cursor.execute("SELECT MAX(version) FROM schema_version")
-        assert cursor.fetchone()[0] == 18
+        assert cursor.fetchone()[0] == 19
     finally:
         cursor.close()
         connection.close()
@@ -1715,13 +1757,19 @@ def test_v008_down_restores_the_v007_schema_boundary(tmp_path: Path, disposable_
         connection.close()
 
 
-def test_v018_down_removes_only_the_personal_queue_index(disposable_mysql_database) -> None:
+def test_v018_down_removes_only_the_personal_queue_index(disposable_mysql_database, tmp_path: Path) -> None:
     from agent_platform.infrastructure.migrations import MigrationRunner, split_sql_statements
 
     database, config = disposable_mysql_database
     connection_factory = lambda: mysql.connect(**config, database=database)
     migration_root = Path(__file__).parents[3] / "docs" / "migrations"
-    MigrationRunner(connection_factory, migration_root).apply()
+    v018_migrations = tmp_path / "v018-migrations"
+    v018_migrations.mkdir()
+    for path in migration_root.glob("V[0-9][0-9][0-9]__*.sql"):
+        version = int(path.name[1:4])
+        if version <= 18:
+            shutil.copyfile(path, v018_migrations / path.name)
+    MigrationRunner(connection_factory, v018_migrations).apply()
     connection = connection_factory()
     cursor = connection.cursor()
     try:
@@ -1756,6 +1804,37 @@ def test_v018_down_removes_only_the_personal_queue_index(disposable_mysql_databa
             "AND column_name IN ('run_id','submitted_by_user_id','created_at')"
         )
         assert cursor.fetchone()[0] == 3
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def test_v019_down_removes_only_new_slot_and_preference_tables(disposable_mysql_database) -> None:
+    from agent_platform.infrastructure.migrations import MigrationRunner, split_sql_statements
+
+    database, config = disposable_mysql_database
+    connection_factory = lambda: mysql.connect(**config, database=database)
+    migration_root = Path(__file__).parents[3] / "docs" / "migrations"
+    MigrationRunner(connection_factory, migration_root).apply()
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        rollback = migration_root.joinpath(
+            "V019__sandbox_execution_slots.down.sql"
+        ).read_text(encoding="utf-8")
+        for statement in split_sql_statements(rollback):
+            cursor.execute(statement)
+        connection.commit()
+
+        cursor.execute("SELECT MAX(version) FROM schema_version")
+        assert cursor.fetchone()[0] == 18
+        cursor.execute(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+            "AND table_name IN ('sandbox_execution_slots','user_sandbox_concurrency_preferences')"
+        )
+        assert cursor.fetchone()[0] == 0
+        cursor.execute("SELECT COUNT(*) FROM sandbox_instances")
+        assert cursor.fetchone()[0] == 0
     finally:
         cursor.close()
         connection.close()
