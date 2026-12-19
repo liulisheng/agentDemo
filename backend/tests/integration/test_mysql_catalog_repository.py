@@ -746,6 +746,52 @@ def test_mysql_sandbox_instances_serialize_reuse_and_fence_stale_workers(mysql_c
         now=now + timedelta(seconds=2),
     )
     assert released.status == "IDLE"
+    # run_b 使用另一个 Conversation scope，且本人额度已被 first 的空闲实例占满，
+    # 应只在服务端能确认其不兼容复用时返回阻塞原因。
+    connection = mysql.connect(**config, database=database)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT snapshot_json FROM runs WHERE platform_id=%s AND tenant_id=%s AND run_id=%s",
+            (identity.platform_id, identity.tenant_id, run_b),
+        )
+        queued_snapshot = json.loads(cursor.fetchone()[0])
+        queued_snapshot["sandbox_scope_key_hash"] = sha256_scope_key(
+            identity.tenant_id, "conversation", "conversation-b"
+        )
+        cursor.execute(
+            "UPDATE runs SET snapshot_json=%s,submitted_by_user_id=%s "
+            "WHERE platform_id=%s AND tenant_id=%s AND run_id=%s",
+            (json.dumps(queued_snapshot), identity.user_id, identity.platform_id, identity.tenant_id, run_b),
+        )
+        connection.commit()
+    finally:
+        cursor.close()
+        connection.close()
+    connection = mysql.connect(**config, database=database)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT state,submitted_by_user_id,"
+            "JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.execution_isolation_policy.mode')),"
+            "JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.execution_isolation_policy.max_active_sandboxes_per_user')),"
+            "JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.sandbox_owner_user_hash')) "
+            "FROM runs WHERE platform_id=%s AND tenant_id=%s AND run_id=%s",
+            (identity.platform_id, identity.tenant_id, run_b),
+        )
+        assert cursor.fetchone() == ("QUEUED", identity.user_id, "SANDBOX_REQUIRED", "1", owner_hash)
+    finally:
+        cursor.close()
+        connection.close()
+    used, idle, blocked = repository.personal_usage(
+        identity, run_ids=(run_b,), now=now + timedelta(seconds=3)
+    )
+    assert used == 1 and idle[0]["id"] == first.sandbox_instance_id
+    assert blocked == [{"run_id": run_b, "used": 1, "limit": 1}]
+    other_usage = repository.personal_usage(
+        other_identity, run_ids=(run_b,), now=now + timedelta(seconds=3)
+    )
+    assert other_usage == (0, [], [])
     next_claim = execution_repository.claim_next_queued_run(
         identity.platform_id, "worker-new", lease_seconds=300
     )

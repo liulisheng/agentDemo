@@ -46,7 +46,7 @@ sequenceDiagram
 
 原型：`docs/原型/个人空闲沙箱与排队原因.html`，映射至 MyTasksPage 的空闲沙箱区和排队提示。
 
-已核对现有配额 SQL、审计关联和空闲回收路径。尚未验证真实回收及多租户查询。实施验收需检查额度满、可复用、无权限、超时和回收状态变化。
+已核对现有配额 SQL、审计关联和空闲回收路径。后端测试覆盖用户/租户额度、复用、到期回收、owner 拒绝和 Provider 失败保留额度；MySQL 测试覆盖空闲实例、可复用/不可复用等待判定和用户隔离。前端测试覆盖本人摘要、Worker/沙箱等待区分、键盘停止确认及失败反馈。真实 Docker/Kubernetes Provider 销毁仍未端到端验证。
 
 ```bash
 (cd frontend && npm run build)

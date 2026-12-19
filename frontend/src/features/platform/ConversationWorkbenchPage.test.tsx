@@ -16,6 +16,7 @@ const { api, identity } = vi.hoisted(() => ({
     getPersonalRunActivity: vi.fn(),
     getPersonalSandboxConcurrency: vi.fn(),
     getPersonalSandboxUsage: vi.fn(),
+    stopPersonalIdleSandbox: vi.fn(),
     setPersonalSandboxConcurrency: vi.fn(),
     cancelRun: vi.fn(),
     createSession: vi.fn(),
@@ -78,6 +79,7 @@ beforeEach(() => {
     max_concurrent_runs_per_user: 1, effective_limit: 1, provider_concurrency_enabled: false,
   })
   api.getPersonalSandboxUsage.mockResolvedValue({ used: 0, idle: [], waiting: [] })
+  api.stopPersonalIdleSandbox.mockResolvedValue({ sandbox_instance_id: 'sandbox-idle-1', status: 'STOPPED' })
   api.setPersonalSandboxConcurrency.mockResolvedValue({
     max_concurrent_runs_per_user: 1, effective_limit: 1, provider_concurrency_enabled: false,
   })
@@ -195,6 +197,81 @@ function baseApiState() {
   api.getTeam.mockResolvedValue({ items: [] })
   api.listTeamWorkerPools.mockResolvedValue({ items: [] })
 }
+
+test('shows only the caller idle sandbox and distinguishes sandbox quota from Worker waiting', async () => {
+  baseApiState()
+  api.listActiveRuns.mockImplementation(async ({ group }: { group: string }) => ({
+    items: group === 'queued' ? [
+      {
+        run_id: 'run-wait-sandbox', status: 'QUEUED', session_id: 'session-wait-sandbox',
+        employee_id: 'employee-1', employee_name: '数仓助手', conversation_id: 'conversation-wait-sandbox',
+        conversation_title: '等待沙箱对话', created_at: '2026-12-19T10:00:00Z', requires_sandbox: true,
+      },
+      {
+        run_id: 'run-wait-worker', status: 'QUEUED', session_id: 'session-wait-worker',
+        employee_id: 'employee-1', employee_name: '只读助手', conversation_id: 'conversation-wait-worker',
+        conversation_title: '等待 Worker 对话', created_at: '2026-12-19T10:01:00Z', requires_sandbox: false,
+      },
+    ] : [],
+    next_cursor: null,
+    total: group === 'queued' ? 2 : 0,
+  }))
+  api.getPersonalSandboxUsage.mockResolvedValue({
+    used: 1,
+    idle: [{
+      id: 'sandbox-idle-1', scope_type: 'PER_CONVERSATION', expires_at: '2026-12-19T10:20:00Z',
+      conversation: { id: 'conversation-recent', title: '最近使用对话', employee_id: 'employee-1' },
+    }],
+    waiting: [{ run_id: 'run-wait-sandbox', used: 1, limit: 1, next_idle_expires_at: '2026-12-19T10:20:00Z' }],
+    user_active_slots: 0,
+    user_slot_limit: 1,
+    slot_waiting_run_ids: [],
+  })
+
+  renderPage(<MyTasksPage />)
+
+  expect(await screen.findByText('个人占用 1 个。空闲保留的实例仍计入额度。')).toBeInTheDocument()
+  expect(screen.getByText('最近使用对话')).toBeInTheDocument()
+  expect(screen.getByText('复用范围：同一对话')).toBeInTheDocument()
+  expect(screen.getByText(/预计空闲到期/)).toBeInTheDocument()
+  expect(screen.getByText(/个人沙箱额度已满.*含空闲实例/)).toBeInTheDocument()
+  expect(screen.getByText('等待沙箱额度')).toBeInTheDocument()
+  expect(screen.getByText('等待 Worker · 无需沙箱')).toBeInTheDocument()
+  expect(api.getPersonalSandboxUsage).toHaveBeenCalledWith(['run-wait-sandbox', 'run-wait-worker'], 'admin-local')
+})
+
+test('confirms stopping an idle sandbox and reports failed reclamation without releasing quota', async () => {
+  baseApiState()
+  api.getPersonalSandboxUsage.mockResolvedValue({
+    used: 1,
+    idle: [{ id: 'sandbox-idle-1', scope_type: 'PER_USER', expires_at: null, conversation: null }],
+    waiting: [],
+  })
+  const user = userEvent.setup()
+  renderPage(<MyTasksPage />)
+
+  const stopSandboxButton = await screen.findByRole('button', { name: '停止沙箱' })
+  stopSandboxButton.focus()
+  await user.keyboard('{Enter}')
+  expect(await screen.findByText('停止并回收这个空闲沙箱？')).toBeInTheDocument()
+  expect(within(screen.getByRole('dialog')).getByText('最近使用对话未知')).toBeInTheDocument()
+  const confirmStop = screen.getByRole('button', { name: '停止并回收' })
+  confirmStop.focus()
+  await user.keyboard('{Enter}')
+  await waitFor(() => expect(api.stopPersonalIdleSandbox).toHaveBeenCalledWith('sandbox-idle-1', 'admin-local'))
+  expect(await screen.findByText('空闲沙箱已停止并回收，个人额度已释放。')).toBeInTheDocument()
+
+  api.stopPersonalIdleSandbox.mockRejectedValueOnce(new Error('provider unavailable'))
+  // 第二个实例模拟回收失败；失败状态必须保留额度并提供后台重试反馈。
+  api.getPersonalSandboxUsage.mockResolvedValueOnce({
+    used: 1,
+    idle: [{ id: 'sandbox-idle-2', scope_type: 'PER_CONVERSATION', expires_at: null, conversation: null }],
+    waiting: [],
+  })
+  await user.click(await screen.findByRole('button', { name: '停止沙箱' }))
+  await user.click(screen.getByRole('button', { name: '停止并回收' }))
+  expect(await screen.findByText('沙箱未确认回收，额度仍保留；后台将重试回收。')).toBeInTheDocument()
+})
 
 test('shows the current user queue across conversations and confirms cancellation', async () => {
   baseApiState()

@@ -130,6 +130,122 @@ def test_sandbox_usage_api_returns_only_the_authenticated_users_slot_count() -> 
         assert response.json()["user_active_slots"] == expected_slots
 
 
+def test_idle_sandbox_usage_and_stop_are_owner_scoped_and_hide_provider_references() -> None:
+    class ReclaimProvider:
+        provider_kind = "DOCKER"
+
+        def __init__(self) -> None:
+            self.states: dict[str, SandboxProviderState] = {}
+            self.destroyed: list[str] = []
+            self.fail_stop = False
+
+        def availability(self, runtime_class="default"):
+            return SandboxProviderAvailability(
+                SandboxProviderState.AVAILABLE,
+                "test provider",
+                SandboxProviderCapabilities(
+                    provider_kind="DOCKER", runtime_classes=(runtime_class,),
+                    persistent_workspace_mount=True, network_policy=True,
+                    resource_limits=True, supports_reuse=True, runtime_execution=True,
+                ),
+            )
+
+        def inspect(self, handle):
+            return self.states.get(handle.sandbox_instance_id, SandboxProviderState.UNKNOWN)
+
+        def stop(self, handle, *, timeout_seconds=10):
+            del timeout_seconds
+            if self.fail_stop:
+                raise RuntimeError("provider stop unavailable")
+            self.states[handle.sandbox_instance_id] = SandboxProviderState.STOPPED
+
+        def destroy(self, handle):
+            self.destroyed.append(handle.sandbox_instance_id)
+
+    repository = InMemorySandboxInstanceRepository()
+    provider = ReclaimProvider()
+    client = TestClient(create_app(
+        sandbox_instance_repository=repository,
+        sandbox_provider_registry=SandboxProviderRegistry([provider]),
+    ))
+    identities = {
+        user_id: FakeIdentityProvider().resolve_identity(user_id)
+        for user_id in ("admin-local", "member-local", "admin-other")
+    }
+    now = datetime.now(UTC)
+    sandbox_ids: dict[str, str] = {}
+    for user_id, identity in identities.items():
+        run_id = generate_database_id()
+        worker_id = f"worker-{user_id}"
+        owner_hash = sha256_scope_key(identity.tenant_id, identity.user_id)
+        instance = repository.reserve(
+            identity,
+            owner_user_hash=owner_hash,
+            scope_type=SandboxReuseScope.PER_CONVERSATION,
+            scope_key_hash=sha256_scope_key(identity.tenant_id, "conversation", user_id),
+            policy_fingerprint=sha256_scope_key("idle-visibility-policy"),
+            policy_version=1,
+            provider_kind="DOCKER",
+            runtime_class="default",
+            run_id=run_id,
+            worker_id=worker_id,
+            lease_expires_at=now + timedelta(minutes=5),
+            idle_ttl_seconds=600,
+            max_active_sandboxes_per_user=1,
+            max_active_sandboxes_per_tenant=5,
+            now=now,
+        )
+        assert instance is not None
+        instance = repository.mark_running(
+            identity, instance.sandbox_instance_id, run_id=run_id, worker_id=worker_id,
+            fencing_token=instance.fencing_token, provider_ref=f"opaque-{user_id}", now=now,
+        )
+        repository.release(
+            identity, instance.sandbox_instance_id, run_id=run_id, worker_id=worker_id,
+            fencing_token=instance.fencing_token, idle_expires_at=now + timedelta(minutes=10), now=now,
+        )
+        provider.states[instance.sandbox_instance_id] = SandboxProviderState.RUNNING
+        sandbox_ids[user_id] = instance.sandbox_instance_id
+
+    own_usage = client.get("/api/v1/runs/sandbox-usage", headers={"X-Fake-User": "admin-local"})
+    assert own_usage.status_code == 200
+    assert own_usage.json()["used"] == 1
+    assert [item["id"] for item in own_usage.json()["idle"]] == [sandbox_ids["admin-local"]]
+    assert "provider_ref" not in own_usage.text and "scope_key_hash" not in own_usage.text
+
+    other_usage = client.get("/api/v1/runs/sandbox-usage", headers={"X-Fake-User": "member-local"})
+    assert [item["id"] for item in other_usage.json()["idle"]] == [sandbox_ids["member-local"]]
+    denied = client.post(
+        f"/api/v1/runs/sandboxes/{sandbox_ids['admin-local']}/stop",
+        headers={"X-Fake-User": "member-local"},
+    )
+    assert denied.status_code == 404
+
+    provider.fail_stop = True
+    failed_stop = client.post(
+        f"/api/v1/runs/sandboxes/{sandbox_ids['member-local']}/stop",
+        headers={"X-Fake-User": "member-local"},
+    )
+    assert failed_stop.status_code == 400
+    assert failed_stop.json()["code"] == "SANDBOX_RECLAIM_FAILED"
+    preserved = repository.get_instance(
+        identities["member-local"], sandbox_ids["member-local"]
+    )
+    assert preserved is not None and preserved.status.value == "STOPPING"
+    assert repository.personal_usage(
+        identities["member-local"], run_ids=(), now=now
+    )[0] == 1
+    provider.fail_stop = False
+
+    stopped = client.post(
+        f"/api/v1/runs/sandboxes/{sandbox_ids['admin-local']}/stop",
+        headers={"X-Fake-User": "admin-local"},
+    )
+    assert stopped.status_code == 200
+    assert stopped.json()["status"] == "STOPPED"
+    assert provider.destroyed == [sandbox_ids["admin-local"]]
+
+
 def test_execution_slots_are_fenced_and_cannot_exceed_user_limit_across_hosts() -> None:
     repository = InMemorySandboxExecutionSlotRepository()
     identity = IdentityContext("platform-a", "tenant-a", "user-a", frozenset())
