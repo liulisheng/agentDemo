@@ -111,3 +111,134 @@
 #### Scenario: Workspace provider is unavailable
 - **WHEN** 工作区创建、恢复、挂载或释放失败
 - **THEN** Run 显示稳定失败类别，不静默切换到宿主目录或其他租户工作区
+
+### Requirement: Docker host access is restricted to the Sandbox Controller
+
+本地 Docker Sandbox SHALL 仅允许专用 Sandbox Controller 直接访问 Docker Engine；API、Run Worker 和 Sandbox Runtime MUST NOT 接收 Docker socket、宿主路径、任意容器命令或通用 Docker API。
+
+#### Scenario: Compose starts the local sandbox controller
+
+- **WHEN** 本地 Compose 启动 Docker Sandbox Controller 和 API/Worker
+- **THEN** 只有 Controller 获得 Docker socket；Worker/API 通过内部认证的固定 SandboxProvider 协议请求受限操作，沙箱容器没有宿主 socket 或 Worker 数据卷
+
+#### Scenario: Caller requests an operation outside the provider contract
+
+- **WHEN** Worker 或其他调用方尝试提交任意 Docker CLI 参数、命令、镜像、宿主挂载或未授权实例引用
+- **THEN** Controller 拒绝请求，Docker Engine 不执行该操作，并返回稳定安全错误
+
+#### Scenario: Caller requests an unapproved Conversation Workspace
+
+- **WHEN** Worker 使用一个有效 Sandbox handle 请求同步未在创建该沙箱时授权的 Workspace ID
+- **THEN** Controller 拒绝 Workspace 归档读写，其他 Conversation 的文件不能通过该容器引用读取或覆盖
+
+### Requirement: Local Docker Sandbox Runtime uses an authenticated bounded channel
+
+本地 Docker Provider SHALL 仅在 Controller 健康、服务间认证有效、镜像摘要固定且部署验收打开时报告 Runtime 可用；Runtime IPC 必须保持固定入口、帧大小和执行时限边界。
+
+#### Scenario: Run executes in an attested local Docker sandbox
+
+- **WHEN** Run 策略要求 Docker runc 且 Controller 报告已验收的 Runtime 能力
+- **THEN** Worker 通过固定协议请求创建容器、同步已授权 Workspace 并启动镜像内固定 Runtime 入口，Provider 按 Run 时限等待结果
+
+#### Scenario: Controller service authentication fails
+
+- **WHEN** API/Worker 与 Controller 的内部认证缺失、过期或校验失败
+- **THEN** Provider 返回 unavailable，禁止创建容器或在 Worker 宿主机执行 Runtime
+
+### Requirement: Model credentials stay in the Run Worker during Controller execution
+
+Sandbox Controller SHALL 只转发无凭据的受限 Runtime/model egress 帧；ModelRoute Secret 仅由 Worker 持有并在当前 Run egress lease 内注入固定上游请求。
+
+#### Scenario: Sandboxed Runtime requests its fixed ModelRoute
+
+- **WHEN** 沙箱 Runtime 通过固定 loopback relay 请求模型
+- **THEN** Controller 仅传递有界 IPC 帧，由 Worker 校验固定 Route 后代理请求并注入 Secret；Secret 不进入 Controller 请求体、Docker 配置、沙箱环境变量或文件
+
+### Requirement: Local Docker Controller failure never downgrades execution
+
+系统 SHALL 在 Controller 不健康、操作超时、实例状态未知或结果无法确认时保持 Run 队列等待、稳定失败或 UNKNOWN，并 MUST NOT 回退到 Worker Runtime。
+
+#### Scenario: Controller becomes unavailable before a Run
+
+- **WHEN** 需要沙箱的 Run 无法获得 Controller 健康检查或 Provider 能力证明
+- **THEN** Run 以 `SANDBOX_PROVIDER_UNAVAILABLE` 排队或失败，不启动 Worker 本地 Engine
+
+#### Scenario: Runtime result is lost during Controller communication
+
+- **WHEN** Runtime 已启动但 Controller/Worker IPC 在结果确认前中断
+- **THEN** Run 标记为 UNKNOWN 或稳定沙箱错误，Controller 按实例租约停止或回收容器，系统不自动重放并且不回退宿主机
+
+### Requirement: Execution isolation policy is configurable and fixed per Run
+系统 SHALL 允许有管理权限的操作者为租户或员工 Deployment 配置执行隔离模式、沙箱复用范围、资源并发上限和空闲回收时间，并将解析后的策略版本固定到新 Run。
+
+#### Scenario: Inherit the tenant policy
+- **WHEN** Deployment 选择继承默认策略并创建 Run
+- **THEN** 平台将当前有效租户策略版本写入 Run 快照，后续默认策略变更不改变该 Run
+
+#### Scenario: Save an authorized override
+- **WHEN** 有管理权限的操作者选择已部署且可用的后端并保存覆盖策略
+- **THEN** 平台保存覆盖并在页面展示生效范围、复用模式和后端状态
+
+#### Scenario: Read-only member opens policy
+- **WHEN** 无运行配置管理权限的成员查看 Deployment 配置
+- **THEN** 平台只展示有效策略，不提供保存或启停控制
+
+### Requirement: Worker execution is limited to trusted capabilities
+系统 SHALL 仅允许明确列入平台白名单的固定工具/API Run 在 Worker 上无沙箱执行；任意代码、命令、用户文件访问、依赖安装或未审核插件必须使用沙箱或被拒绝。
+
+#### Scenario: Approved read-only tools run on Worker
+- **WHEN** Run 仅请求平台审核的固定只读 API，且策略允许 Worker 执行
+- **THEN** Worker 通过受限能力代理执行，不启动沙箱且不暴露宿主路径或长期凭据
+
+#### Scenario: Run requests code or user files without a sandbox
+- **WHEN** Run 请求执行代码/命令、访问工作区文件或使用未审核插件，但有效策略为 Worker 无沙箱
+- **THEN** 平台拒绝该能力或要求改用沙箱，不在 Worker 宿主机执行
+
+### Requirement: Sandbox reuse scope controls Run ordering and isolation
+系统 SHALL 支持按用户、按 Conversation 和按 Run 三种沙箱复用范围；复用范围必须与 Conversation 工作区授权边界一致，并通过用户/租户并发配额控制活动沙箱数。
+
+#### Scenario: Reuse one sandbox per user
+- **WHEN** 同一用户的不同 Conversation 提交需要沙箱的 Run，且策略为 PER_USER
+- **THEN** Run 按用户串行使用该用户沙箱，沙箱会保留并可访问该用户各 Conversation 的工作区子目录和运行状态；系统必须明确提示该共享边界，且其他用户/租户仍不可访问
+
+实现边界：每个 Conversation 的工作区仍保存在独立目录中。PER_USER 仅将当前用户作为参与者的工作区显式加入同一个沙箱，并按 Conversation ID 的不可逆映射分目录；不得把同租户其他用户的工作区加入，也不得把多个 Conversation 的文件合并到一个目录。每次 Run 授权期间可访问这些目录，UI 明确说明可跨对话读写及运行状态共享。
+
+#### Scenario: Isolate sandboxes per Conversation
+- **WHEN** 同一用户的不同 Conversation 提交 Run，且策略为 PER_CONVERSATION
+- **THEN** 每个 Conversation 使用独立沙箱，不能读取其他 Conversation 的运行状态或工作区
+
+#### Scenario: Create a fresh sandbox per Run
+- **WHEN** Conversation 提交 Run，且策略为 PER_RUN
+- **THEN** 平台为该 Run 创建独立沙箱，完成后回收沙箱并按 WorkspaceProfile 保留工作区文件
+
+#### Scenario: Serialize writes to one Conversation workspace
+- **WHEN** 同一 Conversation 有多个需沙箱的 Run 同时排队
+- **THEN** 同一时间最多一个 Run 获得工作区写租约，其余 Run 等待前一 Run 释放租约
+
+### Requirement: Sandbox resources are quota-bound and reclaimed
+系统 SHALL 对用户和租户活动沙箱数、CPU、内存、执行时长和空闲保留时间实施策略限制，并在 Run 结束、超时或取消后回收临时执行资源。
+
+#### Scenario: User concurrency limit reached
+- **WHEN** 用户活动沙箱数已达到策略上限并提交新 Run
+- **THEN** 新 Run 保持排队并展示配额原因，不为该 Run 额外创建沙箱
+
+#### Scenario: Reuse an idle sandbox before its deadline
+- **WHEN** 同一策略范围内的新 Run 在空闲回收期限前到达且沙箱健康
+- **THEN** 平台按复用策略复用沙箱并仅授予该 Run 的工作区和短期凭据
+
+PER_USER 的“该 Run 工作区”指当前用户作为参与者的全部 Conversation 工作区目录；PER_CONVERSATION 和 PER_RUN 只授权当前 Conversation 工作区。
+
+#### Scenario: Reclaim an expired idle sandbox
+- **WHEN** 沙箱超过空闲期限或管理员触发回收
+- **THEN** 平台停止进程、撤销 Run 凭据、清除临时状态并销毁沙箱，保留策略要求保留的工作区数据
+
+### Requirement: Unavailable sandbox backends never downgrade execution
+系统 SHALL 仅将已部署并通过安全验收的 Provider 标为可用；策略要求沙箱但所选 Provider 不可用时，Run 必须排队或失败，不能回退到 Worker 宿主执行。
+
+#### Scenario: Sandbox provider is unavailable
+- **WHEN** Run 要求沙箱而所选 Provider 状态为 unavailable 或创建超时
+- **THEN** 平台将 Run 保持排队或以稳定错误失败，不启动宿主机 Runtime
+
+#### Scenario: Tenant requests another tenant's sandbox reference
+- **WHEN** Run 或用户 API 请求引用其他租户/Conversation 的工作区或沙箱
+- **THEN** 平台按资源不存在语义拒绝请求并记录授权拒绝事件
