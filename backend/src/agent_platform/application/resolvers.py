@@ -59,6 +59,8 @@ _CURRENT_RUNTIME_PROFILE = object()
 _CURRENT_WORKSPACE_PROFILE = object()
 _CURRENT_RUNTIME_OPTIONS = object()
 _CURRENT_EXECUTION_ISOLATION_POLICY = object()
+_CURRENT_EXECUTION_ISOLATION_SELECTION_MODE = object()
+_CURRENT_EXECUTION_ISOLATION_RULES_VERSION = object()
 _CURRENT_SANDBOX_SCOPE_HASH = object()
 _CURRENT_SANDBOX_OWNER_HASH = object()
 _CURRENT_SANDBOX_POLICY_FINGERPRINT = object()
@@ -454,6 +456,8 @@ class AgentResolver:
         runtime_model_route_source: str | None = None,
         runtime_options: RuntimeOptions | object = _CURRENT_RUNTIME_OPTIONS,
         runtime_execution_isolation_policy: ExecutionIsolationPolicy | object = _CURRENT_EXECUTION_ISOLATION_POLICY,
+        runtime_execution_isolation_selection_mode: str | object = _CURRENT_EXECUTION_ISOLATION_SELECTION_MODE,
+        runtime_execution_isolation_rules_version: int | object = _CURRENT_EXECUTION_ISOLATION_RULES_VERSION,
         sandbox_scope_key_hash: str | object = _CURRENT_SANDBOX_SCOPE_HASH,
         sandbox_owner_user_hash: str | object = _CURRENT_SANDBOX_OWNER_HASH,
         sandbox_policy_fingerprint: str | object = _CURRENT_SANDBOX_POLICY_FINGERPRINT,
@@ -1027,6 +1031,40 @@ class AgentResolver:
                     model_route_snapshot,
                     authorization_identity=model_authorization_identity,
                 )
+        run_capabilities = RunExecutionCapabilities(
+            capability_ids=tuple(item.name for item in tool_definitions),
+            has_workspace=workspace_profile is not None,
+            has_mcp=bool(mcp_servers),
+            executes_code=any(
+                any(marker in item.name.lower() for marker in ("shell", "terminal", "python", "code"))
+                for item in tool_definitions
+            ),
+            has_non_read_only_tools=any(
+                item.risk_level != "READ" for item in tool_definitions
+            ),
+        )
+        isolation_selection_mode = (
+            "AUTO_CAPABILITY"
+            if runtime_execution_isolation_policy.mode is ExecutionIsolationMode.AUTO_CAPABILITY
+            else "FIXED"
+        ) if runtime_execution_isolation_selection_mode is _CURRENT_EXECUTION_ISOLATION_SELECTION_MODE else str(
+            runtime_execution_isolation_selection_mode
+        )
+        if runtime_execution_isolation_policy.mode is ExecutionIsolationMode.AUTO_CAPABILITY:
+            trusted_worker_supported = False
+            if self.engine_providers is not None:
+                try:
+                    provider = self.engine_providers.resolve(profile.engine_name)
+                    trusted_worker_supported = provider.capabilities.trusted_worker_execution
+                except (KeyError, ValueError, DomainError):
+                    # Provider 目录缺失时能力未知，自动策略必须收敛到沙箱。
+                    trusted_worker_supported = False
+            runtime_execution_isolation_policy = (
+                runtime_execution_isolation_policy.resolve_for_run_capabilities(
+                    run_capabilities,
+                    trusted_worker_supported=trusted_worker_supported,
+                )
+            )
         if runtime_execution_isolation_policy.mode is ExecutionIsolationMode.TRUSTED_WORKER:
             if self.engine_providers is None:
                 raise DomainError(
@@ -1041,20 +1079,7 @@ class AgentResolver:
                     {"engine_name": profile.engine_name},
                 )
             try:
-                runtime_execution_isolation_policy.validate_run_capabilities(
-                    RunExecutionCapabilities(
-                        capability_ids=tuple(item.name for item in tool_definitions),
-                        has_workspace=workspace_profile is not None,
-                        has_mcp=bool(mcp_servers),
-                        executes_code=any(
-                            any(marker in item.name.lower() for marker in ("shell", "terminal", "python", "code"))
-                            for item in tool_definitions
-                        ),
-                        has_non_read_only_tools=any(
-                            item.risk_level != "READ" for item in tool_definitions
-                        ),
-                    )
-                )
+                runtime_execution_isolation_policy.validate_run_capabilities(run_capabilities)
             except ValueError as error:
                 raise DomainError(
                     "EXECUTION_ISOLATION_REQUIRED",
@@ -1078,6 +1103,11 @@ class AgentResolver:
             runtime_model_route_source=runtime_model_route_source,
             runtime_options=runtime_options,
             execution_isolation_policy=runtime_execution_isolation_policy,
+            execution_isolation_selection_mode=isolation_selection_mode,
+            execution_isolation_rules_version=(
+                1 if runtime_execution_isolation_rules_version is _CURRENT_EXECUTION_ISOLATION_RULES_VERSION
+                else int(runtime_execution_isolation_rules_version)
+            ),
             sandbox_scope_key_hash=(
                 "" if sandbox_scope_key_hash is _CURRENT_SANDBOX_SCOPE_HASH else str(sandbox_scope_key_hash)
             ),
@@ -1157,6 +1187,8 @@ class AgentResolver:
             runtime_model_route_source=snapshot.runtime_model_route_source,
             runtime_options=snapshot.runtime_options,
             runtime_execution_isolation_policy=snapshot.execution_isolation_policy,
+            runtime_execution_isolation_selection_mode=snapshot.execution_isolation_selection_mode,
+            runtime_execution_isolation_rules_version=snapshot.execution_isolation_rules_version,
             sandbox_scope_key_hash=snapshot.sandbox_scope_key_hash,
             sandbox_owner_user_hash=snapshot.sandbox_owner_user_hash,
             sandbox_policy_fingerprint=snapshot.sandbox_policy_fingerprint,

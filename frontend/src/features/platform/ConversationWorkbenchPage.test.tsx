@@ -738,6 +738,27 @@ test('keeps the Deployment workspace policy read only for a tenant member', asyn
   expect(screen.queryByRole('button', { name: '保存配置' })).not.toBeInTheDocument()
 })
 
+test('Deployment override can select capability-based isolation', async () => {
+  baseApiState()
+  const user = userEvent.setup()
+  renderPage()
+  await user.click(await screen.findByRole('button', { name: '运行配置' }))
+  await user.click(screen.getByRole('radio', { name: '覆盖员工策略' }))
+  const autoMode = screen.getByRole('radio', { name: '按能力自动选择' })
+  autoMode.focus()
+  await user.keyboard(' ')
+  expect(screen.getByText('服务端根据已解析能力选择隔离')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '保存配置' }))
+
+  await waitFor(() => expect(api.saveDeploymentRuntimeConfig).toHaveBeenCalledWith(
+    'deploy-1',
+    expect.objectContaining({
+      execution_isolation_policy: expect.objectContaining({ mode: 'AUTO_CAPABILITY' }),
+    }),
+    'admin-local',
+  ))
+})
+
 test('rejects an invalid workspace extension policy before creating a profile', async () => {
   baseApiState()
   const user = userEvent.setup()

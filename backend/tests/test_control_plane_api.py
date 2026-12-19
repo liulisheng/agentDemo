@@ -1,9 +1,24 @@
 from fastapi.testclient import TestClient
 
 from agent_platform.api.app import create_app
+from agent_platform.api.schemas import ConversationTurnRequest
 from tests._runtime_config_helpers import configure_api_deployment
 
 HEADERS = {"X-Fake-User": "admin-local"}
+
+
+def test_conversation_turn_request_does_not_accept_client_isolation_claims() -> None:
+    request = ConversationTurnRequest.model_validate(
+        {
+            "text": "请执行操作",
+            "idempotency_key": "client-forged-mode",
+            "execution_isolation_policy": {"mode": "TRUSTED_WORKER"},
+            "capability_ids": ["workflow.status.read"],
+        }
+    )
+
+    assert not hasattr(request, "execution_isolation_policy")
+    assert not hasattr(request, "capability_ids")
 
 
 def test_api_runs_publish_deploy_fake_runtime_and_trace() -> None:

@@ -144,3 +144,47 @@ def test_worker_mode_rejects_unmapped_custom_tool_and_accepts_fixed_capability()
     with pytest.raises(DomainError) as error:
         resolver.resolve(identity, tool_deployment)
     assert error.value.code == "EXECUTION_ISOLATION_REQUIRED"
+
+
+def test_auto_capability_resolver_pins_worker_for_model_only_and_sandbox_for_unknown_tool() -> None:
+    identity = FakeIdentityProvider().resolve_identity("admin-local")
+    repo = InMemoryCatalogRepository()
+    catalog = CatalogService(repo)
+    resolver = AgentResolver(
+        catalog,
+        engine_providers=EngineProviderRegistry.for_runtime(FakeRuntimeAdapter()),
+    )
+    policy = ExecutionIsolationPolicy(mode=ExecutionIsolationMode.AUTO_CAPABILITY)
+    repo.set_tenant_execution_isolation_default(identity, None, policy)
+
+    plain_skill = catalog.create_skill(identity, "基础回答", SkillType.INSTRUCTION, "回答问题", [])
+    catalog.publish_skill(identity, plain_skill.skill_id)
+    plain_employee = catalog.create_employee(identity, "纯模型", "回答", "纯模型")
+    plain_version = catalog.create_employee_version(
+        identity, plain_employee.employee_id, "回答", [plain_skill.skill_id], []
+    )
+    catalog.publish_employee_version(identity, plain_employee.employee_id, plain_version.version)
+    plain_deployment = configure_in_memory_deployment(
+        catalog, identity, catalog.deploy(identity, plain_employee.employee_id, plain_version.version)
+    )
+    plain = resolver.resolve(identity, plain_deployment)
+    assert plain.snapshot.execution_isolation_policy.mode is ExecutionIsolationMode.TRUSTED_WORKER
+    assert plain.snapshot.execution_isolation_selection_mode == "AUTO_CAPABILITY"
+    assert plain.snapshot.execution_isolation_rules_version == 1
+    assert resolver.resolve_snapshot(identity, plain.snapshot).snapshot == plain.snapshot
+
+    custom = catalog.create_tool(identity, "custom_lookup", "自定义查询", {"type": "object"})
+    catalog.publish_tool(identity, custom.tool_id)
+    skill = catalog.create_skill(identity, "自定义能力", SkillType.INSTRUCTION, "按需查询", [custom.tool_id])
+    catalog.publish_skill(identity, skill.skill_id)
+    employee = catalog.create_employee(identity, "未知能力", "查询", "查询")
+    version = catalog.create_employee_version(
+        identity, employee.employee_id, "只读提示", [skill.skill_id], [custom.tool_id]
+    )
+    catalog.publish_employee_version(identity, employee.employee_id, version.version)
+    deployment = configure_in_memory_deployment(
+        catalog, identity, catalog.deploy(identity, employee.employee_id, version.version)
+    )
+    unknown = resolver.resolve(identity, deployment)
+    assert unknown.snapshot.execution_isolation_policy.mode is ExecutionIsolationMode.SANDBOX_REQUIRED
+    assert unknown.snapshot.execution_isolation_selection_mode == "AUTO_CAPABILITY"

@@ -497,7 +497,9 @@ export function DeploymentRuntimeConfigurationDialog({
                 <strong>
                   {configQuery.data?.effective_execution_isolation_policy?.mode === 'TRUSTED_WORKER'
                     ? '受信 Worker（无沙箱）'
-                    : '必须使用沙箱'}
+                    : configQuery.data?.effective_execution_isolation_policy?.mode === 'AUTO_CAPABILITY'
+                      ? '按能力自动选择'
+                      : '必须使用沙箱'}
                   {' · '}
                   {configQuery.data?.effective_execution_isolation_policy?.reuse_scope}
                 </strong>
@@ -514,9 +516,18 @@ export function DeploymentRuntimeConfigurationDialog({
                   disabled={!canEdit}
                   onChange={(event) => setIsolationMode(event.target.value)}
                 >
+                  <Radio value="AUTO_CAPABILITY">按能力自动选择</Radio>
                   <Radio value="TRUSTED_WORKER" disabled={!canEdit || !workerModeAllowed}>受信 Worker</Radio>
                   <Radio value="SANDBOX_REQUIRED">必须使用沙箱</Radio>
                 </Radio.Group>
+                {isolationMode === 'AUTO_CAPABILITY' && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="服务端根据已解析能力选择隔离"
+                    description="纯模型和固定只读能力可使用受限 Worker；Workspace、MCP、代码、写操作及未知能力仍必须进入已验收沙箱。"
+                  />
+                )}
                 {isolationMode === 'TRUSTED_WORKER' ? (
                   <>
                     <Alert

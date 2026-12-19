@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 
 class ExecutionIsolationMode(StrEnum):
-    """Run 在 Worker 上执行受信能力，或必须进入隔离沙箱。"""
+    """Run 使用自动选择、受信 Worker 或隔离沙箱。"""
 
+    AUTO_CAPABILITY = "AUTO_CAPABILITY"
     TRUSTED_WORKER = "TRUSTED_WORKER"
     SANDBOX_REQUIRED = "SANDBOX_REQUIRED"
 
@@ -37,6 +38,7 @@ TRUSTED_WORKER_CAPABILITIES = frozenset(
         "workflow.status.read",
         "employee.directory.read",
         "data.catalog.read",
+        "model.inference",
     }
 )
 @dataclass(frozen=True, slots=True)
@@ -158,6 +160,9 @@ class ExecutionIsolationPolicy:
         if self.mode is ExecutionIsolationMode.TRUSTED_WORKER:
             if not capabilities or not set(capabilities) <= TRUSTED_WORKER_CAPABILITIES:
                 raise ValueError("TRUSTED_WORKER 仅允许平台审核的固定只读能力")
+        elif self.mode is ExecutionIsolationMode.AUTO_CAPABILITY:
+            if capabilities:
+                raise ValueError("AUTO_CAPABILITY 使用平台固定能力清单，不接受自定义 trusted_capabilities")
         elif capabilities:
             raise ValueError("trusted_capabilities are only valid for TRUSTED_WORKER mode")
         object.__setattr__(self, "trusted_capabilities", capabilities)
@@ -184,7 +189,10 @@ class ExecutionIsolationPolicy:
         floor = ExecutionIsolationMode(minimum_mode)
         if (
             floor is ExecutionIsolationMode.SANDBOX_REQUIRED
-            and self.mode is ExecutionIsolationMode.TRUSTED_WORKER
+            and self.mode in {
+                ExecutionIsolationMode.TRUSTED_WORKER,
+                ExecutionIsolationMode.AUTO_CAPABILITY,
+            }
         ):
             raise ValueError("策略低于平台安全下限：平台要求 SANDBOX_REQUIRED")
 
@@ -206,6 +214,39 @@ class ExecutionIsolationPolicy:
         unknown = set(capabilities.capability_ids).difference(self.trusted_capabilities)
         if unknown:
             raise ValueError(f"TRUSTED_WORKER 未授权能力：{min(unknown)}")
+
+    def resolve_for_run_capabilities(
+        self,
+        capabilities: RunExecutionCapabilities,
+        *,
+        trusted_worker_supported: bool,
+    ) -> ExecutionIsolationPolicy:
+        """把管理员自动策略收敛为固定模式；风险、未知或不支持时一律要求沙箱。"""
+        if self.mode is not ExecutionIsolationMode.AUTO_CAPABILITY:
+            return self
+        if not isinstance(capabilities, RunExecutionCapabilities):
+            raise TypeError("capabilities must be RunExecutionCapabilities")
+        safe = (
+            trusted_worker_supported
+            and not capabilities.has_workspace
+            and not capabilities.has_mcp
+            and not capabilities.executes_code
+            and not capabilities.installs_dependencies
+            and not capabilities.has_non_read_only_tools
+            and set(capabilities.capability_ids) <= TRUSTED_WORKER_CAPABILITIES
+        )
+        if not safe:
+            return replace(
+                self,
+                mode=ExecutionIsolationMode.SANDBOX_REQUIRED,
+                trusted_capabilities=(),
+            )
+        resolved_capabilities = capabilities.capability_ids or ("model.inference",)
+        return replace(
+            self,
+            mode=ExecutionIsolationMode.TRUSTED_WORKER,
+            trusted_capabilities=resolved_capabilities,
+        )
 
     def to_mapping(self) -> dict[str, object]:
         """以稳定 JSON 字段序列化，供数据库修订和 RunSnapshot 使用。"""

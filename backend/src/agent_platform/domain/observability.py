@@ -111,6 +111,8 @@ class RunSnapshot:
     execution_isolation_policy: ExecutionIsolationPolicy = field(
         default_factory=ExecutionIsolationPolicy
     )
+    execution_isolation_selection_mode: str = "FIXED"
+    execution_isolation_rules_version: int = 1
     reasoning_policy: ReasoningPolicy = field(default_factory=ReasoningPolicy.default)
     reasoning_prompt_private: bool = False
     hub_resource_refs: tuple[HubResourceSnapshot, ...] = ()
@@ -137,6 +139,10 @@ class RunSnapshot:
             raise ValueError("model_route_snapshot must match model_route_id")
         if self.model_alias is not None and not self.model_alias.strip():
             raise ValueError("model_alias must be nonblank when provided")
+        if self.execution_isolation_selection_mode not in {"FIXED", "AUTO_CAPABILITY"}:
+            raise ValueError("execution isolation selection mode is invalid")
+        if self.execution_isolation_rules_version < 1:
+            raise ValueError("execution isolation rules version must be positive")
         self._validate_workspace_snapshot()
 
     def _validate_workspace_snapshot(self) -> None:

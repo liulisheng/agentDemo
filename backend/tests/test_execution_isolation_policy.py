@@ -48,6 +48,11 @@ def test_policy_rejects_weakening_platform_sandbox_floor():
     with pytest.raises(ValueError, match="平台安全下限"):
         policy.validate_platform_floor(ExecutionIsolationMode.SANDBOX_REQUIRED)
 
+    with pytest.raises(ValueError, match="平台安全下限"):
+        ExecutionIsolationPolicy(
+            mode=ExecutionIsolationMode.AUTO_CAPABILITY,
+        ).validate_platform_floor(ExecutionIsolationMode.SANDBOX_REQUIRED)
+
 
 def test_worker_mode_requires_a_nonempty_fixed_allowlist():
     with pytest.raises(ValueError, match="固定只读能力"):
@@ -78,6 +83,60 @@ def test_policy_round_trips_stable_mapping():
     )
 
     assert ExecutionIsolationPolicy.from_mapping(policy.to_mapping()) == policy
+
+
+def test_auto_policy_resolves_pure_model_to_worker_and_preserves_old_default():
+    automatic = ExecutionIsolationPolicy(mode=ExecutionIsolationMode.AUTO_CAPABILITY)
+    resolved = automatic.resolve_for_run_capabilities(
+        RunExecutionCapabilities(), trusted_worker_supported=True
+    )
+
+    assert resolved.mode is ExecutionIsolationMode.TRUSTED_WORKER
+    assert resolved.trusted_capabilities == ("model.inference",)
+    assert ExecutionIsolationPolicy.resolve(None, None).mode is ExecutionIsolationMode.SANDBOX_REQUIRED
+
+
+def test_auto_policy_allows_only_a_fixed_read_only_capability():
+    automatic = ExecutionIsolationPolicy(mode=ExecutionIsolationMode.AUTO_CAPABILITY)
+    resolved = automatic.resolve_for_run_capabilities(
+        RunExecutionCapabilities(capability_ids=("workflow.status.read",)),
+        trusted_worker_supported=True,
+    )
+
+    assert resolved.mode is ExecutionIsolationMode.TRUSTED_WORKER
+    assert resolved.trusted_capabilities == ("workflow.status.read",)
+
+
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        RunExecutionCapabilities(has_workspace=True),
+        RunExecutionCapabilities(has_mcp=True),
+        RunExecutionCapabilities(executes_code=True),
+        RunExecutionCapabilities(installs_dependencies=True),
+        RunExecutionCapabilities(has_non_read_only_tools=True),
+        RunExecutionCapabilities(capability_ids=("unreviewed.read",)),
+    ],
+)
+def test_auto_policy_fails_closed_to_sandbox_for_unsafe_or_unknown_capabilities(capabilities):
+    automatic = ExecutionIsolationPolicy(mode=ExecutionIsolationMode.AUTO_CAPABILITY)
+
+    resolved = automatic.resolve_for_run_capabilities(
+        capabilities, trusted_worker_supported=True
+    )
+
+    assert resolved.mode is ExecutionIsolationMode.SANDBOX_REQUIRED
+    assert resolved.trusted_capabilities == ()
+
+
+def test_auto_policy_uses_sandbox_when_runtime_lacks_trusted_worker_support():
+    automatic = ExecutionIsolationPolicy(mode=ExecutionIsolationMode.AUTO_CAPABILITY)
+
+    resolved = automatic.resolve_for_run_capabilities(
+        RunExecutionCapabilities(), trusted_worker_supported=False
+    )
+
+    assert resolved.mode is ExecutionIsolationMode.SANDBOX_REQUIRED
 
 
 @pytest.mark.parametrize(

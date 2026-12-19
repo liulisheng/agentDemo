@@ -80,6 +80,8 @@ def _snapshot_data(snapshot: RunSnapshot) -> dict[str, object]:
         "runtime_model_route_source": snapshot.runtime_model_route_source,
         "runtime_options": snapshot.runtime_options.to_mapping(include_none=True),
         "execution_isolation_policy": snapshot.execution_isolation_policy.to_mapping(),
+        "execution_isolation_selection_mode": snapshot.execution_isolation_selection_mode,
+        "execution_isolation_rules_version": snapshot.execution_isolation_rules_version,
         "sandbox_scope_key_hash": snapshot.sandbox_scope_key_hash,
         "sandbox_owner_user_hash": snapshot.sandbox_owner_user_hash,
         "sandbox_policy_fingerprint": snapshot.sandbox_policy_fingerprint,
@@ -2281,6 +2283,12 @@ class MySqlExecutionRepository:
             ).resolve(),
             execution_isolation_policy=ExecutionIsolationPolicy.from_mapping(
                 snapshot_data.get("execution_isolation_policy")
+            ),
+            execution_isolation_selection_mode=str(
+                snapshot_data.get("execution_isolation_selection_mode", "FIXED")
+            ),
+            execution_isolation_rules_version=int(
+                snapshot_data.get("execution_isolation_rules_version", 1)
             ),
             sandbox_scope_key_hash=str(snapshot_data.get("sandbox_scope_key_hash", "")),
             sandbox_owner_user_hash=str(snapshot_data.get("sandbox_owner_user_hash", "")),

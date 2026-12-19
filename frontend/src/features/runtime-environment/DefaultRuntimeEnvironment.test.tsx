@@ -233,7 +233,7 @@ test('tenant admin edits and saves the tenant execution isolation default', asyn
   const user = userEvent.setup()
   renderTab()
   await screen.findByText('作用域配置')
-  await user.click(screen.getByRole('radio', { name: '租户默认' }))
+  fireEvent.click(screen.getByRole('radio', { name: '租户默认' }))
   await user.click(screen.getByText('租户执行隔离'))
 
   expect(await screen.findByText('租户执行隔离默认')).toBeInTheDocument()
@@ -255,12 +255,33 @@ test('tenant admin edits and saves the tenant execution isolation default', asyn
   expect(await screen.findByText('租户执行隔离默认已保存；新 Run 会固定此策略修订。')).toBeInTheDocument()
 }, 15000)
 
+test('tenant admin can enable capability-based isolation and sees its safety boundary', async () => {
+  const user = userEvent.setup()
+  renderTab()
+  await screen.findByText('作用域配置')
+  fireEvent.click(screen.getByRole('radio', { name: '租户默认' }))
+  await user.click(screen.getByText('租户执行隔离'))
+  await user.click(screen.getByRole('radio', { name: '按能力自动选择（推荐）' }))
+
+  expect(screen.getByText('服务端根据已解析能力选择隔离')).toBeInTheDocument()
+  expect(screen.getByText(/未知能力仍必须使用已验收沙箱/)).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '保存租户隔离默认' }))
+
+  await waitFor(() => {
+    const call = vi.mocked(fetch).mock.calls.find(
+      ([input, init]) => String(input) === '/api/v1/execution-isolation-policy/tenant' && init?.method === 'PUT',
+    )
+    expect(call).toBeDefined()
+    expect(JSON.parse(String(call?.[1]?.body)).policy.mode).toBe('AUTO_CAPABILITY')
+  })
+}, 15000)
+
 test('shows a retryable conflict when another admin changed the tenant policy', async () => {
   rejectTenantIsolationSaveAsStale = true
   const user = userEvent.setup()
   renderTab()
   await screen.findByText('作用域配置')
-  await user.click(screen.getByRole('radio', { name: '租户默认' }))
+  fireEvent.click(screen.getByRole('radio', { name: '租户默认' }))
   await user.click(screen.getByText('租户执行隔离'))
   expect(await screen.findByText('租户执行隔离默认')).toBeInTheDocument()
   expect(screen.getByText('DOCKER · runc')).toBeInTheDocument()

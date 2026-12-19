@@ -147,6 +147,7 @@ def test_tenant_execution_isolation_default_is_admin_only_and_versioned() -> Non
     client = TestClient(create_app())
     admin = {"X-Fake-User": "admin-local"}
     member = {"X-Fake-User": "member-local"}
+    other_tenant_admin = {"X-Fake-User": "admin-other"}
     policy = {
         "version": 1,
         "mode": "SANDBOX_REQUIRED",
@@ -197,11 +198,25 @@ def test_tenant_execution_isolation_default_is_admin_only_and_versioned() -> Non
     )
     assert worker_default.status_code == 200, worker_default.text
     assert worker_default.json()["policy_version"] == 2
+    auto_policy = {**policy, "mode": "AUTO_CAPABILITY"}
+    auto_default = client.put(
+        "/api/v1/execution-isolation-policy/tenant",
+        headers=admin,
+        json={"expected_policy_version": 2, "policy": auto_policy},
+    )
+    assert auto_default.status_code == 200, auto_default.text
+    assert auto_default.json()["policy"]["mode"] == "AUTO_CAPABILITY"
+    assert client.get(
+        "/api/v1/execution-isolation-policy/tenant", headers=member
+    ).json()["policy"]["mode"] == "AUTO_CAPABILITY"
+    assert client.get(
+        "/api/v1/execution-isolation-policy/tenant", headers=other_tenant_admin
+    ).json()["policy"] is None
     invalid = client.put(
         "/api/v1/execution-isolation-policy/tenant",
         headers=admin,
         json={
-            "expected_policy_version": 2,
+            "expected_policy_version": 3,
             "policy": {**worker_policy, "trusted_capabilities": ["shell.execute"]},
         },
     )

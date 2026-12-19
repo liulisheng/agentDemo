@@ -983,6 +983,7 @@ body { color: var(--ink); background: var(--canvas); }
 .runtime-default-strategy-grid label { display: grid; gap: 4px; color: #4f6368; font-size: 11px; font-weight: 650; }
 .runtime-default-strategy-grid select { min-height: 34px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: 11px; }
 .runtime-isolation-default-box { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--mm-line); border-radius: 8px; background: #fbfdfc; }
+.runtime-isolation-default-box .ant-radio-group { display: flex; flex-wrap: wrap; gap: 8px 14px; }
 .runtime-isolation-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .runtime-isolation-heading > div { display: grid; gap: 4px; }
 .runtime-isolation-label { color: var(--mm-ink); font-size: 11px; font-weight: 650; }

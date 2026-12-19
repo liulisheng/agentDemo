@@ -572,7 +572,7 @@ export function DefaultRuntimeEnvironment() {
             </Form>
             {defaultScope === 'tenant' ? (
               <details className="runtime-config-disclosure">
-              <summary>租户执行隔离 <span>{tenantIsolationPolicy.mode === 'SANDBOX_REQUIRED' ? '必须使用沙箱' : '受信 Worker'}</span></summary>
+              <summary>租户执行隔离 <span>{tenantIsolationPolicy.mode === 'SANDBOX_REQUIRED' ? '必须使用沙箱' : tenantIsolationPolicy.mode === 'AUTO_CAPABILITY' ? '按能力自动选择' : '受信 Worker'}</span></summary>
               <section className="runtime-isolation-default-box" aria-labelledby="tenant-isolation-default-title">
                 <div className="runtime-isolation-heading">
                   <div>
@@ -594,9 +594,18 @@ export function DefaultRuntimeEnvironment() {
                       : [],
                   }))}
                 >
+                  <Radio value="AUTO_CAPABILITY">按能力自动选择（推荐）</Radio>
                   <Radio value="TRUSTED_WORKER">受信 Worker（无沙箱）</Radio>
                   <Radio value="SANDBOX_REQUIRED">必须使用沙箱</Radio>
                 </Radio.Group>
+                {tenantIsolationPolicy.mode === 'AUTO_CAPABILITY' && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="服务端根据已解析能力选择隔离"
+                    description="纯模型和平台固定只读能力可使用受限 Worker；Workspace、MCP、代码、写操作及未知能力仍必须使用已验收沙箱。此设置不能降低平台隔离下限。"
+                  />
+                )}
                 {tenantIsolationPolicy.mode === 'TRUSTED_WORKER' ? (
                   <>
                     <Alert

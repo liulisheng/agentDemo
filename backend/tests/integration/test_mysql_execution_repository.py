@@ -82,6 +82,7 @@ def test_session_and_run_snapshots_survive_repository_recreation(mysql_execution
     from agent_platform.domain.catalog import SkillType
     from agent_platform.domain.common import DomainError, generate_database_id
     from agent_platform.domain.execution import RuntimeStatus
+    from agent_platform.domain.execution_isolation import ExecutionIsolationMode, ExecutionIsolationPolicy
     from agent_platform.domain.observability import SpanType, TraceSpan
     from agent_platform.domain.usage import (
         ModelCallRecord,
@@ -123,6 +124,9 @@ def test_session_and_run_snapshots_survive_repository_recreation(mysql_execution
     published = catalog.publish_employee_version(identity, employee.employee_id, version.version)
     deployment = catalog.deploy(identity, employee.employee_id, published.version)
     deployment = configure_in_memory_deployment(catalog, identity, deployment)
+    catalog.repository.set_tenant_execution_isolation_default(
+        identity, None, ExecutionIsolationPolicy(mode=ExecutionIsolationMode.AUTO_CAPABILITY)
+    )
 
     class CapturingRuntime(FakeRuntimeAdapter):
         def run(self, request):
@@ -178,6 +182,12 @@ def test_session_and_run_snapshots_survive_repository_recreation(mysql_execution
     assert loaded_run.snapshot.model_route_snapshot.connection_id == route.profile.connection_id
     assert loaded_run.snapshot.model_route_snapshot.model_id == "fake-model"
     assert loaded_run.snapshot.model_route_snapshot.connection_version == 1
+    assert loaded_run.snapshot.execution_isolation_selection_mode == "AUTO_CAPABILITY"
+    assert loaded_run.snapshot.execution_isolation_rules_version == 1
+    assert loaded_run.snapshot.execution_isolation_policy.mode in {
+        ExecutionIsolationMode.TRUSTED_WORKER,
+        ExecutionIsolationMode.SANDBOX_REQUIRED,
+    }
     assert loaded_run.snapshot.model_route_snapshot.route_version == 2
     assert loaded_run.snapshot.model_route_snapshot.parameters == {"temperature": 0.2}
     assert loaded_run.snapshot.model_route_snapshot.secret_ref is not None

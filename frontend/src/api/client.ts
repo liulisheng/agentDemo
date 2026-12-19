@@ -375,7 +375,7 @@ export interface DeploymentRuntimeConfigRecord {
 
 export interface ExecutionIsolationPolicy {
   version?: number
-  mode: 'TRUSTED_WORKER' | 'SANDBOX_REQUIRED'
+  mode: 'AUTO_CAPABILITY' | 'TRUSTED_WORKER' | 'SANDBOX_REQUIRED'
   reuse_scope: 'PER_USER' | 'PER_CONVERSATION' | 'PER_RUN'
   provider_kind: 'AUTO' | 'DOCKER' | 'KUBERNETES' | 'CUBESANDBOX' | 'FAKE'
   runtime_class: string

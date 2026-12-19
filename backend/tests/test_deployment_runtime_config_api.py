@@ -328,11 +328,31 @@ def test_deployment_runtime_config_exposes_effective_isolation_and_rejects_unava
     )
     assert read_only.status_code == 200
     assert read_only.json()["effective_execution_isolation_policy"] == policy | {"version": 1}
-    unavailable = client.put(
+    auto_policy = {**policy, "mode": "AUTO_CAPABILITY"}
+    tenant_auto = client.put(
+        "/api/v1/execution-isolation-policy/tenant",
+        headers=admin,
+        json={"expected_policy_version": None, "policy": auto_policy},
+    )
+    assert tenant_auto.status_code == 200, tenant_auto.text
+    auto_saved = client.put(
         f"/api/v1/deployments/{deployment['id']}/runtime-config",
         headers=admin,
         json={
             "expected_config_version": 1,
+            "mode": "OVERRIDE",
+            "execution_profile_id": profile["id"],
+            "execution_profile_version": profile["version"],
+            "execution_isolation_policy": auto_policy,
+        },
+    )
+    assert auto_saved.status_code == 200, auto_saved.text
+    assert auto_saved.json()["revision"]["execution_isolation_policy"]["mode"] == "AUTO_CAPABILITY"
+    unavailable = client.put(
+        f"/api/v1/deployments/{deployment['id']}/runtime-config",
+        headers=admin,
+        json={
+            "expected_config_version": 2,
             "mode": "OVERRIDE",
             "execution_profile_id": profile["id"],
             "execution_profile_version": profile["version"],
